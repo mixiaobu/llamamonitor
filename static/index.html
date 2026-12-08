@@ -626,12 +626,13 @@
               <div class="card">
                 <div class="stat-grid strata-live-grid">
                   <div class="stat">
-                    <div class="stat-label">当前阶段 <span class="info-tip-slot" data-tip="Strata 实时推理阶段：Prompt 处理（Prefill）/ 思考（Reasoning）/ 生成回答。来源：/metrics live.phase 与 /status phase。"></span></div>
+                    <div class="stat-label">当前阶段 <span class="info-tip-slot" data-tip="Strata 实时推理阶段（1.3.6 统一活动判定）：空闲 / 排队 / 处理 Prompt / 生成（含思考阶段）/ 收尾 / 状态未知。信号来源：Telemetry work.active + /metrics live.state + /status busy，任一新鲜有效信号即视为有活动。"></span></div>
                     <div class="stat-value mid" id="stPhase">--</div>
                   </div>
                   <div class="stat">
-                    <div class="stat-label">当前生成速度 <span class="info-tip-slot" data-tip="实时生成吞吐（tok/s），仅在生成中有效。来源：/metrics live.tok_s。"></span></div>
+                    <div class="stat-label">当前生成速度 <span class="info-tip-slot" data-tip="实时生成吞吐（tok/s），仅在生成中有效。1.3.6：优先 Telemetry 引擎报告速率（通常 2s 窗口，副标注明窗口长度），回退 /metrics live.tok_s。"></span></div>
                     <div class="stat-value mid" id="stTokS">--</div>
+                    <div class="stat-hint" id="stTokSHint"></div>
                   </div>
                   <div class="stat">
                     <div class="stat-label">平均生成速度 <span class="info-tip-slot" data-tip="会话平均生成吞吐（tok/s）。来源：/metrics live.tok_s_mean。"></span></div>
@@ -642,7 +643,7 @@
                     <div class="stat-value mid" id="stPrefill">--</div>
                   </div>
                   <div class="stat">
-                    <div class="stat-label">处理中请求 <span class="info-tip-slot" data-tip="当前正在处理的请求数。来源：/metrics live.running（含 Slot 外请求 live.outside_slots）。"></span></div>
+                    <div class="stat-label">处理中请求 <span class="info-tip-slot" data-tip="当前正在处理的请求数。1.3.6 优先 Telemetry work.active（新版 /metrics live 可能缺少 running 字段——缺失不补 0），回退 live.running（含 Slot 外请求）。"></span></div>
                     <div class="stat-value mid" id="stRunning">--</div>
                   </div>
                   <div class="stat">
@@ -650,9 +651,24 @@
                     <div class="stat-value mid" id="stWaiting">--</div>
                   </div>
                   <div class="stat">
-                    <div class="stat-label">当前请求进度 <span class="info-tip-slot" data-tip="当前请求已生成 Token / 生成预算；仅处理中有效。来源：/metrics live.generated 与 max_tokens。"></span></div>
+                    <div class="stat-label">当前请求进度 <span class="info-tip-slot" data-tip="当前请求已生成 Token / 生成预算；仅处理中有效。来源：/metrics live.generated 与 max_tokens。Prompt 处理中时副标显示 Prompt Read 真实进度（prompt_read / prompt_total）。"></span></div>
                     <div class="stat-value mid" id="stProgress">--</div>
                     <div class="stat-hint" id="stProgressHint"></div>
+                  </div>
+                  <div class="stat">
+                    <div class="stat-label">服务整体输出吞吐 <span class="info-tip-slot" data-tip="1.3.6：服务整体实时输出吞吐（tok/s）= Telemetry rates.output_tokens_server_counter 差分（同实例、Counter 不倒退、时间差 ≤30s）。与单请求引擎速率口径不同，不做平均；首个采样/重启后显示 --。"></span></div>
+                    <div class="stat-value mid" id="stAggTps">--</div>
+                    <div class="stat-hint" id="stAggTpsHint"></div>
+                  </div>
+                  <div class="stat">
+                    <div class="stat-label">当前请求缓存复用 <span class="info-tip-slot" data-tip="1.3.6（§13）：当前请求的 Prompt 复用率 = live.reused / live.prompt_tokens（不是服务生命周期累计复用率）。副标显示 复用/逻辑 Prompt Token 数。"></span></div>
+                    <div class="stat-value mid" id="stReuse">--</div>
+                    <div class="stat-hint" id="stReuseHint"></div>
+                  </div>
+                  <div class="stat">
+                    <div class="stat-label">最新请求首 Token <span class="info-tip-slot" data-tip="1.3.6（§16/§17）：最新请求从准入到首个引擎 Token 的耗时（服务器侧口径，非客户端网络端到端 TTFT）。来源：Telemetry work.requests[].first_engine_token_s / activity first_token 事件。无数据显示 --。"></span></div>
+                    <div class="stat-value mid" id="stFirstToken">--</div>
+                    <div class="stat-hint" id="stFirstTokenHint"></div>
                   </div>
                   <div class="stat">
                     <div class="stat-label">思考恢复 <span class="info-tip-slot" data-tip="当前请求 Reasoning 恢复次数。来源：/status reasoning_recoveries（仅处理中有效）。"></span></div>

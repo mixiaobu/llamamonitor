@@ -98,11 +98,21 @@ class EndpointState:
     - record_failure(now_wall, now_mono, error)：失败一次（计数+1，分类）；
     - should_poll(now_mono)：能力型错误期间按恢复间隔节流（True=本轮应请求）；
     - to_dict(now_wall)：API diagnostics 形态（age_ms 毫秒，null=从未成功）。
+
+    1.3.6（spec §33 采集诊断）扩展字段：
+    - success_count / failure_count：累计成功/失败次数；
+    - last_duration_ms：最近一次响应耗时（毫秒）；
+    - http_status：最近一次 HTTP 状态码（成功 200；失败时记录实际码）；
+    - skipped_polls：因节流（能力错误恢复间隔）跳过的轮询次数；
+    - actual_interval_s：实际轮询间隔（相邻两次尝试的 monotonic 差）。
     """
 
     __slots__ = (
         "name", "available", "last_success", "last_attempt",
         "last_attempt_mono", "consecutive_failures", "last_error",
+        "success_count", "failure_count", "last_duration_ms",
+        "http_status", "skipped_polls", "actual_interval_s",
+        "_prev_attempt_mono",
     )
 
     def __init__(self, name: str) -> None:
@@ -113,26 +123,60 @@ class EndpointState:
         self.last_attempt_mono: float | None = None
         self.consecutive_failures = 0
         self.last_error: str | None = None
+        # ---- 1.3.6 采集诊断（spec §33） ----
+        self.success_count = 0
+        self.failure_count = 0
+        self.last_duration_ms: float | None = None
+        self.http_status: int | None = None
+        self.skipped_polls = 0
+        self.actual_interval_s: float | None = None
+        self._prev_attempt_mono: float | None = None
 
-    def record_success(self, now_wall: float, now_mono: float) -> None:
+    def record_success(self, now_wall: float, now_mono: float,
+                       duration_ms: float | None = None,
+                       http_status: int | None = 200) -> None:
+        self._note_attempt(now_mono)
         self.available = True
         self.last_success = now_wall
         self.last_attempt = now_wall
         self.last_attempt_mono = now_mono
         self.consecutive_failures = 0
         self.last_error = None
+        self.success_count += 1
+        if duration_ms is not None:
+            self.last_duration_ms = duration_ms
+        if http_status is not None:
+            self.http_status = http_status
 
     def record_failure(self, now_wall: float, now_mono: float,
-                       error: str) -> None:
+                       error: str, duration_ms: float | None = None,
+                       http_status: int | None = None) -> None:
+        self._note_attempt(now_mono)
         was_available = self.available
         self.available = False
         self.last_attempt = now_wall
         self.last_attempt_mono = now_mono
         self.consecutive_failures += 1
         self.last_error = error
+        self.failure_count += 1
+        if duration_ms is not None:
+            self.last_duration_ms = duration_ms
+        if http_status is not None:
+            self.http_status = http_status
         if was_available:
             # OK -> ERROR 状态转换：调用方（采集器）负责记日志（本模块不持有 logger）
             pass
+
+    def _note_attempt(self, now_mono: float) -> None:
+        """记录一次实际尝试（实际轮询间隔 = 相邻尝试 monotonic 差）。"""
+        if self._prev_attempt_mono is not None:
+            self.actual_interval_s = max(
+                0.0, now_mono - self._prev_attempt_mono)
+        self._prev_attempt_mono = now_mono
+
+    def record_skip(self) -> None:
+        """本轮因节流跳过请求（skipped_polls 计数——诊断"采样是否被跳过"）。"""
+        self.skipped_polls += 1
 
     def error_changed(self, prev_error: str | None) -> bool:
         """错误分类是否发生变化（日志去重用）。"""
@@ -157,7 +201,7 @@ class EndpointState:
         return int(max(0.0, (now_wall - self.last_success) * 1000))
 
     def to_dict(self, now_wall: float) -> dict:
-        """API diagnostics 形态（1.3.3 §16/§31）。"""
+        """API diagnostics 形态（1.3.3 §16/§31；1.3.6 §33 扩展）。"""
         return {
             "available": self.available,
             "last_success": self.last_success,
@@ -165,6 +209,17 @@ class EndpointState:
             "age_ms": self.age_ms(now_wall),
             "consecutive_failures": self.consecutive_failures,
             "last_error": self.last_error,
+            # 1.3.6 采集诊断（spec §33）
+            "success_count": self.success_count,
+            "failure_count": self.failure_count,
+            "last_duration_ms": (
+                round(self.last_duration_ms, 1)
+                if self.last_duration_ms is not None else None),
+            "http_status": self.http_status,
+            "skipped_polls": self.skipped_polls,
+            "actual_interval_s": (
+                round(self.actual_interval_s, 3)
+                if self.actual_interval_s is not None else None),
         }
 
 

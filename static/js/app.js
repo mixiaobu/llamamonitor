@@ -2280,6 +2280,46 @@
       });
   }
 
+  /* 1.3.6（§8）：统一活动状态 -> 中文标签（与后端 unified_activity 同一规范化
+     数据；unknown 绝不显示为空闲）。服务生命周期（loading/unloaded）与请求
+     活动分别表示：state 为生命周期态时直接显示生命周期标签。 */
+  var _STRATA_STATE_LABELS = {
+    unknown: "状态未知", unloaded: "未加载", loading: "加载中",
+    idle: "空闲", queued: "排队中", reading: "处理 Prompt",
+    generating: "生成中", active_unknown_phase: "处理中",
+    draining: "收尾中"
+  };
+  function _strataStateLabel(act) {
+    if (act.state && _STRATA_STATE_LABELS[act.state]) {
+      return _STRATA_STATE_LABELS[act.state];
+    }
+    return act.active ? "处理中" : "空闲";
+  }
+
+  /* 1.3.6（§16/§17）：最新请求首 Token 耗时——从 request_lifecycle 取最近
+     准入请求的 first_engine_token_s（服务器侧口径，非客户端端到端 TTFT）。
+     无跟踪请求/无值 -> --（不伪造 0）。 */
+  function _stFirstToken(lifecycle) {
+    var reqs = (lifecycle && lifecycle.requests) || {};
+    var best = null;
+    for (var rid in reqs) {
+      var r = reqs[rid];
+      if (!r || r.first_engine_token_s == null) continue;
+      var key = (r.admitted_at != null) ? r.admitted_at
+        : ((r.queued_at != null) ? r.queued_at : -1);
+      if (best === null || key >= best.key) best = { key: key, v: r.first_engine_token_s };
+    }
+    if (best !== null) {
+      _stText("stFirstToken", (best.v < 10 ? best.v.toFixed(2) : best.v.toFixed(1)) + " s");
+      var fh = $("stFirstTokenHint");
+      if (fh) fh.textContent = "服务器侧口径";
+    } else {
+      _stText("stFirstToken", null);
+      var fh2 = $("stFirstTokenHint");
+      if (fh2) fh2.textContent = "";
+    }
+  }
+
   function renderRealtime(d) {
     renderFreshnessBadge();
     var act = d.activity || {};
@@ -2290,19 +2330,66 @@
     var provider = state.provider;
     if (provider === "strata") {
       // G 段当前值（1s 节奏；会话缓存/请求/硬件/运行时长仍由 strataLive 驱动）
-      _stText("stPhase", act.phase || (act.active ? "处理中" : "空闲"));
+      // 1.3.6（§8）：当前阶段用统一活动判定标签（与后端同一规范化数据）；
+      // phase 为引擎上报原始字符串时优先显示
+      _stText("stPhase", act.phase || _strataStateLabel(act));
       // 1.3.5：当前 tok/s 按阶段取路由后的值（reading->prompt；generating->decode）
+      // 1.3.6（§9-A）：current_*_tps 服务端已优先 Telemetry 引擎报告速率
       var curTps = (act.state === "reading" && th.current_prompt_tps != null)
         ? th.current_prompt_tps : th.current_decode_tps;
       _stText("stTokS", curTps != null ? F.formatTps(curTps) + " tok/s" : null);
+      // 1.3.6（§9-A）：标记这是引擎报告的窗口速率（本次实测窗口 2s）
+      var tokSHint = $("stTokSHint");
+      if (tokSHint) {
+        tokSHint.textContent = th.engine_decode_window_s != null
+          ? "引擎 " + th.engine_decode_window_s + "s 窗口" : "";
+      }
       _stText("stTokSMean", th.average_decode_tps != null ? F.formatTps(th.average_decode_tps) + " tok/s" : null);
       _stText("stPrefill", th.average_prompt_tps != null ? F.formatTps(th.average_prompt_tps) + " tok/s" : null);
-      _stText("stRunning", req.processing == null ? null
-        : (req.processing || 0) + (slots.active ? "（Slot 外 " + slots.active + "）" : ""));
+      // 1.3.6（§9-C/§10）：服务整体输出吞吐（Telemetry Counter 差分；
+      // null -> --，绝不伪造 0；与单请求引擎速率口径不同，不平均）
+      _stText("stAggTps", th.aggregate_output_tps != null
+        ? F.formatTps(th.aggregate_output_tps) + " tok/s" : null);
+      var aggHint = $("stAggTpsHint");
+      if (aggHint) aggHint.textContent = th.aggregate_output_tps != null ? "Counter 差分口径" : "";
+      // 1.3.6（§13）：当前请求缓存复用率（当前请求口径，非生命周期累计）
+      var prog = d.progress || {};
+      if (prog.prompt_tokens != null && prog.prompt_tokens > 0 && prog.reused != null) {
+        _stText("stReuse", F.formatPercent((prog.reused / prog.prompt_tokens) * 100, 2));
+        var reuseHint = $("stReuseHint");
+        if (reuseHint) {
+          reuseHint.textContent = "复用 " + F.formatInt(prog.reused) + " / " + F.formatInt(prog.prompt_tokens);
+        }
+      } else {
+        _stText("stReuse", null);
+        var reuseHint2 = $("stReuseHint");
+        if (reuseHint2) reuseHint2.textContent = "";
+      }
+      // 1.3.6（§16/§17）：最新请求首 Token 耗时（服务器侧口径）
+      _stFirstToken(d.request_lifecycle);
+      // 1.3.6（§8/§24）：处理中请求首选 Telemetry work.active
+      var procN = req.active != null ? req.active : req.processing;
+      _stText("stRunning", procN == null ? null
+        : (procN || 0) + (slots.active ? "（Slot 外 " + slots.active + "）" : ""));
       _stText("stWaiting", req.waiting != null ? String(req.waiting) : null);
       var gen = tok.generated, max = tok.max_tokens;
       _stText("stProgress", act.active && gen != null && max ? F.formatInt(gen) + " / " + F.formatInt(max)
         : act.active && gen != null ? F.formatInt(gen) : null);
+      // 1.3.6（§12）：进度副标——Prompt 处理中显示 Prompt Read 真实进度；
+      // 进度不增长 ≠ 空闲（prompt_read 可连续数秒不变，elapsed 持续更新）
+      var hint = $("stProgressHint");
+      if (hint) {
+        var parts = [];
+        if (act.active && prog.prompt_read != null && prog.prompt_total) {
+          var pct = Math.min(100, (prog.prompt_read / prog.prompt_total) * 100);
+          parts.push("Prompt " + F.formatInt(prog.prompt_read) + " / " + F.formatInt(prog.prompt_total)
+            + "（" + F.formatPercent(pct) + "）");
+        }
+        if (act.active && prog.elapsed_s != null) {
+          parts.push("已持续 " + Math.round(prog.elapsed_s) + " 秒");
+        }
+        hint.textContent = parts.join(" · ");
+      }
     } else {
       // llama.cpp：运行时状态「活跃/总 Slot」由实时任务独占（1s）；
       // 当前序列长度（需逐 slot 明细）仍由 2s slots 任务驱动。
@@ -2716,11 +2803,8 @@
     // ---- G. 实时推理状态 ----
     // 1.3.3：当前值（stPhase/stTokS/stTokSMean/stPrefill/stRunning/stWaiting/stProgress）
     // 由 1s 实时任务 renderRealtime 独占写入（§22 单一数据源，避免两套轮询互相覆盖）；
-    // 这里只写本端点独有的低频/附加字段。
-    var hint = $("stProgressHint");
-    if (hint) {
-      hint.textContent = (busy && live.elapsed_s != null) ? "已持续 " + Math.round(live.elapsed_s) + " 秒" : "";
-    }
+    // 1.3.6：stProgressHint（Prompt Read 进度 + 已持续时长）也归 renderRealtime
+    // 独占（/api/realtime progress 字段）；这里只写本端点独有的低频/附加字段。
     _stText("stRecoveries", busy && live.reasoning_recoveries != null ? String(live.reasoning_recoveries) : null);
     // 引擎运行时长 + 并发（/v1/status 5 分钟低频；null=尚未取到）
     var up = d.uptime || {};

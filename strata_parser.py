@@ -138,42 +138,59 @@ _FINISH_LABELS = {
 }
 
 # /metrics requests[] 每个请求保留的白名单字段（数字/状态/耗时；正文类字段绝不进）
+# 1.3.6：新增稳定 request.id（关联键）、first_engine_token_s（首引擎 Token
+# 耗时，服务器侧口径——不是客户端端到端 TTFT）、gen、RAM/File Expert Blobs
+# 与 File Read MiB（spec §17；均为计数/容量，非请求正文）。
 _REQUEST_ALLOWED = {
-    "time", "duration_s", "finish",
+    "id", "time", "duration_s", "finish", "gen",
     "prompt_tokens", "prompt_total", "prompt_read", "reused",
-    "output_tokens",
+    "output_tokens", "first_engine_token_s",
     "prompt_ms", "decode_ms", "decode_tok_s",
     "drafts_offered", "drafts_accepted",
     "reasoning_recoveries",
+    "ram_blobs", "file_blobs", "file_mb",
 }
 
 # /metrics engine 白名单（Strata 引擎/运行配置；全部为配置/状态，无请求正文）
+# 1.3.6：新增 gen（引擎代际）、experts（专家总量）、prefill_cap/stages、
+# stream_all_min、prefill_pipe、drafting（drafting 类型，"mtp" 时明确展示 MTP）
 _ENGINE_ALLOWED = {
     "model", "version", "engine", "max_context", "context", "images",
+    "gen", "experts",
     "kv", "kv_resident", "logit_bias", "cvec", "arena_mib", "vram_free_mib",
     "vram_elastic", "expert_slots", "expert_slots_primary",
     "expert_cache_mib", "expert_cache_primary_mib",
     "spec", "spec_min_p", "mtp_max", "lookup",
     "pool_workers", "pcie_frac",
+    "prefill_cap", "prefill_stages", "stream_all_min", "prefill_pipe",
+    "drafting", "drafting_note",
     "conversation_cache_mib", "conversation_cache_slots",
     "conversation_cache_min_free_mib", "conversation_cache_min_tokens",
     "batch_slots", "batch_groups", "slot_cache", "tail_role_token",
 }
 
 # conversation_cache 白名单（计数器/状态；last_event 等字符串短字段可保留）
+# 1.3.6：新增拒绝统计（refused 原因映射/refused_total/last_refused）与
+# Disk Conversation Cache（spec §19；磁盘缓存未开启时 UI 隐藏详情）。
+# 注意：budget_mib 是缓存**预算**，不是当前已使用的 RAM。
 _CONVERSATION_CACHE_ALLOWED = {
     "enabled", "budget_mib", "slots", "parked", "bytes",
     "evictions", "parks", "restores",
     "last_event", "last_tokens", "last_at",
     "requests", "requests_reused", "reused_tokens", "prompt_tokens",
     "last_reused", "last_prompt",
+    "refused", "refused_total", "last_refused",
+    "disk_on", "disk_files", "disk_mib", "disk_cap_mib",
+    "disk_writes", "disk_reads",
 }
 
 # /metrics hardware 白名单（Strata 主机实时硬件——远程监控摘要用）
+# 1.3.6：新增 gpu_pcie_width_max / gpu_pcie_bottleneck（spec §20）
 _HARDWARE_ALLOWED = {
     "gpu_util", "gpu_mem_used", "gpu_mem_total", "gpu_temp",
     "gpu_power", "gpu_power_limit", "gpu_pcie_gen", "gpu_pcie_gen_max",
-    "gpu_pcie_width", "gpu_pcie_rx_mb", "gpu_pcie_tx_mb",
+    "gpu_pcie_width", "gpu_pcie_width_max", "gpu_pcie_rx_mb",
+    "gpu_pcie_tx_mb", "gpu_pcie_bottleneck",
     "cpu", "ram_used", "ram_total", "disk_read_mb", "disk_write_mb",
     "tok_s", "tok_s_mean", "prefill_tok_s_mean",
 }
@@ -482,6 +499,12 @@ def build_live_state(
     queued = queued or 0.0
     status_busy = bool(status.get("busy")) if isinstance(status, dict) else False
     busy = status_busy or running > 0 or outside > 0
+    # 1.3.6（spec §7）：新版 Strata（0.1.77 单请求模式）不返回
+    # running/outside_slots/waiting/admitting/slots——缺失字段不能当成 0
+    # 来判定"无推理活动"。这里保留兼容 int 字段，同时输出存在性标志，
+    # 统一活动判定（strata_telemetry.unified_activity）只采信存在的字段。
+    has_running = isinstance(live, dict) and _lv("running") is not None
+    has_outside_slots = isinstance(live, dict) and _lv("outside_slots") is not None
 
     # 当前请求进度（live 为权威；status 兜底；生成中才可能有值）
     prompt_tokens = _num_nonneg(_lv("prompt_tokens"))
@@ -496,6 +519,15 @@ def build_live_state(
     elapsed_s = _num(_lv("elapsed_s"))
     if elapsed_s is None and isinstance(status, dict):
         elapsed_s = _num(status.get("elapsed_s"))
+
+    # 1.3.6（spec §12/§13）：当前请求 Prompt 进度与缓存复用（live 权威）：
+    # - prompt_read / prompt_total：Prefill 真实进度（43451/70040）；
+    #   连续多轮 prompt_read 不变但 elapsed_s 更新是正常现象，不得据此判空闲；
+    # - reused：当前请求复用的 Prompt Token（当前请求复用率 = reused/prompt_tokens，
+    #   不用服务生命周期累计复用率代替）。
+    prompt_read = _num_nonneg(_lv("prompt_read"))
+    prompt_total = _num_nonneg(_lv("prompt_total"))
+    reused = _num_nonneg(_lv("reused"))
 
     # Slot 快照（/metrics.live.slots 权威；白名单字段）
     slots = []
@@ -519,6 +551,8 @@ def build_live_state(
         "busy": busy,
         "running": int(running),
         "waiting": int(waiting),
+        "has_running": has_running,
+        "has_outside_slots": has_outside_slots,
         "queued": int(queued),
         # 1.3.2：官方 vLLM 口径的等待合计 = queued + waiting（num_requests_waiting）。
         # admitting 是准入过程指标，**不**并入该合计（不能再加一次）。
@@ -537,6 +571,9 @@ def build_live_state(
         "generated": generated,
         "max_tokens": max_tokens,
         "elapsed_s": elapsed_s,
+        "prompt_read": prompt_read,
+        "prompt_total": prompt_total,
+        "reused": reused,
         "reasoning_recoveries": _num_nonneg(status.get("reasoning_recoveries"))
         if isinstance(status, dict) else None,
         "slots": slots,
@@ -593,6 +630,17 @@ def build_conversation_cache(metrics: dict | None) -> dict | None:
     for k, v in cc.items():
         if k in _CONVERSATION_CACHE_ALLOWED:
             out[k] = v
+    # 1.3.6（spec §19）：拒绝原因映射——未知原因采用安全字符串（截断），
+    # 不当作代码/枚举解释；磁盘缓存未开启时 UI 隐藏对应详情。
+    refused = out.get("refused")
+    if isinstance(refused, dict):
+        out["refused"] = {
+            str(k)[:40]: (_num_nonneg(v) if _num_nonneg(v) is not None else 0)
+            for k, v in list(refused.items())[:16]
+        }
+    last_refused = out.get("last_refused")
+    if last_refused is not None and not isinstance(last_refused, (dict, type(None))):
+        out["last_refused"] = str(last_refused)[:40]
     return out
 
 
@@ -607,9 +655,15 @@ def build_recent_requests(metrics: dict | None, limit: int = 20) -> list[dict]:
     - drafts_offered / drafts_accepted / draft_accept_rate
     - prompt_reuse_rate（reused / prompt_total，0~1；分母 0 -> None）
 
-    隐私边界：projection / ram_blobs / file_blobs / file_mb / pcie_share /
-    hit_rate（原始字段名易被误读为"缓存命中率"，改由 prompt_reuse_rate 明确表达）/
-    reasoning_repeat_coverage / engine_generated（与 output_tokens 同源冗余）不进。
+    隐私边界：projection / pcie_share 原始名（hit_rate 已重命名为
+    expert_hit_rate 避免误读为"缓存命中率"）/ reasoning_repeat_coverage /
+    engine_generated（与 output_tokens 同源冗余）不进。
+    1.3.6：id / first_engine_token_s / ram_blobs / file_blobs / file_mb 进入
+    （spec §17：稳定 request.id 关联、首引擎 Token 耗时、Expert Blobs 计数、
+    File Read MiB——均为计数/容量字段，非请求正文）。
+    注意 time 在实际数据中对应请求**开始**附近的时间，不是完成时间；
+    完成时间优先用 telemetry activity 的 finished 事件（RequestEventTracker），
+    没有时用 time + duration_s 作为明确标记的估计值。
     """
     requests = metrics.get("requests") if isinstance(metrics, dict) else None
     if not isinstance(requests, list):
@@ -626,7 +680,9 @@ def build_recent_requests(metrics: dict | None, limit: int = 20) -> list[dict]:
         # 数值净化
         for k in ("time", "duration_s", "prompt_total", "prompt_read", "reused",
                   "output_tokens", "prompt_ms", "decode_ms", "decode_tok_s",
-                  "drafts_offered", "drafts_accepted", "reasoning_recoveries"):
+                  "drafts_offered", "drafts_accepted", "reasoning_recoveries",
+                  "first_engine_token_s", "gen",
+                  "ram_blobs", "file_blobs", "file_mb"):
             entry[k] = _num(entry.get(k)) if k in entry else None
         # 1.3.2：Expert 遥测（重命名避免误读为 Prompt 缓存命中率）：
         # - hit_rate = VRAM Expert Hit Rate（专家驻留命中率，0~1）

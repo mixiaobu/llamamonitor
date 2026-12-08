@@ -7,9 +7,12 @@ llama.cpp 与 Strata 的纯旁路（sidecar）监控程序，Windows 11 桌面�
   不修改、不启停 llama-server，不占用 9091 端口）：`/metrics`（Token 采集）+
   `/health`、`/slots`、`/props`、`/v1/models`（Runtime 遥测，分频 GET）。
 - **Strata**（0.1.43+）：只读取 Strata 的**只读端点**（全部 HTTP GET）：
+  `/v1/telemetry`（Native Telemetry，Schema 1，0.1.77+：实例身份 / 活动请求 /
+  原生速率 / 输出 Counter / 请求生命周期事件 / 每卡传感器 / 拓扑）+
   `/metrics`（JSON 全量遥测：Token 总量 / 实时推理状态 / 最近请求 / 会话缓存 /
   引擎 / 主机硬件）+ `/status`（当前请求阶段）+ `/slots` + `/health` +
-  `/props` + `/v1/models`（分频）。
+  `/props` + `/v1/models`（分频）。旧版 Strata 无 `/v1/telemetry` 时自动
+  回退 legacy 路径，监控能力保留。
 
 一个实例同时只监控一个后端：设置页「连接」卡选择「自动识别 / llama.cpp /
 Strata」（默认自动，按服务特征识别；手动选择可在测试连接时校验一致性），
@@ -33,6 +36,18 @@ Strata」（默认自动，按服务特征识别；手动选择可在测试连�
   活动判定修复（Prompt 处理=活动、stale 不翻 idle）；llama 实时 TPS（/slots
   计数器 delta，任务切换重设基线）；性能页新鲜度四态 badge
   （实时/轻微延迟/数据延迟/状态未知）
+- Native Telemetry（1.3.6，Strata 0.1.77+）：HOT A（`/v1/telemetry`）+ HOT B
+  （`/metrics`）双独立 1s 源（各自超时/错误状态/Last Good，互不阻塞）；统一九态
+  活动状态机（unknown/unloaded/loading/idle/queued/reading/generating/
+  active_unknown_phase/draining，信号冲突保留过渡态，绝不因 slots 为空判空闲）；
+  三种实时速率分离展示（引擎 answer TPS 2s 窗口 / 当前请求平均 TPS / 服务整体
+  输出 Counter 差分 TPS，不互相平均）；实时吞吐曲线改用输出 Counter 差分
+  （修复"推理中曲线为空"——completed totals 在 Decode 期间不变）；请求生命周期
+  （排队/准入/首引擎 Token/完成，instance.id+seq 去重，seq 缺口标记不补造）；
+  Prefill 真实进度（prompt_read/prompt_total，进度暂停不判空闲不插值）；当前请求
+  缓存复用率；服务重启/Counter Reset/Provider 切换安全（历史库不清空）；
+  每端点采集诊断（HTTP 状态/耗时/成功失败计数/跳过轮询/实际间隔）；
+  详细口径见 `docs/METRICS_DEFINITIONS.md` §11
 - Strata 实时推理：推理阶段（Prompt 处理 / 思考 / 生成）、当前与平均生成速度、
   Prompt 处理速度、当前请求进度（生成/预算 + 耗时）、思考恢复、会话缓存状态与
   复用 Token、Draft 接受率、最近请求列表（内存态，不落库）、后端主机硬件

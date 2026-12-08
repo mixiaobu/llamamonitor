@@ -82,6 +82,17 @@ from strata_parser import (
     server_identity,
     strata_capabilities,
 )
+from strata_telemetry import (
+    MAX_TELEMETRY_BYTES,
+    STATUS_FRESH_TTL,
+    TELEMETRY_FRESH_TTL,
+    LifecycleTracker,
+    OutputCounterTracker,
+    RequestEventTracker,
+    build_telemetry_view,
+    parse_telemetry_json,
+    unified_activity,
+)
 
 logger = logging.getLogger("llamamonitor.strata")
 
@@ -91,6 +102,9 @@ MAX_SMALL_BYTES = 1 * 1024 * 1024
 
 # ---- 1.3.3 分层调度（秒）----
 HOT_INTERVAL = 1.0        # HOT PATH：/metrics（官方 Monitor ~1s 节奏）
+# 1.3.6：HOT A = /v1/telemetry（独立 1s deadline 任务，与 HOT B /metrics
+# 互不阻塞——各自独立超时/错误状态/Last Good Snapshot/Single Flight）
+TELEMETRY_INTERVAL = 1.0
 STATUS_INTERVAL = 5.0     # WARM：/status（辅助；activity 权威在 /metrics.live）
 SLOTS_INTERVAL = 10.0     # WARM：/slots（Slot 信息/数量/辅助诊断，不参与 activity）
 HEALTH_INTERVAL = 10.0    # WARM：/health（loaded/模型/context/模态）
@@ -228,6 +242,26 @@ class StrataCollector:
         # HOT 预校验通过的待落库样本 (normalized, metrics, now_wall, now_mono)；
         # WARM 轮消费。失败/无效轮置 None——绝不拿旧样本重算 delta（会误关缺口）
         self._pending_sample: tuple | None = None
+        # ---- 1.3.6：Native Telemetry（HOT A，独立任务/超时/错误/快照）----
+        self._telemetry: dict | None = None            # 最近 build_telemetry_view 视图
+        self._telemetry_received_mono: float | None = None  # 本地 monotonic 接收时刻（§27）
+        self._telemetry_sampled_at: float | None = None     # 远端 sampled_at（Unix 秒）
+        self._telemetry_schema_error: str | None = None
+        self._last_schema_error_logged: str | None = None
+        self._counter_tracker = OutputCounterTracker()
+        self._event_tracker = RequestEventTracker()
+        self._lifecycle = LifecycleTracker()
+        self.aggregate_output_tps: float | None = None  # Counter 差分 TPS（§9-C）
+        self._last_metrics_mono: float | None = None    # 最近 /metrics 成功时刻（新鲜度）
+        self._pending_events: list = []                 # 事件缓冲（WARM 轮落库，§28）
+        self._last_event_gap_logged: tuple | None = None
+        self.last_telemetry_duration_s: float = 0.0
+        self._telemetry_task: asyncio.Task | None = None
+        # ---- 1.3.6 §28：HOT 路径不再同步读 DB——Counter Baseline 状态缓存。
+        # 首次使用时从 DB 加载一次；仅在**落库成功**后推进（DB 失败不推进，
+        # 下一有效样本重算完整 delta，不重复累计）。
+        self._state_cache: dict[str, float] = {}
+        self._state_loaded: bool = False
 
     # ---- 缺口 API（与 MetricsCollector 同名，server 层统一调用） ----
 
@@ -274,7 +308,8 @@ class StrataCollector:
     async def _fetch_text(self, path: str, limit: int,
                           headers: dict | None = None,
                           timeout: float | None = None,
-                          endpoint: str | None = None) -> tuple:
+                          endpoint: str | None = None,
+                          stream: bool = False) -> tuple:
         """
         GET base+path -> (text, ok, error)。
 
@@ -283,52 +318,111 @@ class StrataCollector:
         404/501=unsupported、401=authentication_error、429=rate_limited、
         500/502/503=temporarily_unavailable、timeout、unreachable、
         invalid_response（坏 JSON 由 _fetch_json 记录）。
+
+        1.3.6（spec §29/§33）：
+        - stream=True：流式有界读取（逐块累加，超限即中止——不先无限下载
+          完整响应再检查大小；Native Telemetry 官方 2 MiB 上限）；
+        - 非流式路径先检查 Content-Length（声明超限直接拒绝，不下载 body）；
+        - 记录响应耗时（duration_ms）与 HTTP 状态码到 EndpointState（§33 诊断）。
         """
         now_wall = self.clock.now()
         now_mono = self.clock.monotonic()
+        eff_timeout = timeout if timeout is not None else self._client_timeout
+        t0 = self.clock.monotonic()
         try:
             client = self._get_client()
-            response = await client.get(
-                self.base_url + path, headers=headers or None,
-                timeout=timeout if timeout is not None else self._client_timeout,
-            )
+            if stream:
+                # 流式有界读取（§29：不先无限下载完整响应再检查大小）
+                buf = bytearray()
+                async with client.stream(
+                    "GET", self.base_url + path, headers=headers or None,
+                    timeout=eff_timeout,
+                ) as response:
+                    status = response.status_code
+                    if status != 200:
+                        return None, False, self._fetch_error(
+                            endpoint, now_wall, now_mono,
+                            classify_http_status(status), status, t0)
+                    async for chunk in response.aiter_bytes(65536):
+                        buf.extend(chunk)
+                        if len(buf) > limit:
+                            logger.warning("Strata %s 响应超过 %.1fMB 上限（流式中止）",
+                                           path, limit / 1048576)
+                            return None, False, self._fetch_error(
+                                endpoint, now_wall, now_mono,
+                                "response_too_large", status, t0)
+                text = bytes(buf).decode("utf-8", "replace")
+            else:
+                response = await client.get(
+                    self.base_url + path, headers=headers or None,
+                    timeout=eff_timeout,
+                )
+                status = response.status_code
+                if status != 200:
+                    return None, False, self._fetch_error(
+                        endpoint, now_wall, now_mono,
+                        classify_http_status(status), status, t0)
+                # Content-Length 声明超限：下载前拒绝（不无限下载再检查）
+                try:
+                    declared = int(response.headers.get("content-length") or 0)
+                except (TypeError, ValueError):
+                    declared = 0
+                if declared > limit:
+                    logger.warning("Strata %s 声明响应 %.1fMB 超过 %.1fMB 上限，拒绝",
+                                   path, declared / 1048576, limit / 1048576)
+                    return None, False, self._fetch_error(
+                        endpoint, now_wall, now_mono,
+                        "response_too_large", status, t0)
+                if len(response.content) > limit:
+                    logger.warning("Strata %s 响应超过 %.1fMB 上限，按不可用处理",
+                                   path, limit / 1048576)
+                    return None, False, self._fetch_error(
+                        endpoint, now_wall, now_mono,
+                        "response_too_large", status, t0)
+                text = response.content.decode("utf-8", "replace")
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             if endpoint is not None:
                 err = classify_exception(exc)
-                self._record_endpoint(endpoint, now_wall, now_mono, err)
+                self._record_endpoint(endpoint, now_wall, now_mono, err,
+                                      http_status=None, t0=t0)
             return None, False, classify_exception(exc)
-        status = response.status_code
-        if status != 200:
-            err = classify_http_status(status)
-            if endpoint is not None:
-                self._record_endpoint(endpoint, now_wall, now_mono, err)
-            return None, False, err
-        if len(response.content) > limit:
-            logger.warning("Strata %s 响应超过 %.0fMB 上限，按不可用处理",
-                           path, limit / 1048576)
-            err = "response_too_large"
-            if endpoint is not None:
-                self._record_endpoint(endpoint, now_wall, now_mono, err)
-            return None, False, err
-        text = response.content.decode("utf-8", "replace")
         if endpoint is not None:
-            self._record_endpoint(endpoint, now_wall, now_mono, None)
+            self._record_endpoint(endpoint, now_wall, now_mono, None,
+                                  http_status=status, t0=t0)
         return text, True, None
 
+    def _fetch_error(self, endpoint: str | None, now_wall: float, now_mono: float,
+                     err: str, http_status: int | None, t0: float) -> str:
+        """记录失败（含 http_status/duration——§33 诊断）并返回错误分类。"""
+        if endpoint is not None:
+            self._record_endpoint(endpoint, now_wall, now_mono, err,
+                                  http_status=http_status, t0=t0)
+        return err
+
     def _record_endpoint(self, name: str, now_wall: float, now_mono: float,
-                         error: str | None) -> None:
-        """记录端点尝试结果（状态转换才记日志，不逐轮刷屏 §32）。"""
+                         error: str | None, http_status: int | None = None,
+                         t0: float | None = None) -> None:
+        """记录端点尝试结果（状态转换才记日志，不逐轮刷屏 §32）。
+
+        1.3.6（§33）：附带 http_status 与响应耗时（t0=请求开始 monotonic）。
+        """
         st = self.endpoints.get(name)
         prev_error = st.last_error
+        duration_ms = (
+            round(max(0.0, self.clock.monotonic() - t0) * 1000.0, 1)
+            if t0 is not None else None
+        )
         if error is None:
             was_available = st.available
-            st.record_success(now_wall, now_mono)
+            st.record_success(now_wall, now_mono, duration_ms=duration_ms,
+                              http_status=http_status)
             if not was_available:
                 logger.info("Strata 端点 %s 恢复可用", name)
         else:
-            st.record_failure(now_wall, now_mono, error)
+            st.record_failure(now_wall, now_mono, error, duration_ms=duration_ms,
+                              http_status=http_status)
             if not st.available and (prev_error != error
                                      or st.consecutive_failures in (1, 5, 10, 30)):
                 logger.warning("Strata 端点 %s 不可用（%s，连续 %d 次）",
@@ -450,10 +544,20 @@ class StrataCollector:
             self.backend_hardware = self._sanitize_hardware(metrics)
             self._update_capabilities()
             self._update_server_state(metrics, health_fresh)
+            # 1.3.6：新鲜度/生命周期/请求完成估计（§17/§25/§27）
+            self._last_metrics_mono = now_mono
+            self._note_engine_gen(metrics)
+            for _rr in self.recent_requests:
+                _rid = _rr.get("id")
+                if _rid:
+                    self._event_tracker.mark_finished_estimate(
+                        _rid, _rr.get("time"), _rr.get("duration_s"))
             # 预校验（HOT 与 WARM 落库同一口径 normalize_totals_sample）：
             # 避免"快照说 valid、WARM 说 invalid"的不一致
+            # 1.3.6 §28：Baseline 用内存状态缓存（不再每轮同步读 DB；
+            # 仅在落库成功后推进——DB 失败不推进、不重复累计）
             normalized = normalize_totals_sample(
-                metrics.get("totals"), self._namespaced_state())
+                metrics.get("totals"), self._ensure_state_cache())
             if normalized is None:
                 # 无 totals / 约束违反 / 核心字段缺失：在线但样本无效
                 # （保持旧 baseline + invalid_metrics 缺口）
@@ -498,72 +602,46 @@ class StrataCollector:
 
     def _compute_activity(self) -> None:
         """
-        activity 判定（1.3.3 §4 优先级）：
-        1) /metrics.live 权威：state=reading/generating 或 running>0 或 outside>0；
-        2) /status.busy == true；
-        3) 明确 idle：live.state=="idle" 且 running==0 且 status.busy != true。
-        /slots[].is_processing 绝不参与（它只负责 Slot 信息/数量/辅助诊断）。
-        metrics 失败轮：保留上一轮 activity（source 加 stale: 前缀），
-        不能直接变 idle（§15/§30）。
-        """
-        m = self.endpoints.get("metrics")
-        live = self.live or {}
-        live_state = live.get("state")
-        running = int(live.get("running") or 0)
-        outside = int(live.get("outside_slots") or 0)
-        status = self._status or {}
-        status_ok = self.endpoints.get("status").available
-        status_busy = bool(status.get("busy")) if status_ok else False
-        phase = live.get("phase")
+        统一 activity 判定（1.3.6，spec §8——**唯一实现**在
+        strata_telemetry.unified_activity；Parser / Collector / Overview /
+        Performance 全部使用同一规范化数据，禁止各自实现 busy 判断）。
 
-        if m.available:
-            live_active = (live_state in ("reading", "generating")
-                           or running > 0 or outside > 0)
-            if live_active:
-                act = {
-                    "active": True,
-                    "state": live_state if live_state in ("reading", "generating") else "unknown",
-                    "phase": phase,
-                    "source": "strata.metrics.live",
-                    "confidence": "authoritative",
-                }
-            elif status_ok and status_busy:
-                act = {
-                    "active": True, "state": "unknown",
-                    "phase": status.get("phase"),
-                    "source": "strata.status", "confidence": "secondary",
-                }
-            elif live_state == "idle" and running == 0 and not (status_ok and status_busy):
-                act = {
-                    "active": False, "state": "idle", "phase": phase,
-                    "source": "strata.metrics.live", "confidence": "authoritative",
-                }
-            else:
-                act = {
-                    "active": False, "state": "unknown", "phase": phase,
-                    "source": "strata.metrics.live", "confidence": "degraded",
-                }
-        else:
-            # metrics 失败轮：保留上一轮 activity（不翻 idle；§15/§30）。
-            # stale: 前缀只加一层（上一轮已是 stale 时不重复累积）
-            if self._last_activity is not None:
-                act = dict(self._last_activity)
-                _src = str(act.get("source") or "none")
-                if _src.startswith("stale:"):
-                    _src = _src[len("stale:"):]
-                act["source"] = "stale:" + _src
-                act["confidence"] = "stale"
-            elif status_ok and status_busy:
-                act = {
-                    "active": True, "state": "unknown",
-                    "phase": status.get("phase"),
-                    "source": "strata.status", "confidence": "secondary",
-                }
-            else:
-                act = {
-                    "active": False, "state": "unknown", "phase": None,
-                    "source": "none", "confidence": "unknown",
-                }
+        判定信号（任一有效且新鲜 => 有活动请求）：
+        - telemetry.work.active > 0（HOT A，~1s）；
+        - metrics.live.state == "reading" / "generating"（HOT B）；
+        - metrics.live.running > 0 / outside_slots > 0（字段存在时；
+          新版 Strata 缺失这些字段——缺失不补 0 判定）；
+        - status.busy == true（WARM 辅助）。
+
+        只有新鲜的明确空闲数据（telemetry.active==0 / live.state=="idle" /
+        status.busy==false）才能确认 idle；信号冲突/缺失/过期 -> 保留短暂
+        过渡状态（≤3 轮），之后 unknown——**绝不显示为空闲**（§26）。
+
+        新鲜度（§27）：monotonic 接收时刻起算——Telemetry 5s / Status 15s /
+        Metrics 3s（HOT 1s 节奏 ×3）；读取缓存不刷新新鲜度。
+        """
+        now_mono = self.clock.monotonic()
+        tele_fresh = (
+            self._telemetry_received_mono is not None
+            and (now_mono - self._telemetry_received_mono) <= TELEMETRY_FRESH_TTL
+        )
+        metrics_fresh = (
+            self._last_metrics_mono is not None
+            and (now_mono - self._last_metrics_mono) <= HOT_INTERVAL * 3
+        )
+        st_status = self.endpoints.get("status")
+        status_fresh = bool(
+            st_status.available
+            and st_status.last_attempt_mono is not None
+            and (now_mono - st_status.last_attempt_mono) <= STATUS_FRESH_TTL
+        )
+        act = unified_activity(
+            self._telemetry, self.live, self._status, self._health,
+            self.server_state,
+            {"telemetry": tele_fresh, "metrics": metrics_fresh,
+             "status": status_fresh},
+            previous=self._last_activity,
+        )
         self._last_activity = act
         self.activity_state = act
 
@@ -578,11 +656,23 @@ class StrataCollector:
         间隔为准。
         """
         pending = self._pending_sample
-        if pending is None:
+        if pending is None and not self._pending_events:
             return
-        self._pending_sample = None
-        normalized, metrics, now_wall, now_mono = pending
-        self._persist_valid_sample(normalized, metrics, now_wall, now_mono)
+        if pending is not None:
+            self._pending_sample = None
+            normalized, metrics, now_wall, now_mono = pending
+            self._persist_valid_sample(normalized, metrics, now_wall, now_mono)
+        # 1.3.6：Telemetry 事件缓冲落库（§16/§28：已按 instance.id+seq 去重，
+        # 不会每秒重复写入；同步 DB 写只发生在 WARM 轮，不进实时发布路径）
+        if self._pending_events:
+            if self.db is None:
+                self._pending_events.clear()  # 无 DB：缓冲不增长
+            else:
+                events, self._pending_events = self._pending_events, []
+                now = self.clock.now()
+                for e in events:
+                    self._record_event("strata_request_event", "info", "strata",
+                                       e, now)
 
     async def _poll_status(self) -> None:
         """WARM：/status（5s 节流；辅助源，失败保留上一轮值——故障隔离）。"""
@@ -642,6 +732,148 @@ class StrataCollector:
         self._refresh_static()
         self._reconnect_pending = False
 
+    # ---- 1.3.6：Native Telemetry（HOT A）----
+
+    def _ensure_state_cache(self) -> dict[str, float]:
+        """
+        §28：HOT 路径的 Counter Baseline 状态缓存（替代每轮同步 db.get_state()）。
+        首次使用时从 DB 加载一次；仅在落库**成功**后推进（见
+        _persist_valid_sample）——DB 失败不推进 Baseline，下一有效样本
+        重算完整 delta（不重复累计）。
+        """
+        if not self._state_loaded:
+            self._state_cache = self._namespaced_state()
+            self._state_loaded = True
+        return self._state_cache
+
+    async def _telemetry_round(self) -> None:
+        """
+        1.3.6 HOT A：GET /v1/telemetry（Native Telemetry，Schema Version 1）。
+
+        独立任务 / 独立超时（HOT_TIMEOUT）/ 独立错误状态 / 独立 Last Good
+        Snapshot（self._telemetry）/ Single Flight（由 _telemetry_loop 的
+        deadline 调度保证）——与 HOT B（/metrics）互不阻塞，不等待对方
+        完成才发布（spec §23）。
+
+        职责（spec §5/§6/§9/§16/§25/§27）：
+        - 服务活动、实例身份（instance.id/boot_time）、请求关联（work.requests
+          + activity 事件流，seq 去重）、原生速率（rates.answer_tok_s）、
+          服务整体输出 Counter 差分 TPS（aggregate_output_tps）；
+        - 实例变化 -> 清旧请求关联/速率 Baseline/事件游标（**历史库不清**）；
+        - 404/501 -> 旧版兼容回退（/metrics 路径不受影响）；
+          401/403 -> 鉴权失败，不通过自动降级绕过；
+          Schema 不兼容 -> 明确报告，不猜测结构；
+        - 失败只记端点状态——保留上一份 Last Good Snapshot，绝不覆盖为 None。
+        """
+        now_mono = self.clock.monotonic()
+        st = self.endpoints.get("telemetry")
+        if not st.should_poll(now_mono):
+            st.record_skip()
+            return
+        text, ok, _err = await self._fetch_text(
+            "/v1/telemetry", MAX_TELEMETRY_BYTES,
+            headers={"Accept": "application/json"},
+            timeout=HOT_TIMEOUT, endpoint="telemetry", stream=True)
+        if not ok or text is None:
+            # 旧版回退（404）：保持旧 /metrics 监控路径；鉴权失败（401/403）
+            # 不绕过——两者都只表现为 telemetry 端点不可用
+            self.endpoint_ok["telemetry"] = False
+            return
+        raw = parse_telemetry_json(text)
+        if raw is None:
+            self._record_endpoint("telemetry", self.clock.now(),
+                                  self.clock.monotonic(), "invalid_response")
+            self.endpoint_ok["telemetry"] = False
+            return
+        view = build_telemetry_view(raw)
+        if view is None:
+            self._record_endpoint("telemetry", self.clock.now(),
+                                  self.clock.monotonic(), "invalid_response")
+            self.endpoint_ok["telemetry"] = False
+            return
+        schema_error = view.get("schema_error")
+        if schema_error:
+            # Schema 不兼容：明确报告，不猜测结构（§26）；同一错误不重复刷日志
+            self._telemetry_schema_error = schema_error
+            if self._last_schema_error_logged != schema_error:
+                logger.warning("Strata Native Telemetry Schema 不兼容: %s", schema_error)
+                self._last_schema_error_logged = schema_error
+            self._record_endpoint("telemetry", self.clock.now(),
+                                  self.clock.monotonic(), "schema_incompatible")
+            self.endpoint_ok["telemetry"] = False
+            return
+        if self._telemetry_schema_error is not None:
+            self._telemetry_schema_error = None
+            self._last_schema_error_logged = None
+
+        self._telemetry = view
+        self._telemetry_received_mono = now_mono   # 本地接收时刻（§27：Age 优先 monotonic）
+        self._telemetry_sampled_at = view.get("sampled_at")
+        self.endpoint_ok["telemetry"] = True
+
+        # ---- 生命周期识别（§25）----
+        inst = view.get("instance") or {}
+        totals = view.get("totals") or {}
+        instance_id = inst.get("id") if isinstance(inst.get("id"), str) else None
+        lc = self._lifecycle.observe(
+            instance_id=instance_id,
+            boot_time=inst.get("boot_time"),
+            totals_since=totals.get("since"),
+            model_id=(view.get("model") or {}).get("id"),
+        )
+        if lc["instance_changed"]:
+            # 实例改变（HTTP 服务重启/boot 代际变化）：清旧请求关联、实时速率
+            # Baseline、旧事件游标和不兼容瞬时状态——**历史数据库不得清空**
+            self._counter_tracker.reset()
+            self._event_tracker.reset()
+            self.aggregate_output_tps = None
+            self._last_activity = None
+            self._last_event_gap_logged = None
+            logger.info("Strata 服务实例改变（instance.id/boot_time）：重建 Telemetry "
+                        "Baseline，清除旧请求关联（历史数据保留）")
+        if lc["model_switched"]:
+            logger.info("Strata 模型切换: %s", (view.get("model") or {}).get("id"))
+
+        # ---- 事件流 + 请求关联（§16：instance.id + event.seq 去重；不补造）----
+        ev = self._event_tracker.observe(
+            instance_id, view.get("activity"),
+            (view.get("work") or {}).get("requests"))
+        if ev["gap_detected"] and self._event_tracker.last_gap != self._last_event_gap_logged:
+            self._last_event_gap_logged = self._event_tracker.last_gap
+            logger.warning("Strata Telemetry 事件 seq 缺口 %s：事件历史不完整"
+                           "（记录，不补造遗漏事件）", self._event_tracker.last_gap)
+        # 新事件缓冲 -> WARM 轮落库（§28：同步 DB 写不进实时发布路径；
+        # 已处理事件去重后不会重复写入；缓冲有界——WARM 停摆时不无限增长）
+        for e in ev["new_events"]:
+            self._pending_events.append({
+                "seq": e.get("seq"), "request_id": e.get("request_id"),
+                "event": e.get("event"), "outcome": e.get("outcome"),
+            })
+        if len(self._pending_events) > 512:
+            del self._pending_events[:-512]
+
+        # ---- 服务整体实时输出吞吐（§9-C：Counter 差分；首采样=None）----
+        rates = view.get("rates") or {}
+        self.aggregate_output_tps = self._counter_tracker.sample(
+            instance_id, view.get("sampled_at"),
+            rates.get("output_tokens_server_counter"))
+
+        # 合并发布：Telemetry 新鲜成功即刻重算统一 activity（不等 /metrics）
+        self._recompute_activity()
+
+    def _note_engine_gen(self, metrics: dict) -> None:
+        """engine.gen 变化（引擎重新加载——不一定代表 HTTP 服务重启，§25）。"""
+        gen = (metrics.get("engine") or {}).get("gen") if isinstance(metrics, dict) else None
+        if gen is None:
+            return
+        lc = self._lifecycle.observe(engine_gen=gen)
+        if lc["engine_reloaded"]:
+            logger.info("Strata 引擎重新加载（engine.gen=%s）", gen)
+
+    def _recompute_activity(self) -> None:
+        """统一 activity 判定入口（唯一实现：strata_telemetry.unified_activity）。"""
+        self._compute_activity()
+
     async def collect_once(self) -> dict:
         """
         一轮完整采集（1.3.3 兼容入口：测试 / 独立模式 / lifespan 首轮）。
@@ -664,6 +896,13 @@ class StrataCollector:
             await self._poll_health()
         if self._reconnect_pending or self._round % 300 == 1:
             await self._poll_metadata()
+        # 1.3.6：Native Telemetry 先行（activity 合并用最新视图；失败不影响后续）
+        try:
+            await self._telemetry_round()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("Strata Telemetry 轮错误（不影响 /metrics）: %r", exc)
         snapshot = await self._hot_round()
         try:
             self._persist_round()
@@ -690,26 +929,33 @@ class StrataCollector:
 
     def realtime_payload(self) -> dict:
         """
-        1.3.3 /api/realtime 数据源（spec §12/§31）：HOT PATH 最新态聚合。
+        1.3.6 /api/realtime 数据源（spec §30 规范化结构；保持旧契约兼容）：
 
-        - activity：_compute_activity（§4 优先级；metrics.live 权威）；
-        - throughput：current = live.tok_s 按阶段路由（1.3.5，与总览页同口径）：
-          reading（Prompt 处理）-> current_prompt_tps；
-          generating/unknown（生成/thinking）-> current_decode_tps；
-          无活动 -> 双 None（0-vs-null）。当前 Strata（0.1.43.1）reading 阶段
-          live.tok_s=null（无实时 Prefill 口径）；未来版本若在 reading 报 tok_s，
-          路由到 prompt，不再误标 decode。
-          average=tok_s_mean（会话平均）；prefill_tok_s_mean 是平均 Prefill，
-          归 average 侧；
-        - requests：processing=running；waiting=waiting_total（官方 vLLM 口径
-          queued+waiting）；queued=queued 原始值；
-        - slots：active=outside_slots；total=/slots 快照长度（WARM 10s 节奏）；
-        - tokens：当前请求 prompt/generated/max_tokens（未生成时 None，绝不 0）；
-        - freshness：sample_timestamp = 最近 HOT 成功（§14）；
-        - diagnostics：HOT 循环诊断 + 各端点健康（§16/§31）。
+        - activity：unified_activity 唯一判定（§8；含 service 生命周期字段）；
+        - throughput（§9 三种速率 + §10 服务整体输出，明确区分）：
+            engine_decode_tps       = telemetry.rates.answer_tok_s（引擎报告，
+                                      标注 engine_decode_window_s 窗口——通常 2s）
+            request_mean_decode_tps = metrics.live.tok_s_mean（当前请求平均，
+                                      不用已完成请求的平均覆盖）
+            aggregate_output_tps    = telemetry Counter 差分（服务整体实时输出；
+                                      与 completed totals delta 解耦——§10）
+            prefill_mean_tps        = telemetry.rates.prefill_tok_s 或
+                                      metrics.live.prefill_tok_s_mean
+            current_*/average_*     = 1.3.5 阶段路由（保留兼容）；
+        - requests：live running/waiting/queued + telemetry work 计数（§24：
+          活动请求数首选 Telemetry）；
+        - progress：当前请求 Prompt/Decode 进度与**当前请求**缓存复用（§12/§13：
+          reused/prompt_tokens = 当前请求复用率，不用生命周期累计）；
+        - instance/devices：实例身份（关联键）与每卡遥测（§20）；
+        - request_lifecycle：事件跟踪器摘要（§16/§17：首引擎 Token 耗时、
+          排队/准入/完成时间；finished_at_estimated 明确标记为估计值）；
+        - freshness（§27）：各来源独立 age（monotonic 接收时刻）+ 远端
+          sampled_at（不假定与本机时钟同步）；
+        - diagnostics：HOT 循环诊断 + 各端点健康（§33 扩展字段）。
         严格 0-vs-null：缺失/不支持字段 = None。
         """
         now = self.clock.now()
+        now_mono = self.clock.monotonic()
         act = self.activity_state or {}
         live = self.live or {}
         snap = self.last_snapshot or {}
@@ -718,6 +964,29 @@ class StrataCollector:
             int(max(0.0, (now - self.sample_timestamp) * 1000))
             if self.sample_timestamp is not None else None
         )
+        # 1.3.6：各来源新鲜度（monotonic 接收 age——§27；读缓存不刷新）
+        tele_fresh = (
+            self._telemetry_received_mono is not None
+            and (now_mono - self._telemetry_received_mono) <= TELEMETRY_FRESH_TTL
+        )
+        metrics_fresh = (
+            self._last_metrics_mono is not None
+            and (now_mono - self._last_metrics_mono) <= HOT_INTERVAL * 3
+        )
+        st_status = self.endpoints.get("status")
+        status_fresh = bool(
+            st_status.available and st_status.last_attempt_mono is not None
+            and (now_mono - st_status.last_attempt_mono) <= STATUS_FRESH_TTL
+        )
+
+        def _age_ms(mono: float | None) -> int | None:
+            return (int(max(0.0, (now_mono - mono) * 1000))
+                    if mono is not None else None)
+
+        tele = self._telemetry if tele_fresh else {}
+        rates = tele.get("rates") or {}
+        work = tele.get("work") or {}
+        inst = tele.get("instance") or {}
         # errors：仅不可用端点（可用端点不占 payload）
         _errors = {}
         for _name in self.endpoints.names():
@@ -733,6 +1002,11 @@ class StrataCollector:
                 _cur_prompt, _cur_decode = None, _tok_s
         else:
             _cur_prompt, _cur_decode = None, None
+        # 1.3.6 §9-A：当前引擎生成速率优先 telemetry.rates.answer_tok_s
+        _engine_decode = rates.get("answer_tok_s") if tele_fresh else None
+        _prefill_mean = (rates.get("prefill_tok_s") if tele_fresh else None)
+        if _prefill_mean is None:
+            _prefill_mean = live.get("prefill_tok_s_mean")
         return {
             "provider": "strata",
             "server_online": bool(snap.get("online")),
@@ -742,17 +1016,32 @@ class StrataCollector:
                 "phase": act.get("phase"),
                 "source": act.get("source"),
                 "confidence": act.get("confidence"),
+                "service": act.get("service"),
             },
             "throughput": {
                 "current_decode_tps": _cur_decode,
                 "current_prompt_tps": _cur_prompt,
                 "average_decode_tps": live.get("tok_s_mean"),
                 "average_prompt_tps": live.get("prefill_tok_s_mean"),
+                # 1.3.6（§9/§10）：三种速率 + 服务整体输出（明确区分，不平均）
+                "engine_decode_tps": _engine_decode,
+                "engine_decode_window_s": (
+                    rates.get("answer_window_s") if tele_fresh else None),
+                "request_mean_decode_tps": live.get("tok_s_mean"),
+                "aggregate_output_tps": (
+                    self.aggregate_output_tps if tele_fresh else None),
+                "prefill_mean_tps": _prefill_mean,
             },
             "requests": {
                 "processing": live.get("running"),
                 "waiting": live.get("waiting_total"),
                 "queued": live.get("queued"),
+                # 1.3.6（§24）：活动请求数首选 Telemetry work 计数
+                "active": work.get("active") if tele_fresh else None,
+                "slots_requested": work.get("slots_requested") if tele_fresh else None,
+                "slots_effective": (
+                    work.get("slots_effective") if tele_fresh else None),
+                "queued_telemetry": work.get("queued") if tele_fresh else None,
             },
             "slots": {
                 "active": live.get("outside_slots"),
@@ -762,11 +1051,41 @@ class StrataCollector:
                 "prompt": live.get("prompt_tokens"),
                 "generated": live.get("generated"),
                 "max_tokens": live.get("max_tokens"),
+                # 1.3.6（§13）：当前请求缓存复用（实时推理区展示）
+                "reused": live.get("reused"),
             },
+            # 1.3.6（§12/§13）：当前请求进度（Prompt Read 真实进度 +
+            # 当前请求复用；generated 含进行中输出——与已完成累计解耦）
+            "progress": {
+                "prompt_tokens": live.get("prompt_tokens"),
+                "generated": live.get("generated"),
+                "max_tokens": live.get("max_tokens"),
+                "reused": live.get("reused"),
+                "prompt_read": live.get("prompt_read"),
+                "prompt_total": live.get("prompt_total"),
+                "elapsed_s": live.get("elapsed_s"),
+            },
+            # 1.3.6（§5/§25）：实例身份（请求关联键；重启检测）
+            "instance": ({
+                "id": inst.get("id"),
+                "state": inst.get("state"),
+                "boot_time": inst.get("boot_time"),
+            } if tele_fresh else None),
+            # 1.3.6（§20）：每卡遥测（显存 Bytes/util 百分数/temp 摄氏/power W）
+            "devices": list(tele.get("devices") or []),
+            # 1.3.6（§16/§17）：请求生命周期（事件跟踪；估计值明确标记）
+            "request_lifecycle": self._event_tracker.summary(),
             "freshness": {
                 "sample_timestamp": self.sample_timestamp,
                 "age_ms": age_ms,
                 "source": "strata.metrics",
+                # 1.3.6（§27）：各来源独立新鲜度（monotonic 接收 age）
+                "telemetry_age_ms": _age_ms(self._telemetry_received_mono),
+                "metrics_age_ms": _age_ms(self._last_metrics_mono),
+                "status_age_ms": _age_ms(
+                    st_status.last_attempt_mono if st_status.available else None),
+                "server_sampled_at": (
+                    self._telemetry_sampled_at if tele_fresh else None),
             },
             "errors": _errors,
             "diagnostics": {
@@ -774,9 +1093,15 @@ class StrataCollector:
                 "last_hot_duration_ms": int(round(self.last_hot_duration_s * 1000)),
                 "hot_overrun": self.hot_overrun,
                 "hot_overrun_count": self.hot_overrun_count,
+                # 1.3.6（§33）：Telemetry 循环诊断 + schema 错误（如有）
+                "telemetry_loop_interval_ms": int(round(TELEMETRY_INTERVAL * 1000)),
+                "last_telemetry_duration_ms": int(
+                    round(self.last_telemetry_duration_s * 1000)),
+                "telemetry_schema_error": self._telemetry_schema_error,
                 "source": {
                     name: self.endpoints.get(name).to_dict(now)
-                    for name in ("metrics", "slots", "status")
+                    for name in ("metrics", "telemetry", "slots", "status",
+                                 "health")
                 },
             },
         }
@@ -798,6 +1123,11 @@ class StrataCollector:
             return
         self._started = True
         loop = asyncio.get_running_loop()
+        # 1.3.6：HOT A（/v1/telemetry）与 HOT B（/metrics）各自独立 1s
+        # deadline 任务——独立超时/错误状态/Last Good Snapshot，互不阻塞，
+        # 不等待对方完成才发布（spec §23）
+        self._telemetry_task = loop.create_task(
+            self._telemetry_loop(), name="strata-telemetry")
         self._hot_task = loop.create_task(self._hot_loop(), name="strata-hot")
         self._warm_task = loop.create_task(self._warm_loop(), name="strata-warm")
         self._cold_tasks = [
@@ -836,6 +1166,27 @@ class StrataCollector:
                     cb(snap)
                 except Exception:
                     logger.exception("Strata on_hot_round 回调异常（不影响采集）")
+
+        await sched.run(_work)
+
+    async def _telemetry_loop(self) -> None:
+        """1.3.6 HOT A 循环：monotonic deadline 调度（与 _hot_loop 同语义）。
+
+        独立任务/独立调度器：/v1/telemetry 卡 1.5s+ 或持续失败时，
+        /metrics 的 1s 节奏完全不受影响（反之亦然）；任何单轮异常只记
+        日志，循环不退出；关闭时由 stop_tasks 正确取消。
+        """
+        sched = DeadlineScheduler(TELEMETRY_INTERVAL, self.clock,
+                                  name="strata-telemetry")
+
+        async def _work() -> None:
+            try:
+                await self._telemetry_round()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Strata Telemetry 轮异常（已记录，继续下一轮）")
+            self.last_telemetry_duration_s = sched.last_duration_s
 
         await sched.run(_work)
 
@@ -911,7 +1262,8 @@ class StrataCollector:
 
     async def stop_tasks(self) -> None:
         """取消全部后台采集任务（shutdown；幂等；CancelledError 不外泄）。"""
-        tasks = [t for t in (self._hot_task, self._warm_task, *self._cold_tasks)
+        tasks = [t for t in (self._telemetry_task, self._hot_task,
+                             self._warm_task, *self._cold_tasks)
                  if t is not None]
         for t in tasks:
             if not t.done():
@@ -921,6 +1273,7 @@ class StrataCollector:
                 await t
             except (asyncio.CancelledError, Exception):
                 pass
+        self._telemetry_task = None
         self._hot_task = None
         self._warm_task = None
         self._cold_tasks = []
@@ -1269,6 +1622,10 @@ class StrataCollector:
                 logger.info("数据库恢复健康，写入继续")
             try:
                 self.persist_sample(normalized, now=now)
+                # 1.3.6 §28：落库成功才推进 HOT 路径的 Baseline 状态缓存
+                #（DB 失败不推进——下一有效样本重算完整 delta，不重复累计）
+                for _counter, _value in normalized["counters"].items():
+                    self._state_cache[_counter] = _value
                 if self.last_db_error is not None:
                     logger.info("数据库写入恢复（上轮失败: %r）", self.last_db_error)
                     if self.db.health == "unavailable":
@@ -1287,6 +1644,34 @@ class StrataCollector:
         self._gaps.on_valid_sample(now_wall, now_mono)
         snapshot["_valid"] = True
         return snapshot
+
+    def _live_row_rates(self) -> tuple:
+        """
+        1.3.6（§10/§31）：live_samples（TPS 实时曲线数据源）的实时速率。
+
+        Decode 期间已完成请求累计（metrics.totals）不变（spec §10 实测：
+        output_tokens 恒 1427 而实时 Counter 持续增长）——只依赖窗口 delta
+        会导致曲线整段空白。有活动请求时优先引擎实时速率：
+        - decode：telemetry.rates.answer_tok_s -> live.tok_s（仅
+          generating/active_unknown_phase/unknown 阶段）；
+        - prompt：telemetry.rates.prefill_tok_s -> live.prefill_tok_s_mean
+          （仅 reading 阶段；§12 报告的平均速度口径）。
+        返回 (decode_rate, prompt_rate)；None = 无实时速率（调用方回退
+        窗口 delta 口径）。daily_usage 仍只累计已完成 totals——不重复记账。
+        """
+        act = self.activity_state or {}
+        if not act.get("active"):
+            return None, None
+        rates = self.engine_rates()
+        live = self.live or {}
+        state = act.get("state")
+        if state == "reading":
+            v = rates.get("prefill_tok_s")
+            return None, v if v is not None else live.get("prefill_tok_s_mean")
+        if state in ("generating", "active_unknown_phase", "unknown"):
+            v = rates.get("answer_tok_s")
+            return (v if v is not None else live.get("tok_s")), None
+        return None, None
 
     def persist_sample(self, normalized: dict, now: float | None = None) -> dict:
         """
@@ -1313,20 +1698,43 @@ class StrataCollector:
         drafts = deltas.get("drafts_offered")
         accepted = deltas.get("drafts_accepted")
 
+        # 1.3.6（§10）：TPS 曲线数据源——有活动请求时用引擎实时速率
+        #（completed totals 窗口 delta 在 Decode 期间恒 0）；无实时速率
+        # 回退窗口 delta 口径。仅影响 live_samples；daily_usage 不变。
+        _rt_decode, _rt_prompt = self._live_row_rates()
+
+        # 1.3.6（§8/§24）：处理中/等待请求数首选 Telemetry work 计数
+        #（新版 /metrics live 可能缺少 running/waiting——不得补 0 误判）
+        _tele_fresh = (
+            self._telemetry_received_mono is not None
+            and (self.clock.monotonic() - self._telemetry_received_mono)
+            <= TELEMETRY_FRESH_TTL
+        )
+        _work = ((self._telemetry or {}).get("work") or {}) if _tele_fresh else {}
+        _processing = (_work.get("active") if _tele_fresh else None)
+        if _processing is None:
+            _processing = (self.live or {}).get("running")
+        _deferred = (_work.get("queued") if _tele_fresh else None)
+        if _deferred is None:
+            _deferred = (self.live or {}).get("waiting")
+
         live_row = {
             "timestamp": int(now),
             "prompt_delta": int(new_prompt) if new_prompt is not None else None,
             "cached_delta": int(reused) if reused is not None else None,
             "output_delta": int(output) if output is not None else None,
-            # 窗口吞吐（服务端计时口径，与 llama.cpp 的 prompt_tps/decode_tps 同义）
-            "prompt_tps": tps(new_prompt, prompt_seconds),
-            "decode_tps": tps(output, decode_seconds),
-            "requests_processing": (self.live or {}).get("running"),
-            "requests_deferred": (self.live or {}).get("waiting"),
+            # 1.3.6：实时速率优先（引擎报告口径）；回退窗口 delta
+            #（服务端计时口径，与 llama.cpp 的 prompt_tps/decode_tps 同义）
+            "prompt_tps": (_rt_prompt if _rt_prompt is not None
+                           else tps(new_prompt, prompt_seconds)),
+            "decode_tps": (_rt_decode if _rt_decode is not None
+                           else tps(output, decode_seconds)),
+            "requests_processing": _processing,
+            "requests_deferred": _deferred,
             "context_max": (self.model_info or {}).get("context_window"),
             "mtp_accept_rate": mtp_accept_rate(accepted, drafts),
             "kv_cache_usage_ratio": None,
-            "busy_slots": (self.live or {}).get("running"),
+            "busy_slots": _processing,
             "prompt_seconds": prompt_seconds,
             "predicted_seconds": decode_seconds,
         }
@@ -1375,9 +1783,42 @@ class StrataCollector:
             "strata": self._strata_block(),
         }
 
+    def telemetry_public(self) -> dict | None:
+        """
+        1.3.6：Native Telemetry 规范化视图对外暴露（/api/strata/live）。
+
+        仅新鲜时返回（monotonic 接收 age <= TELEMETRY_FRESH_TTL）；
+        过期/从未成功 = None（调用方显示陈旧/不可用，绝不冒充新鲜）。
+        """
+        if self._telemetry_received_mono is None:
+            return None
+        if (self.clock.monotonic() - self._telemetry_received_mono) > TELEMETRY_FRESH_TTL:
+            return None
+        return self._telemetry
+
+    def engine_rates(self) -> dict:
+        """
+        1.3.6（§9/§24）：当前引擎速率（telemetry.rates 白名单视图）。
+
+        仅 Telemetry 新鲜时返回；过期/从未成功 = {}（调用方回退
+        metrics.live 速率，绝不把陈旧值当实时值）。
+        """
+        if self._telemetry_received_mono is None:
+            return {}
+        if (self.clock.monotonic() - self._telemetry_received_mono) > TELEMETRY_FRESH_TTL:
+            return {}
+        return ((self._telemetry or {}).get("rates")) or {}
+
     def _strata_block(self) -> dict:
         """Strata 专属状态块（/api/status.strata / 快照内复用）。"""
         live = self.live or {}
+        # 1.3.6（§24/§9）：Telemetry 原生速率 + Counter 差分 TPS（仅新鲜时输出）
+        tele = {}
+        if (self._telemetry_received_mono is not None
+                and (self.clock.monotonic() - self._telemetry_received_mono)
+                <= TELEMETRY_FRESH_TTL):
+            tele = self._telemetry or {}
+        rates = tele.get("rates") or {}
         return {
             "state": self.server_state,
             "state_label": strata_state_label(self.server_state),
@@ -1390,6 +1831,14 @@ class StrataCollector:
             "tok_s": live.get("tok_s"),
             "tok_s_mean": live.get("tok_s_mean"),
             "prefill_tok_s_mean": live.get("prefill_tok_s_mean"),
+            # 1.3.6 新增（严格 0-vs-null；缺失=None）
+            "engine_decode_tps": rates.get("answer_tok_s"),
+            "engine_decode_window_s": rates.get("answer_window_s"),
+            "prefill_telemetry_tps": rates.get("prefill_tok_s"),
+            "aggregate_output_tps": self.aggregate_output_tps,
+            "reused": live.get("reused"),
+            "prompt_read": live.get("prompt_read"),
+            "prompt_total": live.get("prompt_total"),
             "prompt_tokens": live.get("prompt_tokens"),
             "generated": live.get("generated"),
             "max_tokens": live.get("max_tokens"),

@@ -570,22 +570,53 @@ def _ov_tps_display_with_streak(
 
 def _strata_realtime_tps(collector, kind: str):
     """
-    Strata 实时 TPS（1.3.4）：/metrics 是 1s 实时更新，live.tok_s 是服务端
-    实测的当前 token 吞吐（权威口径）。按 activity 状态路由：
-    - state=reading（Prompt 处理中）-> prompt TPS；
-    - state=generating/unknown（生成/thinking）-> decode TPS。
-    thinking 阶段 output counter 不增长（DB 窗口 delta=0），实时值是当时
-    唯一可靠的速率来源；无活动/无 tok_s 时返回 None（由调用方回退 DB 样本）。
+    Strata 实时 TPS（1.3.4；1.3.6 §9/§24 来源优先级升级）：
+
+    - state=reading（Prompt 处理中）-> Prompt 速率：首选 Telemetry
+      rates.prefill_tok_s（§24：当前引擎速率首选 Telemetry），回退
+      metrics.live.prefill_tok_s_mean（报告的平均速度，§12——不是瞬时值，
+      但它是 Prefill 期间唯一可靠的速率口径）；
+    - state=generating/active_unknown_phase/unknown（生成/thinking）->
+      Decode 速率：首选 Telemetry rates.answer_tok_s（引擎报告，通常
+      2s 窗口，§9-A），回退 metrics.live.tok_s；
+    - 无活动/无速率 -> None（调用方回退 DB 样本；显示层三态处理）。
+
+    注意：这里是"当前引擎速率"；服务整体实时输出吞吐用
+    aggregate_output_tps（Telemetry Counter 差分，§9-C/§10），
+    请求平均用 tok_s_mean（§9-B）——三者口径不同，禁止简单平均。
     """
-    live = getattr(collector, "live", None) or {}
     act = getattr(collector, "activity_state", None) or {}
-    tok_s = live.get("tok_s")
-    if tok_s is None or not act.get("active"):
+    if not act.get("active"):
         return None
     state = act.get("state")
+    live = getattr(collector, "live", None) or {}
+    rates = (collector.engine_rates()
+             if hasattr(collector, "engine_rates") else {})
     if kind == "prompt":
-        return tok_s if state == "reading" else None
-    return tok_s if state in ("generating", "unknown") else None
+        if state != "reading":
+            return None
+        v = rates.get("prefill_tok_s")
+        return v if v is not None else live.get("prefill_tok_s_mean")
+    if state in ("generating", "active_unknown_phase", "unknown"):
+        v = rates.get("answer_tok_s")
+        return v if v is not None else live.get("tok_s")
+    return None
+
+
+def _strata_db_fallback_allowed(collector) -> bool:
+    """
+    1.3.6（§8/§26/§31）：DB 窗口样本兜底是否允许。
+
+    1.3.5 语义：DB 窗口值仅作 /metrics 不可用时兜底。1.3.6 §10 起
+    live_samples.decode_tps 优先写引擎实时速率——请求完成后若采集器已
+    确认新鲜空闲（activity.active=False，unified_activity 只由新鲜明确
+    空闲证据产生该值），DB 里的旧正速率绝不能再冒充当前吞吐（否则陈旧
+    样本会持续制造虚假「活跃」，违反 §31）。活动未知/活跃/过渡
+    （/metrics 不可用、信号过期等）时保持 1.3.5 兜底语义——保留最后
+    成功数据并配合 source_health/新鲜度展示数据延迟（§26）。
+    """
+    act = getattr(collector, "activity_state", None) or {}
+    return act.get("active") is not False
 
 
 def _require_loopback(request: Request) -> None:
@@ -1090,15 +1121,17 @@ def build_app(
             if provider == "strata":
                 # 1.3.5：Strata TPS = 实时 tok_s 阶段路由（/metrics 1s 实时更新；
                 # DB 窗口样本在 thinking 阶段 delta=0 会误判"无数据"——性能页
-                # 顶部摘要此前因此恒显 --）。DB 窗口值仅作 /metrics 不可用兜底。
+                # 顶部摘要此前因此恒显 --）。DB 窗口值仅作 /metrics 不可用兜底
+                # （1.3.6：确认新鲜空闲时禁用，见 _strata_db_fallback_allowed）。
                 _pt = _strata_realtime_tps(collector, "prompt")
                 _dt = _strata_realtime_tps(collector, "decode")
+                _fb = _strata_db_fallback_allowed(collector)
                 _prompt_tps = (
                     _pt if _pt is not None
-                    else ((latest or {}).get("prompt_tps")))
+                    else ((latest or {}).get("prompt_tps") if _fb else None))
                 _decode_tps = (
                     _dt if _dt is not None
-                    else ((latest or {}).get("decode_tps")))
+                    else ((latest or {}).get("decode_tps") if _fb else None))
             else:
                 _prompt_tps = latest["prompt_tps"] if latest else None
                 _decode_tps = latest["decode_tps"] if latest else None
@@ -1961,6 +1994,11 @@ def build_app(
             "uptime": getattr(c, "_uptime_info", None),
             "capabilities": c.capabilities,
             "last_update": c.last_update,
+            # 1.3.6（spec §5/§20/§16）：Native Telemetry 视图（仅新鲜时非
+            # null）+ 统一活动判定 + 请求生命周期（事件跟踪；估计值已标记）
+            "telemetry": c.telemetry_public(),
+            "activity": (c.activity_state or None),
+            "request_lifecycle": c._event_tracker.summary(),
         }
 
     def _is_local_server(server_id: str) -> bool:
@@ -2624,12 +2662,16 @@ def build_app(
         if provider == "strata":
             _rt_prompt = _strata_realtime_tps(collector, "prompt")
             _rt_decode = _strata_realtime_tps(collector, "decode")
+            # 1.3.6（§8/§26/§31）：确认新鲜空闲时禁用 DB 窗口兜底——
+            # live_samples 现优先写引擎实时速率（§10），请求完成后旧样本的
+            # 正速率不得再冒充当前吞吐；活动未知/活跃时保持 1.3.5 兜底。
+            _fb = _strata_db_fallback_allowed(collector)
             _prompt_value = (
                 _rt_prompt if _rt_prompt is not None
-                else (latest or {}).get("prompt_tps"))
+                else ((latest or {}).get("prompt_tps") if _fb else None))
             _decode_value = (
                 _rt_decode if _rt_decode is not None
-                else (latest or {}).get("decode_tps"))
+                else ((latest or {}).get("decode_tps") if _fb else None))
         else:
             _prompt_value = (latest or {}).get("prompt_tps")
             _decode_value = (latest or {}).get("decode_tps")
@@ -2641,6 +2683,19 @@ def build_app(
             _tps_streak, "decode", _decode_value,
             bool(online), (latest or {}).get("output_delta") is not None,
         )
+        # 1.3.6（§31）：有活动推理但暂无速率上报时，提示语不得说
+        # 「当前无对应推理活动」——明确当前阶段，等待速率上报/下一轮确认
+        if provider == "strata":
+            _act_state = (getattr(collector, "activity_state", None)
+                          or {}).get("state")
+            if prompt_disp.get("display") == "idle" and _act_state in (
+                    "reading", "queued"):
+                prompt_disp = dict(prompt_disp,
+                                   tip="正在处理 Prompt（暂无速率上报）")
+            if decode_disp.get("display") == "idle" and _act_state in (
+                    "generating", "active_unknown_phase", "draining"):
+                decode_disp = dict(decode_disp,
+                                   tip="正在生成（暂无速率上报）")
         # MTP 三态：未启用 / 暂无数据 / 百分比
         mtp_cap = bool(collector.capabilities.get("mtp"))
         slots_spec = False

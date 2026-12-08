@@ -1,0 +1,13 @@
+﻿{
+    "busy":  true,
+    "queued":  0,
+    "phase":  "thinking",
+    "prompt_tokens":  71702,
+    "generated":  673,
+    "max_tokens":  32768,
+    "reasoning_recoveries":  0,
+    "thinking_budget":  24576,
+    "elapsed_s":  6.7,
+    "tokens_per_s":  115.6,
+    "tokens_per_s_mean":  109.2
+}

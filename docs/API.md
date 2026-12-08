@@ -19,8 +19,9 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/` | Dashboard（static/index.html） |
-| GET | `/api/status` | 服务器在线状态 + 最近样本 + gauge 快照（1.3.3 起 `Cache-Control: no-store`） |
-| GET | `/api/realtime` | 1.3.3 前端实时主入口：activity / throughput（实时 vs 平均）/ requests / slots / tokens / freshness / errors / diagnostics + `sequence`（竞态防护）。缺失字段一律 `null`（绝不假 0）；`Cache-Control: no-store`。前端 1s 前台轮询、2s 超时 |
+| GET | `/api/status` | 服务器在线状态 + 最近样本 + gauge 快照（1.3.3 起 `Cache-Control: no-store`）。**1.3.6**：`decode_tps`/`prompt_tps` 的 live_samples 历史窗口兜底在统一 activity 判定为新鲜明确空闲（`active=false`）时不再返回（活动/未知/降级状态保留旧语义，§31） |
+| GET | `/api/overview` | 概览页只读聚合端点（service/usage/inference/GPU/system/integrity 各域独立，任一域缺失只影响对应 Section）。**1.3.6**：TPS 按实时阶段路由（telemetry 引擎速率优先）；确认新鲜空闲时同上不做历史窗口兜底，避免陈旧样本制造虚假吞吐 |
+| GET | `/api/realtime` | 1.3.3 前端实时主入口：activity / throughput（实时 vs 平均）/ requests / slots / tokens / freshness / errors / diagnostics + `sequence`（竞态防护）。缺失字段一律 `null`（绝不假 0）；`Cache-Control: no-store`。前端 1s 前台轮询、2s 超时。**1.3.6 扩展（只增不改）**：`activity.state` 九态状态机（unknown/unloaded/loading/idle/queued/reading/generating/active_unknown_phase/draining）+ `activity.service`（生命周期独立）；`throughput` 增 `engine_decode_tps`/`engine_decode_window_s`（telemetry.rates.answer_tok_s，引擎 2s 窗口口径）/`request_mean_decode_tps`（live.tok_s_mean）/`aggregate_output_tps`（输出 Counter 差分，同 instance.id、不下降、Δt≤30s、首采样 null）/`prefill_mean_tps`；`progress` 增 `prompt_read`/`prompt_total`/`reused`（当前请求口径）；新增 `instance`（id/boot_time/engine gen）、`devices`（Native GPU 遥测）、`request_lifecycle`（事件去重/缺口标记/首引擎 Token/完成时间）；`diagnostics.source` 每端点含 success/failure_count、http_status、duration_ms、skipped_polls、actual_interval_s（§33 采集诊断） |
 | GET | `/api/version` | 应用版本 / schema 版本 / 平台信息 |
 | GET | `/api/health` | application / database 健康 + journal_mode + 最近有效样本间隔 |
 | GET | `/api/summary` | Today & Total token 汇总（含 MTP 派生字段） |
@@ -28,7 +29,7 @@
 | GET | `/api/live` | 最近 N 小时 live_samples 序列 |
 | GET | `/api/mtp` | 当前 MTP 接受率明细 |
 | GET | `/api/mtp/daily` | 历史每日 MTP（含 per-position） |
-| GET | `/api/runtime` | 运行时信息（启动时间、轮询间隔、保留期等） |
+| GET | `/api/runtime` | 运行时信息（启动时间、轮询间隔、保留期等）。**1.3.6 扩展（只增不改）**：Strata 后端增 `telemetry`（Native Telemetry 采集状态/实例身份）、`activity`（统一九态活动状态机）、`request_lifecycle`（请求事件去重与生命周期） |
 | GET | `/api/data/info` | 数据目录大小 / 各表行数 |
 | GET | `/api/events` | 监控事件（counter reset / 缺口 / 状态翻转等，倒序；History 页） |
 
@@ -45,7 +46,7 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/strata/live` | Strata 实时快照：live（阶段/速度/请求，含 `waiting_total`）/ 引擎 / 会话缓存 / 最近请求（每请求 expert_hit_rate/pcie_share/prefill_tok_s）/ 后端硬件 / uptime + 并发 / `draft_aggregate`（跨请求加权接受率） |
+| GET | `/api/strata/live` | Strata 实时快照：live（阶段/速度/请求，含 `waiting_total`）/ 引擎 / 会话缓存 / 最近请求（每请求 expert_hit_rate/pcie_share/prefill_tok_s）/ 后端硬件 / uptime + 并发 / `draft_aggregate`（跨请求加权接受率）。**1.3.6 扩展**：引擎增专家缓存槽位/专家总量/缓存容量/Drafting 类型/Prefill Cap+Stages/Engine Generation；会话缓存增拒绝次数与原因、Disk Cache（未开启隐藏）；最近请求增稳定 `request.id`/首引擎 Token/Prompt Read/当前请求复用率/MTP 接受率/RAM+File Expert Blobs/File Read MiB；完成时间优先 finished 事件，无事件为 `time+duration_s` 估计值（明确标记） |
 | GET | `/api/strata/latency?minutes=60` | 1.3.2：TTFT/ITL/E2E 的 P50/P95（vLLM histogram bucket delta 按窗口聚合 + 补零 + 经典分位数插值；`itl_is_estimate=true`；count=0 时 null） |
 | GET | `/api/strata/requests?limit=60` | 1.3.2：最近请求（≤20 复用轮询内存态；>20 触发 `/metrics?requests=all` 按需抓取，30s TTL + 上限 200） |
 | GET | `/api/strata/uptime` | 1.3.2：引擎 uptime + 并发（/v1/status，5 分钟低频；重启后归零） |

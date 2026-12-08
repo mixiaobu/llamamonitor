@@ -1,0 +1,11 @@
+﻿{
+    "busy":  true,
+    "queued":  0,
+    "phase":  "reading the prompt",
+    "prompt_tokens":  70040,
+    "generated":  0,
+    "max_tokens":  32768,
+    "reasoning_recoveries":  0,
+    "thinking_budget":  24576,
+    "elapsed_s":  19.7
+}

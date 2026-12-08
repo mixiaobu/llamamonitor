@@ -320,9 +320,14 @@ class RecentRequestsTests(unittest.TestCase):
         self.assertAlmostEqual(first["prompt_reuse_rate"], 233011 / 233026, places=9)
         self.assertAlmostEqual(first["draft_accept_rate"], 725 / 1242, places=9)
         self.assertEqual(first["finish_label"], "正常结束")
-        # 不可靠/隐私字段不进
-        for k in ("projection", "ram_blobs", "file_blobs", "file_mb", "pcie_share",
-                  "hit_rate", "reasoning_repeat_coverage", "engine_generated"):
+        # 1.3.6（spec §17）：稳定 request.id 关联字段进入白名单
+        # （RAM/File Expert Blobs、File MiB、首引擎 Token 耗时、引擎代）
+        for k in ("ram_blobs", "file_blobs", "file_mb",
+                  "first_engine_token_s", "gen"):
+            self.assertIn(k, first)
+        # 不可靠/隐私字段仍不进
+        for k in ("projection", "pcie_share", "hit_rate",
+                  "reasoning_repeat_coverage", "engine_generated"):
             self.assertNotIn(k, first)
 
     def test_zero_prompt_total_rate_none(self):

@@ -99,7 +99,10 @@ class StrataRealtimeBase(unittest.TestCase):
                 c._record_endpoint(endpoint, clk.now(), clk.monotonic(),
                                    None if ok else err)
 
-        async def fetch_text(path, limit, headers=None, timeout=None, endpoint=None):
+        async def fetch_text(path, limit, headers=None, timeout=None, endpoint=None,
+                             stream=False):
+            # 1.3.6：stream 参数兼容（Native Telemetry 流式有界读取）；
+            # 本测试桩不模拟流式语义，仅签名兼容
             fn = self._endpoints.get(path)
             if fn is None:
                 _record(endpoint, False, "unreachable")
@@ -144,7 +147,10 @@ class StrataRealtimeBase(unittest.TestCase):
 
 class StrataActivityTests(StrataRealtimeBase):
     def test_01_busy_live_authoritative_slots_false(self):
-        """§4：metrics.live running>0 权威；/slots.is_processing 不参与。"""
+        """§4：metrics.live running>0 权威；/slots.is_processing 不参与。
+
+        1.3.6（§8）：source 为全部有效信号连接（unified_activity）。
+        """
         self.set_metrics({
             "live": {"state": "generating", "running": 1, "tok_s": 40.0,
                      "generated": 100, "max_tokens": 512, "phase": "answering"},
@@ -155,7 +161,9 @@ class StrataActivityTests(StrataRealtimeBase):
         self.round()
         act = self.collector.activity_state
         self.assertTrue(act["active"])
-        self.assertEqual(act["source"], "strata.metrics.live")
+        self.assertEqual(act["state"], "generating")
+        self.assertIn("strata.metrics.live", act["source"])
+        self.assertIn("strata.metrics.live.running", act["source"])
         self.assertEqual(act["confidence"], "authoritative")
 
     def test_02_reading_generated_zero_is_active(self):
@@ -171,23 +179,44 @@ class StrataActivityTests(StrataRealtimeBase):
         self.assertEqual(act["phase"], "reading the prompt")
 
     def test_03_metrics_timeout_keeps_stale_activity(self):
-        """§15/§30：metrics 超时轮保留上一轮 activity（stale 标注），不翻 idle。"""
+        """§15/§30 + 1.3.6 §8/§26：metrics 超时不翻 idle。
+
+        新契约（unified_activity）：单轮失败仍在新鲜 TTL（3s）内——数据
+        仍新鲜，状态不变；超过 TTL 且无其它活动信号 -> 短暂过渡状态
+        （confidence=transitional，≤3 轮），之后 unknown——绝不显示空闲。
+        """
         self.set_metrics({
             "live": {"state": "generating", "running": 1, "tok_s": 40.0,
                      "generated": 100, "max_tokens": 512, "phase": "answering"},
         })
         self.round()
         self.assertTrue(self.collector.activity_state["active"])
-        # /metrics 超时（连续 1 轮 <5：快照保留、状态不翻转）
+        # /metrics 超时（单轮失败：+2s 仍在 3s 新鲜 TTL 内）
         self.set_metrics_fail()
         self.round()
         act = self.collector.activity_state
         self.assertTrue(act["active"], "stale active 不得翻 idle")
-        self.assertTrue(str(act["source"]).startswith("stale:"))
-        self.assertEqual(act["confidence"], "stale")
+        self.assertEqual(act["state"], "generating")
+        # 持续失败 + status 也失败：超过 TTL 后进入过渡保持（不翻 idle）
+        self.set_status_fail()
+        self.round()  # +4s：metrics 超 TTL -> 过渡保持
+        act = self.collector.activity_state
+        self.assertTrue(act["active"], "过渡期不得翻 idle")
+        self.assertEqual(act["confidence"], "transitional")
+        self.assertTrue(str(act["source"]).startswith("transition:"))
+        # 过渡轮数耗尽（_TRANSITION_ROUNDS=3）-> unknown（仍绝不 idle）
+        for _ in range(4):
+            self.round()
+        act = self.collector.activity_state
+        self.assertEqual(act["state"], "unknown")
+        self.assertNotEqual(act["state"], "idle")
 
     def test_04_status_timeout_does_not_stall_realtime(self):
-        """§29：/status 失败不影响 /metrics 实时判定（故障隔离）。"""
+        """§29：/status 失败不影响 /metrics 实时判定（故障隔离）。
+
+        1.3.6（§8）：idle 只能由新鲜明确空闲数据确认——metrics.live=idle
+        单独成立（source 为 idle 证据连接串）。
+        """
         self.round()
         first_ts = self.collector.sample_timestamp
         self.set_status_fail()
@@ -197,7 +226,9 @@ class StrataActivityTests(StrataRealtimeBase):
         self.assertGreater(self.collector.sample_timestamp, first_ts)
         self.assertFalse(self.collector.endpoints.get("status").available)
         act = self.collector.activity_state
-        self.assertEqual(act["source"], "strata.metrics.live")
+        self.assertEqual(act["state"], "idle")
+        self.assertFalse(act["active"])
+        self.assertTrue(str(act["source"]).startswith("strata.metrics.live"))
 
     def test_05_live_last_update_only_on_hot_success(self):
         """§14：live_last_update 只随 HOT PATH 成功推进。"""

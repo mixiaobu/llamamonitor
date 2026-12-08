@@ -1,0 +1,27 @@
+﻿2026-12-08 16:56:34.183 /v1/telemetry HTTP=200 TIME=0.004870s TYPE=application/json EXIT=0
+2026-12-08 16:56:34.231 /metrics HTTP=200 TIME=0.011137s TYPE=application/json EXIT=0
+2026-12-08 16:56:34.270 /status HTTP=200 TIME=0.004262s TYPE=application/json EXIT=0
+2026-12-08 16:56:34.316 /slots HTTP=200 TIME=0.003920s TYPE=application/json EXIT=0
+2026-12-08 16:56:35.370 /v1/telemetry HTTP=200 TIME=0.004270s TYPE=application/json EXIT=0
+2026-12-08 16:56:35.412 /metrics HTTP=200 TIME=0.003910s TYPE=application/json EXIT=0
+2026-12-08 16:56:35.449 /status HTTP=200 TIME=0.003364s TYPE=application/json EXIT=0
+2026-12-08 16:56:35.494 /slots HTTP=200 TIME=0.003557s TYPE=application/json EXIT=0
+2026-12-08 16:56:36.557 /v1/telemetry HTTP=200 TIME=0.005671s TYPE=application/json EXIT=0
+2026-12-08 16:56:36.593 /metrics HTTP=200 TIME=0.005104s TYPE=application/json EXIT=0
+2026-12-08 16:56:36.632 /status HTTP=200 TIME=0.003497s TYPE=application/json EXIT=0
+2026-12-08 16:56:36.672 /slots HTTP=200 TIME=0.003166s TYPE=application/json EXIT=0
+2026-12-08 16:56:37.730 /v1/telemetry HTTP=200 TIME=0.005673s TYPE=application/json EXIT=0
+2026-12-08 16:56:37.768 /metrics HTTP=200 TIME=0.005069s TYPE=application/json EXIT=0
+2026-12-08 16:56:37.802 /status HTTP=200 TIME=0.003986s TYPE=application/json EXIT=0
+2026-12-08 16:56:37.841 /slots HTTP=200 TIME=0.003300s TYPE=application/json EXIT=0
+2026-12-08 16:56:38.899 /v1/telemetry HTTP=200 TIME=0.005081s TYPE=application/json EXIT=0
+2026-12-08 16:56:38.938 /metrics HTTP=200 TIME=0.004607s TYPE=application/json EXIT=0
+2026-12-08 16:56:38.973 /status HTTP=200 TIME=0.003844s TYPE=application/json EXIT=0
+2026-12-08 16:56:39.012 /slots HTTP=200 TIME=0.003681s TYPE=application/json EXIT=0
+2026-12-08 16:56:39.093 /metrics?requests=all HTTP=200 TIME=0.005161s TYPE=application/json EXIT=0
+2026-12-08 16:56:39.144 /metrics?format=prometheus HTTP=200 TIME=0.004068s TYPE=text/plain; version=0.0.4; charset=utf-8 EXIT=0
+2026-12-08 16:56:39.202 /metrics/prometheus HTTP=200 TIME=0.003255s TYPE=text/plain; version=0.0.4; charset=utf-8 EXIT=0
+2026-12-08 16:56:39.252 /v1/status HTTP=200 TIME=0.003465s TYPE=application/json EXIT=0
+2026-12-08 16:56:39.303 /props HTTP=200 TIME=0.003810s TYPE=application/json EXIT=0
+2026-12-08 16:56:39.356 /v1/models HTTP=200 TIME=0.003194s TYPE=application/json EXIT=0
+2026-12-08 16:56:39.414 /health HTTP=200 TIME=0.003350s TYPE=application/json EXIT=0

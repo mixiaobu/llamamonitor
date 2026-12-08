@@ -7,6 +7,117 @@
 > 互相视为"不同系列"：安装器降级保护按数值比较（1.0.0 > 0.13.x），从 1.0.0 安装
 > 0.13.x 会被识别为降级并拒绝（实测行为，非缺陷）。
 
+## [1.3.6] - 2026-12-08
+
+**Strata Native Telemetry 监控升级**：接入 `/v1/telemetry`（Schema 1），修复实时数据延迟、
+活动状态误判、Token 统计口径与多接口数据不一致问题。针对 Strata Engine 0.1.77 真实采样
+（V100-PCIE-32GB，1M 上下文，int8 KV，MTP 投机解码）开发，保留 llama.cpp 全部既有功能。
+
+### 新增
+- **Native Telemetry 采集（HOT A，独立 1s deadline 调度）**：新模块 `strata_telemetry.py`
+  实现严格递归白名单解析（schema_version=1，未知字段丢弃不报错；`topology/devices/ram/
+  recent/quality/activity` 全部可选）。与 HOT B（`/metrics`）完全独立：独立超时、独立错误
+  状态、独立 Last Good Snapshot、Single Flight、互不阻塞、各自新鲜即各自发布。
+- **统一活动状态机**：`unknown / unloaded / loading / idle / queued / reading / generating /
+  active_unknown_phase / draining` 九态；服务生命周期与请求活动分别表示。判定信号：
+  `telemetry.work.active>0`、`metrics.live.state∈{reading,generating}`、`live.running>0`
+  （字段存在时）、`status.busy==true`——任一新鲜信号成立即为活动；只有新鲜明确空闲数据
+  才确认 idle；信号冲突时保留 `active_unknown_phase` 过渡态等待下一采样。所有页面消费同一
+  规范化 activity，禁止各自实现 busy 判断。
+- **三种实时速率分离**：A 当前引擎生成速率（`telemetry.rates.answer_tok_s`，窗口
+  `answer_window_s`=2s，UI 标注引擎窗口口径；备用 `metrics.live.tok_s`）；B 当前请求平均
+  速率（`metrics.live.tok_s_mean`，不被已完成请求覆盖）；C 服务整体实时输出吞吐
+  （`telemetry.rates.output_tokens_server_counter` 差分：同 instance.id、counter 有限非负
+  不下降、Δt∈(0,30s]、首采样不计算、重启清 Baseline、采样失败形成图表缺口）。
+- **请求生命周期追踪**：`telemetry.activity.events[]`（seq 单调），以 `instance.id+seq`
+  去重、`instance.id+request.id` 关联；计算排队时间、准入时间、首引擎 Token 耗时、完成
+  时间与结果（finished.outcome）。检测 seq 缺口标记历史不完整（官方保留 128 条、每次
+  返回最新 32 条），不补造遗漏事件；已处理事件不重复入库。
+- **最近请求增强**（`metrics.requests[]` 稳定 `request.id`）：首引擎 Token 耗时、Prompt
+  Read、缓存复用率（当前请求口径 = reused/prompt_tokens，非生命周期累计）、RAM/File
+  Expert Blobs、File Read MiB、MTP 接受率（drafts_accepted/drafts_offered）、Expert VRAM
+  Hit Rate、PCIe Expert Share。完成时间优先 `finished.at` 事件，无事件时 `time+duration_s`
+  作明确标记的估计值（time 是请求开始附近时间，不是完成时间）。
+- **Expert/引擎信息扩展**：专家缓存槽位（expert_slots/experts 比例，标注为配置槽位而非
+  实时命中率）、专家总量、专家缓存容量（expert_cache_mib）、Drafting 类型（mtp 明确显示
+  MTP，其它动态适配）、Prefill Cap/Stages、Engine Generation。
+- **会话缓存扩展**：拒绝次数（refused_total）、拒绝原因（安全字符串/枚举白名单）、Disk
+  Conversation Cache（未开启时隐藏详情不显示零值大卡片）、磁盘缓存数量/容量、读写次数。
+  budget_mib 标注为预算而非已用 RAM。
+- **Native GPU Telemetry**：`devices[]`（显存 Bytes、Util 百分数、温度 ℃、功耗 W、PCIe
+  gen/width 及最大值）；`topology.selected_devices` 标注为配置选中物理设备编号（非请求级
+  GPU 计算占比，GPU Index 不与本机其它采集接口未经匹配直接关联）；`metrics.hardware`
+  继续提供 PCIe RX/TX 实际吞吐、CPU、磁盘读写（Telemetry devices[] 无 PCIe 吞吐时不删除
+  Metrics 硬件采集）。
+- **批处理/流水线遥测可选解析**：`quality.batch_window_rows/stage_in_flight/per_device/
+  placement` 与 batch/stage 字段全部按可选解析；unavailable 时不显示空白大卡片；batch
+  sample 超过 5s 不作实时值；Stage In-flight 标注为主机侧阶段时间比例（≠GPU Kernel
+  Utilization）。
+- **采集诊断（§33）**：每端点独立 last_attempt/last_success/last_valid_sample/
+  consecutive_failures/http_status/duration_ms/error_type/capability/skipped_polls/
+  actual poll interval；仅在错误状态变化、恢复、超时、严重延迟时记日志（正常不每秒刷）。
+- **故障隔离升级**：404→旧版兼容回退（legacy /metrics 路径继续可用）；401/403→鉴权失败
+  不自动降级绕过；Schema 不兼容明确报告不猜测；Timeout/500 为暂时失败按 15s 节奏重试
+  不永久判死（`endpoint_state.py` 新增 CAPABILITY_ERRORS 与可重试分类）。Telemetry 失败
+  Metrics 正常时继续显示推理状态，反之显示 Activity+Native Rate，双失败保留最后成功数据
+  并显示延迟，超 TTL 显示状态未知/监控断开（绝不显示空闲）。
+- **服务重启识别**：`instance.id` 改变=HTTP 服务实例改变（清请求关联/速率 Baseline/事件
+  游标/不兼容瞬时态，历史库不清空）；`engine.gen` 改变=引擎重载；`totals.since` 改变=
+  统计周期变化；分别处理。Counter Reset 安全。
+- **数据新鲜度**：区分 server_sampled_at（远端 Unix 秒，不假定时钟同步）与 local
+  monotonic receipt age（本地 Age 优先）；一次失败不刷新 last_success；读缓存不刷新
+  sample_timestamp；旧响应不覆盖新响应；异步结果绑定 Provider Generation/Server
+  Identity，Provider 切换后丢弃迟到返回。
+- **真实 Fixture 测试集**：`tests/fixtures/strata_v0177/`（用户脱敏采样包：Idle / Prefill /
+  Decode×5 序列，81 次请求全 200）；`tests/test_strata_telemetry.py` 61 项测试覆盖 §34
+  全部 26 个重点（active=1 但 slots=[]、live 缺 running/outside_slots 不判空闲、Prefill
+  prompt_read 连续不变不判空闲、Decode Counter 增长而 completed totals 不变、Request ID/
+  Event Seq 去重、事件缺口、服务重启、Counter Reset、缓存复用、Null vs 0、404/401/403/
+  超时、SQLite 暂不可写、单字段异常、迟到响应、Provider 切换、旧版回归、llama.cpp 回归、
+  单端点延迟 3-5s 另一端点仍 1s 节奏、单错误不退出采集任务）。
+
+### 修复
+- **活动误判（§8 根因）**：旧 Parser 将缺失的 `live.running`/`outside_slots` 转 0 再判
+  "无活动"——新版 Strata 单请求模式不返回这些字段，status 暂时不可用时 busy 错误变
+  false。现在缺失字段保持 None（不转 0），判定只依据存在的信号+新鲜度。
+- **推理中吞吐曲线为空（§10 根因）**：旧实时 TPS 只依赖 completed totals delta，而
+  `metrics.totals.output_tokens` 在 Decode 全程不变（1427 恒定）、真实增长的是
+  `output_tokens_server_counter`（1962→2486）。实时曲线数据源改为 Native Counter 差分，
+  与历史 Token 用量（completed totals）解耦；活动显示、实时曲线、历史用量三者独立。
+- **确认空闲时陈旧样本不再制造吞吐（§31）**：`/api/overview` 与 `/api/status` 在统一
+  activity 判定为"新鲜明确空闲"（`active=false`，authoritative）时不再用 live_samples
+  历史 TPS 窗口兜底（活动/未知/降级状态保留 1.3.5 兜底语义），避免请求结束后的空闲期
+  把陈旧正样本喂回 TPS 曲线形成虚假吞吐。
+- **Token 用量不重复记账（§11）**：daily_usage 继续只累计 completed totals 增量；实时
+  Counter 仅用于实时吞吐，不与 completed 增量同时入账；进行中请求用量预览独立展示。
+- **Prefill 真实进度（§12）**：`prompt_read/prompt_total` 直接展示（43451/70040=62.04%）；
+  prompt_read 连续多秒不变但 elapsed_s 更新时不判空闲、不插值伪造进度；
+  `prefill_tok_s_mean` 标注为报告平均速度非瞬时计算；缓存复用场景区分逻辑 Prompt 总量与
+  实际新处理 Token。
+- **多接口速度不平均（§14）**：`status.tokens_per_s`（88.2）与 `metrics.live.tok_s`
+  （94.5）、`telemetry.rates.answer_tok_s`（103.4）因采样时刻不同而不一致——禁止简单
+  平均，按来源优先级分别标注展示。tail/tool/正文/Thinking 文本剥离，只允许安全字段入内存。
+- **legacy /slots 补充（§15）**：Telemetry `work.slots=[]` 时用 `/slots` 补充基础 Slot
+  监控并标注 legacy 来源；不与 request ID 强行绑定；空闲 Slot 保留的上一请求上下文不计为
+  正在处理 Token。
+- **HTTP 防护（§29）**：持久化 httpx.AsyncClient（keep-alive、有界连接池、单接口超时、
+  整体 deadline、流式读取限 2MiB 上限、拒绝非有限数值、验证 JSON 根结构、禁止无限重试、
+  不自动跟随不安全重定向、loopback 不走本机代理）；数量边界 devices≤16/slots≤64/
+  active requests≤50/recent≤50/events≤32/stages≤16；API Key 不进日志与浏览器响应。
+- **数据库与实时 UI 解耦（§28）**：HOT PATH 不再执行同步数据库读取/事件写入/GapTracker
+  持久化/历史聚合；经受管理单写入队列落库；写库失败不影响实时监控、不推进已持久化
+  Baseline、下一有效样本恢复、不重复累计、保留数据质量状态。
+- **Prometheus 兼容（§22）**：0.1.77 实际只有 `vllm:time_to_first_token_seconds`/
+  `inter_token_latency_seconds`/`e2e_request_latency_seconds` 三个 Histogram——不假设其它
+  必然存在；TTFT/ITL/E2E 按 Bucket Delta 算窗口 P50/P95；ITL 标注为请求平均 Token 间隔
+  估计分布；缺失指标不显示为 0；Prometheus 独立低频（15s+）采集不阻塞 HOT 路径。
+
+### 兼容性
+- 旧版 Strata（无 `/v1/telemetry`，404）自动回退 legacy 路径，监控能力保留。
+- llama.cpp 采集路径零改动（回归测试覆盖）。
+- 历史数据库不清空、不迁移破坏；旧 API 契约兼容（`/api/realtime`、`/api/strata/live`、
+  `/api/status`、`/api/runtime` 只增字段不改语义），所有实时 GET `Cache-Control: no-store`。
+
 ## [1.3.5] - 2026-10-17
 
 **逐端点采集审计后的 Strata 实时口径补全**：性能页顶部摘要与 /api/realtime 的 TPS 阶段路由。

@@ -286,3 +286,166 @@ predicted_seconds / n_decode / draft_tokens / accepted_tokens / draft_sequences`
   绝不阻塞 /metrics，反之亦然。
 - 日志只在**状态变化**时输出（OK->ERROR / ERROR->OK / 连续失败 1/5/10/30），
   不逐轮刷屏。
+
+## 11. 1.3.6 Strata Native Telemetry 口径
+
+1.3.6 起 Strata 采集接入 `/v1/telemetry`（Schema 1，新模块
+`strata_telemetry.py`），HOT 路径变为 **HOT A（telemetry，~1s）+ HOT B
+（/metrics，~1s）双独立源**：各自 monotonic deadline 调度、独立超时、
+独立错误状态、独立 Last Good Snapshot、Single Flight、互不阻塞、
+各自新鲜即各自发布（不是 gather 等齐再发布，更不是串行）。
+
+### 11.1 统一活动状态机（取代 10.1 的 Strata 分支）
+
+九态输出：`unknown / unloaded / loading / idle / queued / reading /
+generating / active_unknown_phase / draining`。服务生命周期
+（unloaded/loading）与请求活动（idle/queued/reading/generating）
+分别表示、互不覆盖。
+
+活动信号（任一**有效且新鲜**即 active）：
+1. `telemetry.work.active > 0`；
+2. `metrics.live.state == "reading"`；
+3. `metrics.live.state == "generating"`;
+4. `metrics.live.running > 0`（**字段存在时**——新版单请求模式不返回
+   running/outside_slots，缺失绝不转 0 参与判定）；
+5. `status.busy == true`。
+
+关键规则：
+- 采样结合 `sampled_at` 与 `instance.id`；过期 busy 信号不永久保留。
+- **只有新鲜的明确空闲数据才能确认 idle**；信号冲突/数据不足时输出
+  `active_unknown_phase` 过渡态，等下一采样确认——绝不因 telemetry
+  `work.slots=[]` 或 `request.state="admitted"` 判空闲/判排队。
+- 所有页面（Overview/Performance/诊断）消费同一规范化 activity；
+  Parser/Collector/前端禁止各自实现 busy 判断。
+- legacy `/slots[].is_processing` 绝不参与活动判定（同 10.1）。
+
+### 11.2 三种实时速率（禁止互相平均）
+
+| 速率 | 主来源 | 备用 | 口径标注 |
+|---|---|---|---|
+| A 当前引擎生成速率 | `telemetry.rates.answer_tok_s`（窗口 `answer_window_s`，实测 2s） | `metrics.live.tok_s`（窗口 `tok_s_window_s`） | UI 每秒刷新但标注"引擎报告的 2s 窗口速率" |
+| B 当前请求平均速率 | `metrics.live.tok_s_mean` | — | 不被已完成请求平均覆盖 |
+| C 服务整体实时输出吞吐 | `telemetry.rates.output_tokens_server_counter` 差分 | — | 见下 |
+
+C（Aggregate Output TPS）计算与约束：
+```python
+aggregate_output_tps = (counter_t - counter_t-1) / (sampled_at_t - sampled_at_t-1)
+```
+- `instance.id` 必须相同；counter 有效、有限、非负、**不下降**；
+- Δt > 0 且 ≤ 30s；重复时间戳不计算；
+- 服务重启（instance.id 变）清 Baseline；采样失败图表形成缺口；
+- 首个采样不计算 TPS（null，UI 显示 `--`）；
+- 官方 answer TPS 与 counter 差分 TPS 不完全一致是正常现象
+  （统计窗口与采样时刻不同），**不平均**、不互相覆盖。
+
+**数据源解耦（§10 根因）**：实时 TPS 曲线绝不用 completed totals delta
+——`metrics.totals.output_tokens` 是已完成请求累计口径，Decode 全程
+不变（实测 1427 恒定），而实时 counter 持续增长（1962→2486，
+差分 ≈110 tok/s）。活动显示、实时曲线、历史 Token 用量三者独立。
+
+### 11.3 Token 用量记账（不重复）
+
+- daily_usage 主来源仍是 `metrics.totals.{prompt_tokens, reused, output_tokens}`
+  （已完成请求累计）：`input = prompt - reused`；`cached = reused`；
+  `logical = prompt + output`；`compute = input + output`。
+- 实时输出 counter 增量**绝不**与 completed totals 增量同时累计进
+  daily_usage（否则请求完成时重复入账）；含进行中请求的用量预览
+  独立展示（当前请求已生成 / 进行中输出 / 已完成累计三行分开）。
+- 持久化 Baseline 保持事务一致性；写库失败不推进 Baseline。
+
+### 11.4 Prefill 进度与当前请求复用
+
+- Prefill 进度 = `live.prompt_read / live.prompt_total`（实测
+  43451/70040 = 62.04%）；`prompt_read` 连续多秒不变但 `elapsed_s`
+  更新时**不判空闲、不插值伪造进度**；`prefill_tok_s_mean` 是引擎
+  报告的平均速度，不是按最近一秒强算的瞬时速度。
+- 缓存复用场景核对 `prompt_read/prompt_total` 范围：逻辑 Prompt 总量
+  （prompt_tokens）与实际新处理 Token（prompt_tokens - reused）不混用。
+- 当前请求复用率 = `live.reused / live.prompt_tokens`（实测
+  71466/71702 = 99.67%）——**当前请求口径**，不是服务生命周期累计
+  复用率。
+
+### 11.5 请求生命周期与去重
+
+- 事件去重键 = `instance.id + event.seq`；请求关联键 =
+  `instance.id + request.id`。事件可计算：排队时间（queued→admitted）、
+  准入时间、首引擎 Token 耗时（`first_engine_token_s`，**不得宣称是
+  客户端网络端到端 TTFT**）、完成时间、生命周期、完成结果
+  （finished.outcome）。
+- 官方保留 128 条事件、每次返回最新 32 条；检测 seq 缺口时标记
+  `history_incomplete`，**不补造遗漏事件**；已处理事件不重复写入。
+- `metrics.requests[].time` 是请求**开始**附近时间（实测确认），不是
+  完成时间；完成时间优先 `finished.at` 事件，无事件时
+  `time + duration_s` 作**明确标记的估计值**。
+- per-request 增强字段：`first_engine_token_s`、`prompt_read`、
+  `reused/prompt_tokens` 复用率、`ram_blobs`、`file_blobs`、`file_mb`
+  （单位按来源确认）、MTP 接受率 = `drafts_accepted/drafts_offered`
+  （实测 774/1157 = 66.90%）、`hit_rate`（Expert VRAM，实测 0.962）、
+  `pcie_share`。
+
+### 11.6 来源优先级（冲突时按此取数）
+
+| 数据 | 首选 | 说明 |
+|---|---|---|
+| 实例身份 | Telemetry | instance.id/boot_time |
+| 模型加载 | Telemetry / Health | model.loaded |
+| 活动请求数 | Telemetry | work.active |
+| 当前推理阶段 | Metrics | live.state/phase |
+| Prompt/Decode 进度 | Metrics | prompt_read/generated |
+| 当前引擎速率 | Telemetry | rates.answer_tok_s |
+| 请求平均速率 | Metrics | live.tok_s_mean |
+| 整体实时输出吞吐 | Telemetry counter 差分 | §11.2-C |
+| 已完成 Token 用量 | Metrics totals | 记账唯一来源 |
+| 请求关联 | Telemetry activity + Metrics requests | request.id |
+| Expert/Draft | Metrics | requests[]/engine |
+| Conversation Cache | Metrics | conversation_cache |
+| 选中 GPU | Telemetry topology | selected_devices（配置口径） |
+| 每卡传感器 | Telemetry devices[] | Bytes/百分数/℃/W |
+| PCIe 实际吞吐 | Metrics hardware | gpu_pcie_rx/tx_mb |
+
+必须区分来源、采样时间（server_sampled_at 远端 Unix 秒，不假定时钟
+同步；本地 Age 优先 monotonic receipt age）与新鲜度。
+
+### 11.7 服务重启与生命周期识别
+
+- `instance.id` 改变 = HTTP 服务实例改变：清旧请求关联、实时速率
+  Baseline、事件游标与不兼容瞬时态；**历史数据库不清空**。
+- `engine.gen` 改变 = 引擎重新加载（不一定整体重启）。
+- `totals.since` 改变 = 统计周期变化（Counter Reset 安全处理）。
+- Provider 切换丢弃旧任务迟到返回（绑定 Provider Generation/
+  Server Identity）。
+
+### 11.8 故障隔离与新鲜度（Telemetry 增补）
+
+- 每端点独立：last_attempt / last_success / last_valid_sample /
+  consecutive_failures / http_status / duration_ms / error_type /
+  capability / skipped_polls / 实际轮询间隔（§33 诊断）。
+- Telemetry 失败 + Metrics 正常：继续显示 Metrics 实时推理状态；
+  Metrics 失败 + Telemetry 正常：继续显示 Activity + Native Rate，
+  Metrics 专属数据（进度/专家缓存）标陈旧；双失败：保留最后成功数据
+  并显示延迟；超 TTL：**状态未知/监控断开，绝不显示空闲**。
+- Telemetry 错误分类：404→旧版兼容回退（legacy 路径保留）；
+  401/403→鉴权失败，**不通过自动降级绕过鉴权**；Schema 不兼容→
+  明确报告，不猜测结构；Timeout/500→暂时失败（15s 节流重试），
+  不永久判为不支持。一次失败不刷新 last_success；读缓存不刷新
+  sample_timestamp；旧响应不覆盖新响应。
+- HTTP 防护：持久化 httpx.AsyncClient、keep-alive、有界连接池、
+  单接口超时+整体 deadline、流式读取限 2MiB、拒绝非有限数值、
+  验证 JSON 根结构、禁止无限重试、loopback 不走本机代理、API Key
+  不进日志/浏览器响应；数量边界 devices≤16 / slots≤64 /
+  active requests≤50 / recent≤50 / events≤32 / stages≤16。
+
+### 11.9 可选能力（不显示空白卡片）
+
+- 批处理/流水线：`quality.batch_window_rows/stage_in_flight/per_device/
+  placement` 单请求模式下多为 unavailable——按可选解析，unavailable
+  不渲染大卡片；用户无需为此改推理参数；未来开启 batch_telemetry
+  按真实数据展示。Stage In-flight 是主机侧阶段时间比例，**不等于
+  GPU Kernel Utilization**；batch sample 超过 5s 不作实时值。
+- 磁盘会话缓存：`disk_on=false` 时隐藏磁盘详情（不显示零值大卡片）；
+  `budget_mib`（64GiB）是预算不是已用 RAM。
+- `expert_slots/experts`（7092/10240）是**配置槽位比例**，不得命名
+  为实际实时专家命中率。
+- Prometheus（0.1.77 实测仅 TTFT/ITL/E2E 三个 Histogram）：不假设
+  其它存在；Bucket Delta 窗口 P50/P95；ITL 标注为请求平均 Token 间隔
+  估计分布；缺失指标不显示 0；独立低频采集（≥15s）不阻塞 HOT。
