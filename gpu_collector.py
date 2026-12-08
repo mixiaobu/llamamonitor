@@ -577,6 +577,11 @@ class GpuCollector:
         """
         out: dict[str, dict[str, float]] = {s.uuid: {} for s in snapshots}
         max_gap = self.config.gpu.poll_interval_seconds * 3
+        # 1.3.7 S6：同一轮多 GPU 的断档窗口相同（同一 poll 循环的
+        # prev/curr timestamp）——data_gaps 是监控级缺口记录，窗口重叠
+        # 只记一行；否则每 GPU 一行制造"重复缺口"且 gap_count 统计被
+        # GPU 数倍乘。
+        _seen_gaps: list[tuple[float, float]] = []
         for snap in snapshots:
             prev = self._prev.get(snap.uuid)
             if prev is not None:
@@ -592,7 +597,10 @@ class GpuCollector:
                             self._split_energy_across_midnight(prev_wall, snap.timestamp, e)
                         )
                     elif dt > max_gap:
-                        self._note_gpu_gap(prev_wall, snap.timestamp, dt)
+                        if not any(prev_wall < e and s < snap.timestamp
+                                   for s, e in _seen_gaps):
+                            _seen_gaps.append((prev_wall, snap.timestamp))
+                            self._note_gpu_gap(prev_wall, snap.timestamp, dt)
             self._prev[snap.uuid] = (snap.timestamp, mono, snap.power_draw_w)
         return out
 

@@ -130,6 +130,10 @@ COUNTER_MAX_GAP_S = 30.0     # Counter 差分最大时间差（spec §9）
 
 # 信号冲突时的过渡保持轮数（spec §8：保留短暂过渡状态，等待下一次采样确认）
 _TRANSITION_ROUNDS = 3
+# 1.3.7 S1：唯一活动信号是弱 status.busy 且存在强空闲证据时，连续确认
+# 这么多轮（HOT ~1s 节奏）后才降级为 idle——避免请求边界处 busy 旗标
+# 短暂滞后造成活动/空闲抖动，也避免 Strata busy 旗标卡死时永远"有活动"。
+_WEAK_BUSY_ROUNDS = 3
 
 # instance.state 生命周期白名单（安全枚举透传；未知值不进内存状态）
 _SERVICE_STATES = frozenset({"ready", "loading", "unloaded", "sleeping",
@@ -817,6 +821,46 @@ def unified_activity(
         signals.append("strata.metrics.live.outside_slots")
     if status_ok and status_busy:
         signals.append("strata.status.busy")
+
+    # ---- 1.3.7 S1：弱信号降级（status.busy 单信号 + 强空闲证据）----
+    # 唯一活动信号是 WARM 的 status.busy，而 HOT 遥测 work.active==0 且
+    # （新鲜 metrics 不显示 reading/generating/running>0）且无排队请求时，
+    # busy 旗标视为滞后/卡死：连续 _WEAK_BUSY_ROUNDS 轮后降级 idle
+    # （secondary 置信、source 注明 override）；确认前保持上一轮活动状态
+    # 作过渡，绝不立即翻 idle（防抖）。强信号（telemetry/metrics）一旦出现
+    # 立即恢复 active，计数器自然清零。
+    _strong_idle = (
+        tele_ok and tele_active == 0 and queued == 0
+        and (not live_ok or (
+            live_state not in ("reading", "generating")
+            and (live_running is None or live_running == 0)
+            and (live_outside is None or live_outside == 0)
+        ))
+    )
+    if signals == ["strata.status.busy"] and _strong_idle:
+        rounds = int((previous or {}).get("_weak_busy_rounds") or 0) + 1
+        if rounds >= _WEAK_BUSY_ROUNDS:
+            out = _act("idle", "strata.idle_evidence_override",
+                       "secondary", active=False, service=service)
+            # 携带计数：信号不变时下一轮仍直接判 idle（不抖动）；
+            # 强信号一旦出现，_act 新字典不带此键 -> 计数自然清零。
+            out["_weak_busy_rounds"] = rounds
+            return out
+        if previous is not None and previous.get("state") in (
+                "queued", "reading", "generating", "active_unknown_phase"):
+            out = dict(previous)
+            out["active"] = True
+            out["confidence"] = "transitional"
+            out["source"] = f"transition:{previous.get('source')}"
+            out["_transition_rounds"] = \
+                int(previous.get("_transition_rounds") or 0) + 1
+            out["_weak_busy_rounds"] = rounds
+            out["service"] = service
+            return out
+        out = _act("active_unknown_phase", "strata.status.busy",
+                   "secondary", service=service)
+        out["_weak_busy_rounds"] = rounds
+        return out
 
     if signals:
         # 有活动请求：阶段判定（Metrics 负责具体阶段）

@@ -452,9 +452,16 @@
     // 最大观测序列长度（n_tokens_max，历史观测最大值，非当前上下文）
     setStatValue("rtTokenMax", F.formatTokenCount(d.n_tokens_max));
     // 上下文窗口上限（/props n_ctx；runtime 未报告时回退模型配置 context_size）
+    // 1.3.7 S4：Strata 后端再回退 /api/strata/live model.context_window——
+    // 否则 runtime 轮询每轮重置 NA 后与低频 strataLive 填充竞态，常显 "--"
     var ctxMax = d.context_max != null ? d.context_max
       : (state.slotsData && state.slotsData.slots && state.slotsData.slots.length
          && state.slotsData.slots[0].n_ctx != null ? state.slotsData.slots[0].n_ctx : null);
+    if (ctxMax == null && state.provider === "strata" && state.strataLive
+        && state.strataLive.model
+        && state.strataLive.model.context_window != null) {
+      ctxMax = state.strataLive.model.context_window;
+    }
     setStatValue("rtContextMax", ctxMax != null ? F.formatTokenCount(ctxMax) : F.NA);
     // Overview 运行状态卡 KV Cache（0.16.12；保留，性能页主布局不再显示）
     var kv = d.kv_cache_usage_ratio;
@@ -1299,7 +1306,8 @@
     // ---- 第二层：紧凑元信息（风扇/P-State/SM 时钟/显存时钟/PCIe；无值整行隐藏）----
     var pcieCur = (g.pcie_generation == null || g.pcie_width == null) ? null : "Gen" + g.pcie_generation + " x" + g.pcie_width;
     var metaRows = [];
-    if (g.fan_percent != null) metaRows.push(["风扇转速", F.formatPercent(g.fan_percent, 0)]);
+    // 1.3.7 P3：fan_percent 是占空比（%）不是 RPM——标签与单位对齐
+    if (g.fan_percent != null) metaRows.push(["风扇占空比", F.formatPercent(g.fan_percent, 0)]);
     if (g.performance_state != null) metaRows.push(["P-State", g.performance_state]);
     if (g.sm_clock_mhz != null) metaRows.push(["SM 时钟", Math.round(g.sm_clock_mhz) + " MHz"]);
     if (g.memory_clock_mhz != null) metaRows.push(["显存时钟", Math.round(g.memory_clock_mhz) + " MHz"]);
@@ -1959,7 +1967,7 @@
   /* 推理状态（6 指标：Prompt TPS / Decode TPS / 活动请求 / 等待请求 / MTP 接受率 / 当前上下文）。
      TPS 三态（绝不混淆 0 与不可用）：
      - unavailable（离线 / 指标不受支持）-> "--"
-     - idle（指标受支持但本轮无 delta）-> "0 t/s" + 副标「当前无对应推理活动」
+     - idle（指标受支持但本轮无 delta）-> "0 tok/s" + 副标「当前无对应推理活动」
      - active -> "N tok/s" */
   function renderOvInference(i) {
     if (!i) return;
@@ -2008,7 +2016,7 @@
       el.classList.remove("dim");
       if (sub) sub.hidden = true;
     } else if (d.display === "idle") {
-      el.textContent = "0 t/s";
+      el.textContent = "0 tok/s";
       el.classList.remove("dim");
       if (sub) { sub.textContent = d.tip || "当前无对应推理活动"; sub.hidden = false; }
     } else { // unavailable
@@ -2332,7 +2340,10 @@
       // G 段当前值（1s 节奏；会话缓存/请求/硬件/运行时长仍由 strataLive 驱动）
       // 1.3.6（§8）：当前阶段用统一活动判定标签（与后端同一规范化数据）；
       // phase 为引擎上报原始字符串时优先显示
-      _stText("stPhase", act.phase || _strataStateLabel(act));
+      // 1.3.7 S3：非活跃（idle/unknown/生命周期态）时不显示引擎原始
+      // phase 字符串——空闲时残留的 "writing a tool ..." 会误导用户
+      _stText("stPhase", act.active
+        ? (act.phase || _strataStateLabel(act)) : _strataStateLabel(act));
       // 1.3.5：当前 tok/s 按阶段取路由后的值（reading->prompt；generating->decode）
       // 1.3.6（§9-A）：current_*_tps 服务端已优先 Telemetry 引擎报告速率
       var curTps = (act.state === "reading" && th.current_prompt_tps != null)
@@ -2797,6 +2808,17 @@
     if (el) el.textContent = text == null || text === "" ? F.NA : String(text);
   }
 
+  /* 1.3.7 S5：内存双值「31.7 GiB / 32.0 GiB」→「31.7 / 32.0 GiB」——
+     单位只出现一次，缩短宽度，避免关键数值在窄列被截断（§17）。 */
+  function _memPair(used, total) {
+    var u = F.formatMemory(used), t = F.formatMemory(total);
+    var i = u.lastIndexOf(" ");
+    if (i > 0 && t.slice(-u.length + i) === u.slice(i)) {
+      return u.slice(0, i) + " / " + t;
+    }
+    return u + " / " + t;
+  }
+
   function renderStrataLive(d) {
     var live = d.live || {};
     var busy = !!live.busy;
@@ -2903,17 +2925,20 @@
     _stText("stHwGpuName", hwStatic.gpu_name || null);
     _stText("stHwGpuUtil", hwLive.gpu_util != null ? F.formatPercent(hwLive.gpu_util, 0) : null);
     _stText("stHwGpuMem", hwLive.gpu_mem_used != null && hwLive.gpu_mem_total
-      ? F.formatMemory(hwLive.gpu_mem_used) + " / " + F.formatMemory(hwLive.gpu_mem_total) : null);
+      ? _memPair(hwLive.gpu_mem_used, hwLive.gpu_mem_total) : null);
     _stText("stHwGpuTemp", (hwLive.gpu_temp != null ? Math.round(hwLive.gpu_temp) + " °C" : "") +
       (hwLive.gpu_power != null ? " · " + Math.round(hwLive.gpu_power) + " W" : "") || null);
     _stText("stHwCpuName", hwStatic.cpu_name || null);
+    // 1.3.7 P3：截断时悬停可见全名
+    var _cpuEl = $("stHwCpuName");
+    if (_cpuEl) _cpuEl.title = hwStatic.cpu_name || "";
     _stText("stHwRam", hwLive.ram_used != null && hwLive.ram_total
-      ? F.formatMemory(hwLive.ram_used) + " / " + F.formatMemory(hwLive.ram_total) : null);
+      ? _memPair(hwLive.ram_used, hwLive.ram_total) : null);
     // PCIe 实时 RX/TX（MB/s）+ 链路代际/宽度（实际/最大）
-    _stText("stHwPcieRx", hwLive.gpu_pcie_rx_mb != null
-      ? F.formatTps(hwLive.gpu_pcie_rx_mb) + " MB/s" : null);
-    _stText("stHwPcieTx", hwLive.gpu_pcie_tx_mb != null
-      ? F.formatTps(hwLive.gpu_pcie_tx_mb) + " MB/s" : null);
+    // 1.3.7 P3：>=1000 MB/s 加千分位（1,234.5 而非 1234.5）
+    var _pcieFmt = function (v) { return (v >= 1000 ? F.formatInt(v) : F.formatTps(v)) + " MB/s"; };
+    _stText("stHwPcieRx", hwLive.gpu_pcie_rx_mb != null ? _pcieFmt(hwLive.gpu_pcie_rx_mb) : null);
+    _stText("stHwPcieTx", hwLive.gpu_pcie_tx_mb != null ? _pcieFmt(hwLive.gpu_pcie_tx_mb) : null);
     if (hwLive.gpu_pcie_gen != null || hwLive.gpu_pcie_width != null) {
       var linkParts = [];
       if (hwLive.gpu_pcie_gen != null) linkParts.push("Gen" + hwLive.gpu_pcie_gen);
@@ -2972,6 +2997,9 @@
       if (eng2.mtp_max != null) specParts.push("MTP ×" + eng2.mtp_max);
       if (eng2.lookup != null) specParts.push("lookup ×" + eng2.lookup);
       _stText("stEngSpec", specParts.join(" · ") || null);
+      // 1.3.7 P3：截断时悬停可见全文
+      var _specEl = $("stEngSpec");
+      if (_specEl) _specEl.title = specParts.join(" · ");
     } else {
       _stText("stEngSpec", null);
     }

@@ -26,6 +26,11 @@ artifacts/edge-ovr-r2/
 artifacts/ovr-audit/
 artifacts/ovr-r4/
 
+# 1.3.7 起：审计/冒烟工作目录（临时脚本、截图、JSON 输出）不进仓库
+_live_test/
+_ui137/
+artifacts/ui-137/
+
 # 开发模式可能在项目根生成的运行时文件
 config.json
 monitor.db

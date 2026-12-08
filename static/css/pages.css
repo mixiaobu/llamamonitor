@@ -802,6 +802,22 @@
   .model-env-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+/* 后端硬件（性能页 J 段；1.3.7 S5）：显存/主机内存等「已用 / 总量」双值
+   在 auto-fit 150px 列里会被 mid 字号截断（§17 硬门槛）。固定 4 列（宽屏）
+   / 2 列（≤1099，与 model-env-grid 同断点），数值允许换行不截断。 */
+.strata-hw-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.strata-hw-grid .stat { min-width: 0; }
+.strata-hw-grid .stat-value {
+  white-space: normal;
+  overflow-wrap: break-word;
+  line-height: 1.25;
+}
+@media (max-width: 1099px) {
+  .strata-hw-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 /* ---------- 概览：主机概况（1.1.4 精修 §19-§34） ----------
    宽屏 5 列；窄 Desktop（内容 ~900px）3+2；Mobile 2 列由 mobile.css 负责。
    关键遥测值（内存/磁盘/网络/功耗/温度）禁止依赖 ellipsis：

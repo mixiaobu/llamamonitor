@@ -561,6 +561,52 @@ class UnifiedActivityTests(unittest.TestCase):
         self.assertTrue(act["active"])
         self.assertEqual(act["state"], "active_unknown_phase")
 
+    def test_weak_busy_downgrade_debounce(self):
+        """1.3.7 S1：唯一信号为 WARM status.busy、HOT 遥测 work.active==0、
+        无排队且新鲜 metrics 无活动 -> 连续 3 轮确认后降级 idle；
+        前 2 轮防抖不翻 idle。"""
+        fresh = {"telemetry": True, "metrics": True, "status": True}
+        tele = self._tele(active=0, queued=0)
+        lv = {"state": "idle", "running": 0, "outside_slots": 0, "queued": 0}
+        st = {"busy": True, "queued": 0}
+        p = None
+        acts = []
+        for _ in range(3):
+            act = unified_activity(tele, lv, st, None, "ready", fresh, previous=p)
+            acts.append(act)
+            p = act
+        # 前两轮：保持活动（过渡/未知阶段），不立即翻 idle
+        self.assertTrue(acts[0]["active"])
+        self.assertNotEqual(acts[0]["state"], "idle")
+        self.assertTrue(acts[1]["active"])
+        # 第三轮：强空闲证据覆盖弱 busy -> idle（secondary 置信）
+        self.assertFalse(acts[2]["active"])
+        self.assertEqual(acts[2]["state"], "idle")
+        self.assertEqual(acts[2]["source"], "strata.idle_evidence_override")
+        # 第四轮同信号：保持 idle（不抖动）
+        act4 = unified_activity(tele, lv, st, None, "ready", fresh, previous=p)
+        self.assertFalse(act4["active"])
+        self.assertEqual(act4["state"], "idle")
+
+    def test_weak_busy_reset_by_strong_signal(self):
+        """1.3.7 S1：强信号（telemetry active=1）出现后弱 busy 计数立即清零。"""
+        fresh = {"telemetry": True, "metrics": False, "status": True}
+        tele = self._tele(active=0, queued=0)
+        st = {"busy": True, "queued": 0}
+        p = None
+        for _ in range(2):
+            p = unified_activity(tele, None, st, None, "ready", fresh, previous=p)
+        self.assertEqual(p.get("_weak_busy_rounds"), 2)
+        # 强信号 -> active，新字典不带计数
+        p = unified_activity(self._tele(active=1), None, st, None, "ready",
+                             fresh, previous=p)
+        self.assertTrue(p["active"])
+        self.assertNotIn("_weak_busy_rounds", p)
+        # 弱信号再现：计数从 1 重新起（不直接 idle）
+        p2 = unified_activity(tele, None, st, None, "ready", fresh, previous=p)
+        self.assertTrue(p2["active"])
+        self.assertEqual(p2.get("_weak_busy_rounds"), 1)
+
     def test_queued_state(self):
         act = unified_activity(self._tele(active=0, queued=2),
                                {"state": "idle", "queued": 0},

@@ -588,6 +588,14 @@ def _strata_realtime_tps(collector, kind: str):
     act = getattr(collector, "activity_state", None) or {}
     if not act.get("active"):
         return None
+    # 1.3.7 S2：当前引擎速率必须有强佐证（Telemetry/Metrics 信号或
+    # authoritative 置信）才采信。仅弱 status.busy 旗标（或无信号
+    # unknown）时引擎速率大概率陈旧（并无请求在跑），不得冒充当前
+    # TPS——回退 DB 窗口样本由调用方按既有语义处理（§31）。
+    _src = str(act.get("source") or "")
+    if not ("strata.telemetry" in _src or "strata.metrics" in _src
+            or act.get("confidence") == "authoritative"):
+        return None
     state = act.get("state")
     live = getattr(collector, "live", None) or {}
     rates = (collector.engine_rates()
@@ -3935,8 +3943,10 @@ def build_app(
             window = max(0.0, window_end - first)
             in_window = min(gap_stats["total_gap_seconds"], window) if window > 0 else 0.0
             coverage = 100.0 if window <= 0 else round(max(0.0, 100.0 * (1.0 - in_window / window)), 2)
-        elif date < today:
+        elif date < today and db.has_daily_date(date):
             # 过去某天：daily 行存在 => 当天有监控运行；按 24h 窗估算
+            # 1.3.7 S7：无 daily 行 -> coverage 保持 None（"未开始监测"），
+            # 不伪造 100%（与完整性趋势同口径）
             in_day = min(gap_stats["total_gap_seconds"], 86400.0)
             coverage = round(max(0.0, 100.0 * (1.0 - in_day / 86400.0)), 2)
         return {
@@ -4083,8 +4093,10 @@ def build_app(
             last = day_samples[-1]["timestamp"]
             w_end = min(now, last + collector.interval * 2) if date == today else last
             win = (first, w_end)
-        elif date < today:
+        elif date < today and db.has_daily_date(date):
             # 过去自然日（live 已清理）但有 daily 行：整日 24h 估算
+            # 1.3.7 S7：无 daily 行 = 监测未开始/未运行 -> 窗口 0（null），
+            # 绝不伪造 100% 覆盖（与用量页"未开始监测"同口径）
             day0 = datetime.strptime(date, "%Y-%m-%d").timestamp()
             win = (day0, day0 + 86400.0)
         if win is None:
@@ -4206,7 +4218,9 @@ def build_app(
                 window_end = last
             window = max(0.0, window_end - first)
             return window, (date < today)
-        if date < today:
+        # 1.3.7 S7：与 _day_quality/_coverage_window_for_day 同口径——
+        # 无 daily 行 = 监测未开始，不伪造 24h 窗
+        if date < today and db.has_daily_date(date):
             return 86400.0, True
         if date == today:
             return 0.0, False

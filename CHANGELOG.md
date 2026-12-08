@@ -7,6 +7,45 @@
 > 互相视为"不同系列"：安装器降级保护按数值比较（1.0.0 > 0.13.x），从 1.0.0 安装
 > 0.13.x 会被识别为降级并拒绝（实测行为，非缺陷）。
 
+## [1.3.7] - 2026-12-08
+
+**移动端视觉审计修复 + 数据口径加固**：针对 390×844 / 1280×900 双档视觉复测发现的
+悬空样式、单位与截断问题逐项修复；同时修复三处数据口径缺陷（弱 busy 信号误判活动、
+监测开始前日期伪造 100% 覆盖、GPU 断档重复计行）。
+
+### 修复
+- **S1 弱 busy 信号防抖降级**（`strata_telemetry.py`）：唯一活动信号为 WARM 的
+  `status.busy`、而 HOT 遥测 `work.active==0`、无排队且新鲜 metrics 不显示
+  reading/generating/running 时，连续 3 轮确认后降级 idle（`secondary` 置信、
+  source=`strata.idle_evidence_override`）；确认前保持上一轮活动态作过渡（防抖），
+  强信号一旦出现计数立即清零。修复引擎空闲时 UI 长期显示"活动"的误判。
+- **S2 实时 TPS 强佐证门控**（`server.py` `_strata_realtime_tps`）：弱 busy/unknown
+  活动态不再冒充当前引擎速率（返回 null）；仅 `strata.telemetry`/`strata.metrics`
+  或 `authoritative` 置信的活动态才发布速率。
+- **S3 非活跃态不显示引擎原始 phase**（`static/js/app.js`）：实时页状态徽标在
+  非活跃态显示规范化中文标签，不再泄漏引擎内部 phase 字符串。
+- **S4 上下文上限回退链**（`static/js/app.js`）：runtime 缺失 context 时回退到
+  Strata `/v1/status` 的 `model.context_window`，性能页不再空白。
+- **S5 Strata 硬件网格悬空类**（`static/css/pages.css`）：`.strata-hw-grid` 此前
+  无任何 CSS 定义；补 4 列/移动端 2 列栅格 + 长值换行（显存/内存对显示为
+  "31.7 / 32.0 GiB" 去重单位）。
+- **S6 GPU 断档重复行去重**（`gpu_collector.py` + `db.py` 迁移 v8→v9）：多 GPU 同轮
+  断档此前每卡各写一行同时间戳重复 gap（gap_count 被 GPU 数倍乘）；现按时间窗重叠
+  去重每轮只记一行；迁移删除历史完全重复行并记 monitor_events。
+- **S7 监测前日期不伪造覆盖率**（`server.py` + `db.py` `has_daily_date`）：趋势/区间
+  统计对无 `daily_usage` 行的历史自然日不再按 24h 估算窗口（此前显示伪 100% 覆盖）；
+  与用量页"未开始监测"同口径返回 null。`/api/data/quality`、`/api/history/trend`、
+  `/api/range-stats`、CSV 导出同口径。
+- **P3 视觉精修**：推理 TPS 单位统一 `tok/s`（概览 idle 态原为 `t/s`）；TPS/PCIe 趋势
+  图 Y 轴整数千分位（`3,000` 而非 `3000.0`）；PCIe RX/TX ≥1000 MB/s 加千分位；
+  `fan_percent` 标签改"风扇占空比"（% 占空比非 RPM）；CPU 名/推测解码串截断时悬停
+  title 可见全文；移动端页头分段控件与"自定义"按钮保持同排（分段可收缩内部横滚）。
+
+### 测试
+- `tests/test_strata_telemetry.py`：S1 防抖降级与强信号清零单测。
+- `tests/test_migration.py`：v8→v9 gap 去重迁移单测。
+- `tests/test_data_quality.py`：S7 `has_daily_date` 单测 + 趋势/日接口伪覆盖回归。
+
 ## [1.3.6] - 2026-12-08
 
 **Strata Native Telemetry 监控升级**：接入 `/v1/telemetry`（Schema 1），修复实时数据延迟、

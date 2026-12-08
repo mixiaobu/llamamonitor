@@ -60,7 +60,7 @@ class FreshDatabaseTests(unittest.TestCase):
             d = Database(Path(td) / "fresh.db", wal=False)
             try:
                 self.assertEqual(d.get_schema_version(), CURRENT_SCHEMA_VERSION)
-                self.assertEqual(d.get_schema_version(), 8)  # 1.3.2：v8（latency_histogram + strata_hardware）
+                self.assertEqual(d.get_schema_version(), 9)  # 1.3.7：v9（data_gaps 去重迁移）
                 tables = {
                     r[0]
                     for r in d._connect().execute(
@@ -206,11 +206,11 @@ class LegacyMigrationTests(unittest.TestCase):
             try:
                 self.assertEqual(d2.get_schema_version(), CURRENT_SCHEMA_VERSION)
                 # no-op：不再插入额外 migration 事件
-                # （v0 -> 当前：2->3/3->4/4->5/5->6/6->7/7->8 共 6 条；1->2 不记事件）
+                # （v0 -> 当前：2->3/3->4/4->5/5->6/6->7/7->8/8->9 共 7 条；1->2 不记事件）
                 self.assertEqual(
                     d2._connect().execute(
                         "SELECT COUNT(*) FROM monitor_events WHERE event_type='migration'"
-                    ).fetchone()[0], 6,
+                    ).fetchone()[0], 7,
                 )
                 self.assertEqual(_snapshot(p), before)
             finally:
@@ -464,7 +464,7 @@ class V7V8MigrationFixtureTests(unittest.TestCase):
             self._make_v7_db(p)
             d = Database(p, wal=False)
             try:
-                self.assertEqual(d.get_schema_version(), 8)
+                self.assertEqual(d.get_schema_version(), CURRENT_SCHEMA_VERSION)
                 conn = d._connect()
                 # v1/v7 旧数据原样保留
                 self.assertEqual(
@@ -507,6 +507,46 @@ class V7V8MigrationFixtureTests(unittest.TestCase):
                     d2.get_latency_histogram("ttft", 0, 9999), {"0.1": 1.0})
             finally:
                 d2.close()
+
+
+class V8V9GapDedupMigrationTests(unittest.TestCase):
+    """1.3.7 S6：v8 旧库 data_gaps 完全重复行 -> v9 去重；
+    不同来源 / 不同窗口的记录原样保留（非破坏性，只删完全重复）。"""
+
+    def _insert(self, conn, start, end, source, reason):
+        conn.execute(
+            "INSERT INTO data_gaps(start_timestamp, end_timestamp, duration_seconds, "
+            "source, reason, token_recoverable, possible_token_loss) "
+            "VALUES(?, ?, ?, ?, ?, 1, 0)",
+            (start, end, end - start, source, reason),
+        )
+
+    def test_exact_duplicates_removed_others_kept(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "v8.db"
+            conn = sqlite3.connect(p)
+            conn.executescript(_SCHEMA_V1)
+            for v in range(1, 8):  # 应用 1..7 -> user_version=8
+                db_module._MIGRATIONS[v](conn)
+                conn.execute(f"PRAGMA user_version = {v + 1}")
+            self._insert(conn, 100, 106, "gpu", "system_pause_or_sleep")
+            self._insert(conn, 100, 106, "gpu", "system_pause_or_sleep")  # 完全重复
+            self._insert(conn, 100, 106, "strata", "sleep_gap")           # 不同来源
+            self._insert(conn, 200, 210, "gpu", "unknown")                # 不同窗口
+            conn.commit()
+            conn.close()
+            d = Database(p, wal=False)
+            try:
+                self.assertEqual(d.get_schema_version(), CURRENT_SCHEMA_VERSION)
+                rows = [tuple(r) for r in d._connect().execute(
+                    "SELECT source, start_timestamp, end_timestamp, reason "
+                    "FROM data_gaps ORDER BY id").fetchall()]
+                self.assertEqual(len(rows), 3)
+                self.assertEqual(rows[0], ("gpu", 100, 106, "system_pause_or_sleep"))
+                self.assertEqual(rows[1], ("strata", 100, 106, "sleep_gap"))
+                self.assertEqual(rows[2], ("gpu", 200, 210, "unknown"))
+            finally:
+                d.close()
 
 
 if __name__ == "__main__":

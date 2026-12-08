@@ -345,5 +345,69 @@ class DataQualityApiTests(TestBase):
             d.close()
 
 
+class CoveragePreMonitoringNullTests(TestBase):
+    """
+    1.3.7 S7：监测开始前的历史自然日（无 daily_usage 行）不得被伪造
+    24h 估算窗口 -> 100% 覆盖。趋势桶 / 区间统计对这类日期必须给
+    null（前端 tooltip 显示"未开始监测"），与用量页同口径。
+    """
+
+    def _start(self, driver: Driver) -> TestClient:
+        loaded = make_loaded(driver.cfg, Path(self._tmp.name))
+        app = build_app(driver.db, driver.collector, loaded=loaded, gpu=None)
+        return TestClient(loopback_app(app))
+
+    def test_has_daily_date_unit(self):
+        d = self.make_driver()
+        try:
+            self.assertFalse(d.db.has_daily_date(DAY_BEFORE))
+            d.round(metrics_text(prompt=100, output=100))  # 写 DAY_BEFORE 的 daily 行
+            self.assertTrue(d.db.has_daily_date(DAY_BEFORE))
+            self.assertFalse(d.db.has_daily_date("2026-09-14"))
+        finally:
+            d.close()
+
+    def test_trend_pre_monitoring_days_null(self):
+        d = self.make_driver()
+        try:
+            with self._start(d) as client:
+                # 09-15 写 daily 行（SQLite 连接线程约束：经 portal 在应用线程内写）
+                d.round(metrics_text(prompt=100, output=100), portal=client.portal)
+                # 清掉 live 样本，让 09-15 走"过去自然日 + 有 daily 行"分支
+                # （单日 live 样本的窗口 = 首->末 = 0 秒，会抢先于 daily 分支）
+                client.portal.call(
+                    lambda: d.db._connect().execute("DELETE FROM live_samples"))
+                d.advance(86400)  # now -> 09-16
+                r = client.get("/api/history/trend", params={"preset": "7d"})
+                self.assertEqual(r.status_code, 200)
+                points = r.json()["points"]
+                by_label = {p["label"]: p for p in points}
+                # 监测开始前（09-15 之前）：无 daily 行 -> coverage null、窗口 0
+                for p in points:
+                    if p["label"] < DAY_BEFORE:
+                        self.assertIsNone(p["coverage"], p)
+                        self.assertEqual(p["eligible_seconds"], 0.0, p)
+                # 有 daily 行的 09-15：24h 估算窗口（不伪造也不缺失）
+                self.assertIsNotNone(by_label[DAY_BEFORE]["coverage"])
+                self.assertGreater(by_label[DAY_BEFORE]["eligible_seconds"], 0.0)
+        finally:
+            d.close()
+
+    def test_daily_api_pre_monitoring_no_fake_coverage(self):
+        """过去无 daily 行的日期不在 /api/daily 行集内（用量页不渲染伪 100%）。"""
+        d = self.make_driver()
+        try:
+            with self._start(d) as client:
+                d.round(metrics_text(prompt=100, output=100), portal=client.portal)
+                d.advance(86400)
+                r = client.get("/api/daily")
+                self.assertEqual(r.status_code, 200)
+                dates = [row["date"] for row in r.json()["days"]]
+                self.assertIn(DAY_BEFORE, dates)
+                self.assertNotIn("2026-09-14", dates)
+        finally:
+            d.close()
+
+
 if __name__ == "__main__":
     unittest.main()

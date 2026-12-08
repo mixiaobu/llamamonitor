@@ -60,7 +60,8 @@
     stroke-linejoin: round;
   }
   .page-header .ph-actions { width: 100%; }
-  .page-header .ph-actions .seg { width: 100%; }
+  /* 1.3.7 P3：与 layout.css ≤1099 规则对齐——分段收缩横滚、自定义按钮同排 */
+  .page-header .ph-actions .seg { width: auto; flex: 1 1 auto; min-width: 0; }
 
   /* 页头内的状态徽标跟随副标题换行，不挤标题 */
   .page-subtitle { flex-wrap: wrap; }

@@ -536,7 +536,8 @@
       yAxis: {
         type: "value",
         max: function (v) { return v && v.max ? Math.ceil(v.max * 1.15) : undefined; },
-        axisLabel: baseAxisLabel(p, { formatter: function (v) { return F.formatTps(v); } }),
+        // 1.3.7 P3：轴刻度用整数千分位（3,000 而非 3000.0）；tooltip 保留 1 位小数
+        axisLabel: baseAxisLabel(p, { formatter: function (v) { return F.formatInt(v); } }),
         splitLine: { lineStyle: { color: p.split } },
       },
       series: [
@@ -595,7 +596,8 @@
       xAxis: _gpuTimeAxis(p, id, pts),
       yAxis: {
         type: "value",
-        axisLabel: baseAxisLabel(p, { formatter: function (v) { return v; } }),
+        // 1.3.7 P3：千分位刻度（18,000 而非 18000）
+        axisLabel: baseAxisLabel(p, { formatter: function (v) { return F.formatInt(v); } }),
         splitLine: { lineStyle: { color: p.split } },
       },
       series: [

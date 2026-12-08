@@ -94,7 +94,7 @@ DB_HEALTH_PROTECTIVE = (DB_HEALTH_CORRUPT, DB_HEALTH_UNAVAILABLE, DB_HEALTH_INCO
 # v6 = 1.2.2（gpu_samples 高级遥测）；v7 = 1.3.0（daily_usage_by_source 来源级统计）；
 # v8 = 1.3.2（latency_histogram 延迟直方图 delta + strata_hardware 后端硬件采样）
 # 版本机制见 _connect/_migrate
-CURRENT_SCHEMA_VERSION = 8
+CURRENT_SCHEMA_VERSION = 9
 
 # live_samples 默认保留时长：48 小时（实际值来自配置 collector.live_retention_hours）
 LIVE_SAMPLE_RETENTION_SECONDS = 48 * 3600
@@ -542,6 +542,39 @@ def _migrate_v7_to_v8(conn: sqlite3.Connection) -> None:
         logger.warning("写入 migration 事件失败（不影响迁移本身）", exc_info=True)
 
 
+def _migrate_v8_to_v9(conn: sqlite3.Connection) -> None:
+    """
+    v8 -> v9（1.3.7 S6）：清理 data_gaps 历史重复行。
+
+    1.3.7 之前 gpu_collector.energy_deltas 对**每个 GPU** 各记一行采样断档；
+    多 GPU 机器同一次系统暂停会在 data_gaps 产生 start/end/reason 完全相同
+    的多行（历史页"重复缺口"观感 + gap_count 被 GPU 数倍乘）。写侧已按
+    重叠窗口去重（gpu_collector），本迁移删除既有**完全重复**行
+    （同 source+start+end+reason 只保留最小 id）——只删完全重复，
+    不同来源（gpu/llama/strata）或不同窗口的记录原样保留。
+    """
+    dup = conn.execute(
+        "SELECT COUNT(*) FROM data_gaps WHERE id NOT IN ("
+        "SELECT MIN(id) FROM data_gaps "
+        "GROUP BY source, start_timestamp, end_timestamp, reason)"
+    ).fetchone()[0]
+    if dup:
+        conn.execute(
+            "DELETE FROM data_gaps WHERE id NOT IN ("
+            "SELECT MIN(id) FROM data_gaps "
+            "GROUP BY source, start_timestamp, end_timestamp, reason)"
+        )
+        logger.info("data_gaps 去重迁移：删除 %d 条完全重复行", dup)
+    try:
+        conn.execute(
+            "INSERT INTO monitor_events(timestamp, event_type, severity, source, details_json) "
+            "VALUES(?, 'migration', 'info', 'database', ?)",
+            (int(time.time()), _json_dumps({"from": 8, "to": 9, "gap_rows_removed": int(dup)})),
+        )
+    except Exception:
+        logger.warning("写入 migration 事件失败（不影响迁移本身）", exc_info=True)
+
+
 # 数据库版本 -> 迁移函数（执行后库从该版本升到 version+1）
 _MIGRATIONS: dict[int, object] = {
     1: _migrate_v1_to_v2,
@@ -551,6 +584,7 @@ _MIGRATIONS: dict[int, object] = {
     5: _migrate_v5_to_v6,
     6: _migrate_v6_to_v7,
     7: _migrate_v7_to_v8,
+    8: _migrate_v8_to_v9,
 }
 
 
@@ -1684,6 +1718,17 @@ class Database:
         return [dict(row) for row in rows]
 
     # ---------- 数据管理（Phase 8） ----------
+
+    def has_daily_date(self, date: str) -> bool:
+        """
+        某自然日是否存在 daily_usage 行——"该日确实运行过监控"的证据。
+        1.3.7 S7：覆盖率/质量估算过去无 live 样本的自然日时，必须以此
+        为前提；否则监测开始前的日期会被伪造 24h 窗口 -> 100% 覆盖。
+        """
+        row = self._connect().execute(
+            "SELECT 1 FROM daily_usage WHERE date = ? LIMIT 1", (date,)
+        ).fetchone()
+        return row is not None
 
     def get_data_info(self) -> dict:
         """存储统计信息：日期范围 / 每日行数 / 实时采样行数。"""
