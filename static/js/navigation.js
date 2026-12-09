@@ -111,9 +111,16 @@
       });
     }
     if (typeof ResizeObserver !== "undefined") {
+      /* 1.3.8 审计：apply() 切换 .compact 会再次改变 .app 尺寸 -> 同帧内
+         二次 RO 投递触发未捕获的 "ResizeObserver loop completed with
+         undelivered notifications"。rAF 去抖断开同帧重入（根因修复，
+         非吞错）：宽度采样保持同步，apply 延到下一帧。 */
+      var roPending = false;
       var ro = new ResizeObserver(function (entries) {
         if (entries[0] && entries[0].contentRect) lastWidth = entries[0].contentRect.width;
-        apply();
+        if (roPending) return;
+        roPending = true;
+        requestAnimationFrame(function () { roPending = false; apply(); });
       });
       ro.observe(app);
     } else {

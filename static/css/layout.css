@@ -207,7 +207,15 @@
   width: 100%;
 }
 @media (max-width: 1366px) {
-  .content-inner { padding-left: var(--page-pad-narrow); padding-right: var(--page-pad-narrow); }
+  /* 1.3.8 审计：padding 收窄到 24 但 --page-pad 仍 32 —— settings-rail 等
+     后代用 var(--page-pad) 做负 margin 全宽背景，两侧各外溢 8px
+     （1000×650 实测 scrollWidth 998 > clientWidth 990）。token 一并降，
+     与 ≤760 档（layout.css:234）同一模式。 */
+  .content-inner {
+    --page-pad: var(--page-pad-narrow);
+    padding-left: var(--page-pad);
+    padding-right: var(--page-pad);
+  }
 }
 /* 4K（≥2560）：内容适度放大到 1920 保持密度（不是 2500 拉伸，也不是 800 居中空岛） */
 @media (min-width: 2560px) {
@@ -387,6 +395,10 @@
     bottom: 0;
     z-index: var(--z-mobile-nav);
     display: grid;
+    /* 1.3.8 审计：fixed grid 容器 width:auto 时被按钮 min-content 撑宽
+       （320 视口实测 362px 横向溢出）。显式钳制到视口宽。 */
+    width: 100%;
+    max-width: 100vw;
     grid-template-columns: repeat(5, minmax(0, 1fr));
     align-items: stretch;
     background: var(--bg-layer);
@@ -401,6 +413,7 @@
     justify-content: center;
     gap: 3px;
     min-height: var(--bottom-nav-height);
+    min-width: 0;   /* 1.3.8 审计：允许轨道收缩，防按钮 min-content 撑宽底栏 */
     background: none;
     border: none;
     color: var(--text-secondary);

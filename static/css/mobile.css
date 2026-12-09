@@ -746,4 +746,47 @@
   #page-about .card-footer .btn-row { grid-template-columns: 1fr; }
   #page-about .about-links { grid-template-columns: 1fr; }
   #page-about .about-hero .ah-logo { width: 64px; height: 64px; }
+  /* 1.3.8 审计：320 概览 2 列主值 28px nowrap 溢出单元格压邻列
+     （实测 "1688.3 tok/s" 压入右列、"65.47K / 1.05M" 裁切、
+     磁盘 I/O "↑ 591 KB/s" 折行断裂）。缩字号并允许自然换行。 */
+  .ov-inference-grid .stat-value.mid,
+  .ov-host-grid .stat-value.mid,
+  .ov-integrity-grid .stat-value.mid,
+  .sys-overview-grid .stat-value.mid {
+    font-size: 20px;
+    white-space: normal;
+    overflow-wrap: break-word;
+  }
+  /* 1.3.8 审计：底栏 5 项在 320 压缩到 ~64px/项，标签降一号避免贴边 */
+  .mnav-item { font-size: 10px; padding-left: 2px; padding-right: 2px; }
+  /* 1.3.8 审计：320 页头范围分段 + 自定义按钮即使收号仍放不下同行，
+     允许换行（自定义按钮落到第二行），避免无提示横滚裁切。 */
+  .page-header .ph-actions { flex-wrap: wrap; }
+  .page-header .ph-actions .range-custom { margin-left: auto; }
+}
+
+/* ---------- ≤400px：概览 GPU 卡显存值 "31.6 / 32.0 GiB" 在 2 列内折行
+   （390 实测 GPU0 折成两行、其余单行不一致）。降一号保持单行。 ---------- */
+@media (max-width: 400px) {
+  .ov-gpu-grid .stat-value { font-size: 18px; }
+  /* 1.3.8 审计：390 用量/历史页头范围分段 5 签 + 自定义按钮同行放不下，
+     .seg 内部横滚把"全部"裁在自定义按钮下（无滚动提示像坏掉）。
+     分段签与自定义按钮收一号收 padding，390 实测整行可容纳。 */
+  .page-header .ph-actions .seg button {
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+  .page-header .ph-actions .range-custom {
+    padding: 0 10px;
+    font-size: 12px;
+  }
+  /* 1.3.8 审计：320 性能页 section-header 的 sh-actions（flex:none）
+     min-content 超容器（后端硬件：seg 3 签 + "本机（127.0.0.1:9091）"
+     实测 scrollWidth 353 > 292，溢出被裁）。允许 sh-actions 内部换行 +
+     限宽 100%：seg 触底内部横滚、sub 换行，不再撑破页面。 */
+  .section-header .sh-actions {
+    flex-wrap: wrap;
+    max-width: 100%;
+    justify-content: flex-end;
+  }
 }
