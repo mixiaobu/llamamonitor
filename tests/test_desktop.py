@@ -862,5 +862,24 @@ class DisplayFitTests(unittest.TestCase):
         self.assertEqual(desktop._make_hwnd_getter(W())(), 0)
 
 
+class TestDpiAwareness(unittest.TestCase):
+    """1.3.9 跨屏 DPI 适配：进程 awareness 声明 + DPI 缩放纯函数。"""
+
+    def test_scale_rect_for_dpi_scales_size_preserves_position(self):
+        self.assertEqual(desktop._scale_rect_for_dpi((0, 0, 1400, 900), 1.5), (0, 0, 2100, 1350))
+        self.assertEqual(desktop._scale_rect_for_dpi((10, 20, 100, 50), 1.0), (10, 20, 100, 50))
+
+    def test_scale_rect_for_dpi_rounds_to_nearest_pixel(self):
+        self.assertEqual(desktop._scale_rect_for_dpi((0, 0, 100, 100), 1.25), (0, 0, 125, 125))
+        self.assertEqual(desktop._scale_rect_for_dpi((0, 0, 101, 101), 1.5), (0, 0, 152, 152))
+
+    def test_scale_rect_for_dpi_floors_to_one_pixel(self):
+        self.assertEqual(desktop._scale_rect_for_dpi((0, 0, 2, 2), 0.1), (0, 0, 1, 1))
+
+    @unittest.skipUnless(sys.platform == "win32", "DPI awareness 为 Windows 专属 API")
+    def test_set_process_dpi_awareness_returns_bool_without_raising(self):
+        self.assertIsInstance(desktop._set_process_dpi_awareness(), bool)
+
+
 if __name__ == "__main__":
     unittest.main()

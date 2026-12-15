@@ -351,6 +351,12 @@
   font-weight: var(--font-weight-bold);
   color: var(--text-primary);
   line-height: 1.3;
+  /* 1.3.9 排版审计：标题可收缩省略，保证 .sh-actions（查看 →）不被 flex 压缩
+  （实测 1024/1366 下 sh-actions 被压到 41-44px 而子链接 57-60px 溢出容器） */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .section-header .sh-sub {
   font-size: var(--font-size-caption);
@@ -360,6 +366,8 @@
 }
 .section-header .sh-actions {
   display: flex;
+  /* 1.3.9 排版审计：操作区不收缩（标题省略兜底），避免链接溢出 */
+  flex-shrink: 0;
   align-items: center;
   gap: var(--spacing-sm);
   flex: none;

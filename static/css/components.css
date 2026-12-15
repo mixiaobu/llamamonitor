@@ -103,12 +103,19 @@
 }
 .stat-value.mid {
   font-size: var(--font-size-metric);
+  /* 1.3.9 排版审计：mid/small 档数值允许换行（上下文串/速率串在窄列
+  （76.74K / 1.05M 需 191px vs 127-189px 列宽）nowrap+ellipsis 会截断数字；
+  换行优于截断，宽列下值仍单行） */
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .stat-value.large {
   font-size: 28px; /* 介于 mid(22) 与 display(32)：关键摘要值 */
 }
 .stat-value.small {
   font-size: var(--font-size-body);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .stat-hint {
   font-size: var(--font-size-caption);

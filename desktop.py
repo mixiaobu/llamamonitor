@@ -89,6 +89,46 @@ WINDOW_HEIGHT = 900
 WINDOW_MIN_SIZE = (1000, 650)  # Phase 15 spec §53：最小合理尺寸（<1100px 触发 compact 导航）
 
 
+# ---------- 1.3.9：跨屏 DPI 适配（Per-Monitor V2） ----------
+#
+# 症状：窗口拖到不同缩放比例的显示器（或改系统缩放）后整体发糊。
+# 根因：进程未声明 DPI awareness 时 Windows 对整窗做**位图拉伸**（DWM scale），
+# WebView2 内容仍按旧 DPI 光栅化再放大 => 文字/图表全糊；pywebview/WinForms
+# 链路本身不含任何 DPI 处理（无 HighDpiMode / WM_DPICHANGED），打包 EXE 也无
+# manifest 声明，故必须运行时显式设置。
+# Per-Monitor V2 后：WebView2/Chromium 按当前显示器 DPI 重新光栅化，跨屏移动
+# 自动重渲染清晰内容；WinForms(.NET) 在 PMv2 进程下按 WM_DPICHANGED 缩放控件。
+
+def _set_process_dpi_awareness() -> bool:
+    """把进程声明为 Per-Monitor V2 DPI aware（必须在**任何窗口创建前**调用）。
+
+    顺序（任一成功即止，全失败只记日志不中断启动）：
+    1. SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2=-4)（Win10 1703+）；
+    2. shcore.SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE=2)；
+    3. user32.SetProcessDPIAware()（System aware 兜底，仍优于 unaware 位图拉伸）。
+    非 Windows / 已有窗口导致设置失败时返回 False（调用方不处理）。
+    """
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    try:
+        if ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return True
+    except Exception:
+        pass
+    try:
+        # 2 返回值：S_OK=0 成功（shcore 不在 Win8- 存在，AttributeError 走兜底）
+        if ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0:
+            return True
+    except Exception:
+        pass
+    try:
+        return bool(ctypes.windll.user32.SetProcessDPIAware())
+    except Exception:
+        return False
+
+
 # ---------- 1.2.2：分辨率/缩放切换适配 ----------
 # pywebview 窗口按固定 1400x900 创建；系统分辨率/缩放切换后窗口不会自动适配
 # （被截断或跑到屏幕外），前端 CSS 重排依赖窗口尺寸变化，因此原生层必须把窗口
@@ -120,9 +160,24 @@ def _fit_rect_to_workarea(win, work, min_size):
     return (new_x, new_y, new_w, new_h)
 
 
+def _scale_rect_for_dpi(rect, dpi_ratio):
+    """DPI 变化时按缩放比缩放窗口物理尺寸（纯函数）：保持逻辑（CSS）尺寸不变。
+
+    跨屏/改缩放后若不动物理尺寸，窗口在逻辑像素里会"变大/变小"（150% 屏上
+    1400 物理 px 只有 ~933 CSS px）；按 new/old DPI 比例缩放物理尺寸可让前端
+    布局保持原视口逻辑宽度。尺寸下限 1px 防 0。"""
+    x, y, w, h = rect
+    return (x, y, max(1, int(round(w * dpi_ratio))), max(1, int(round(h * dpi_ratio))))
+
+
 def _display_watcher_loop(stop: threading.Event, get_hwnd, poll_s: float = 2.0) -> None:
-    """轮询窗口所在显示器的工作区；变化（分辨率/缩放/任务栏切换）时把窗口
-    夹回工作区。任何单轮异常只记日志，不影响下一轮与主程序。"""
+    """轮询窗口所在显示器的工作区与 DPI；变化时把窗口夹回工作区 / 按 DPI 比
+    缩放物理尺寸。任何单轮异常只记日志，不影响下一轮与主程序。
+
+    1.3.9 增：GetDpiForWindow 跟踪窗口当前 DPI——跨不同缩放显示器拖动时
+    workarea 与 DPI 同时变，只夹位置不缩尺寸会让窗口逻辑尺寸跳变（前端按
+    新 CSS 宽度重排但物理大小不变 => 内容忽大忽小）；按 DPI 比例缩放后
+    逻辑尺寸守恒，WebView2 亦随 WM_SIZE/WM_DPICHANGED 重新光栅化。"""
     import ctypes
     import logging
     from ctypes import wintypes
@@ -147,12 +202,18 @@ def _display_watcher_loop(stop: threading.Event, get_hwnd, poll_s: float = 2.0) 
     user32.IsZoomed.argtypes = [wintypes.HWND]
     user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
                                     ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    try:
+        user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+        user32.GetDpiForWindow.restype = wintypes.UINT
+    except Exception:
+        pass  # Win10 1607- 无此 API：跳过 DPI 跟踪（仅工作区分支）
 
     SWP_NOZORDER = 0x0004
     SWP_NOACTIVATE = 0x0010
     MONITOR_DEFAULTTONEAREST = 0x00000002
 
     last_work = None
+    last_dpi = 0
     while not stop.wait(poll_s):
         try:
             hwnd = get_hwnd()
@@ -170,17 +231,31 @@ def _display_watcher_loop(stop: threading.Event, get_hwnd, poll_s: float = 2.0) 
                 continue
             work = (mi.rcWork.left, mi.rcWork.top,
                     mi.rcWork.right - mi.rcWork.left, mi.rcWork.bottom - mi.rcWork.top)
-            changed, last_work = (work != last_work), work
-            if not changed:
+            dpi = 0
+            try:
+                dpi = int(user32.GetDpiForWindow(hwnd))
+            except Exception:
+                dpi = 0
+            prev_dpi = last_dpi
+            if dpi:
+                last_dpi = dpi
+            work_changed = work != last_work
+            dpi_changed = bool(dpi and prev_dpi and dpi != prev_dpi)
+            last_work = work
+            if not (work_changed or dpi_changed):
                 continue  # 只在切换瞬间调整，平时不干预用户的窗口摆放
             if user32.IsZoomed(hwnd):
                 continue  # 最大化：系统自动按新工作区重排
             win = (wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top)
+            if dpi_changed:
+                # 物理尺寸按 DPI 比缩放（逻辑尺寸守恒），再进工作区夹取
+                win = _scale_rect_for_dpi(win, dpi / prev_dpi)
             fit = _fit_rect_to_workarea(win, work, WINDOW_MIN_SIZE)
             if fit:
                 user32.SetWindowPos(hwnd, None, fit[0], fit[1], fit[2], fit[3],
                                     SWP_NOZORDER | SWP_NOACTIVATE)
-                log.info("[LlamaMonitor] 工作区变为 %s，窗口已调整 %s -> %s", work, win, fit)
+                log.info("[LlamaMonitor] 显示变化（work=%s dpi %s->%s），窗口已调整 %s -> %s",
+                         work, prev_dpi, dpi, win, fit)
         except Exception:
             log.debug("显示监视单轮失败（忽略）", exc_info=True)
 
@@ -483,6 +558,10 @@ def main(argv: list[str] | None = None, loaded: LoadedConfig | None = None) -> i
                              "0=无实例或已成功退出，1=超时仍在运行")
     args = parser.parse_args(argv)
     background = args.background
+
+    # 1.3.9：DPI awareness 必须早于**任何**窗口创建（托盘隐藏窗口也算）——
+    # 放在最前；--version/--shutdown-existing 早退路径无窗口，设置无害。
+    _set_process_dpi_awareness()
 
     # ---------- Phase 12：轻量 CLI（先于日志/配置/单实例/DB/FastAPI/Tray） ----------
     if args.version:

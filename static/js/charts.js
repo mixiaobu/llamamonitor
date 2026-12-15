@@ -71,6 +71,74 @@
   var instances = {};     
   var observers = new Set();
   var ro = null;
+  /* 1.3.9：DPR 跨屏适配状态——ECharts 的 devicePixelRatio 在 init 时固化，
+  resize() 不重设 canvas backing store；跨不同缩放显示器拖动/改系统缩放后
+  window.devicePixelRatio 变化而 canvas 仍按旧 DPR 光栅化 => 发糊。
+  lastOptions 记录每实例最近一次 setOption（re-init 后回放恢复图表）。 */
+  var lastDpr = window.devicePixelRatio || 1;
+  var lastOptions = {};
+  var dprMq = null;
+  var dprMqHandler = null;
+
+  /** 给实例包一层 setOption 快照（id -> 最近 option），供 DPR re-init 回放。 */
+  function _snapshotWrapper(id, c) {
+    if (!c || c.__lmDprWrapped) return c;
+    var orig = c.setOption.bind(c);
+    c.setOption = function (option, notMerge) {
+      lastOptions[id] = { option: option, notMerge: notMerge };
+      /* 1.3.9：自愈兜底——matchMedia change 在部分环境（CDP 模拟、某些
+      远程桌面/缩放路径）不派发；每次数据 tick 顺带比对 DPR，发现不一致
+      立即重建，最迟下一个轮询周期图表恢复清晰。 */
+      var dpr = window.devicePixelRatio || 1;
+      if (dpr !== lastDpr) {
+        _reinitAll(dpr);
+        var c2 = instances[id];
+        if (c2 && c2 !== c) return c2.setOption(option, notMerge);
+      }
+      return orig(option, notMerge);
+    };
+    c.__lmDprWrapped = true;
+    return c;
+  }
+
+  /** dispose + 按新 DPR 重建全部实例并回放最近 option；再挂新监听。 */
+  function _reinitAll(dpr) {
+    lastDpr = dpr;
+    Object.keys(instances).forEach(function (id) {
+      var el = document.getElementById(id);
+      var saved = lastOptions[id];
+      try { instances[id].dispose(); } catch (e) { /* ignore */ }
+      delete instances[id];
+      if (!el || typeof echarts === "undefined") return;
+      var c = echarts.init(el, null, { devicePixelRatio: dpr });
+      _snapshotWrapper(id, c);
+      c.setOption({ animation: false, backgroundColor: "transparent" });
+      instances[id] = c;
+      if (saved) c.setOption(saved.option, saved.notMerge);
+    });
+    _watchDprChange();  // 为新 DPR 重新挂监听
+  }
+
+  /** 监听 DPR 变化：matchMedia("(resolution: Xdppx)") 在当前分辨率不再匹配时
+  触发 change。变化后 dispose+按新 DPR re-init 全部实例并回放最近 option，
+  再为新 DPR 重新注册监听（递归一次，无环）。 */
+  function _watchDprChange() {
+    if (typeof window.matchMedia !== "function") return;
+    try {
+      if (dprMq && dprMqHandler && dprMq.removeEventListener) {
+        dprMq.removeEventListener("change", dprMqHandler);
+      }
+    } catch (e) { /* ignore */ }
+    dprMq = window.matchMedia("(resolution: " + lastDpr + "dppx)");
+    dprMqHandler = function () {
+      var dpr = window.devicePixelRatio || 1;
+      if (dpr === lastDpr) return;
+      _reinitAll(dpr);
+    };
+    if (dprMq.addEventListener) dprMq.addEventListener("change", dprMqHandler);
+    else if (dprMq.addListener) dprMq.addListener(dprMqHandler);  // Safari <14
+  }
+  _watchDprChange();
 
   function ensureObserver() {
     if (ro || typeof ResizeObserver === "undefined") return;
@@ -94,6 +162,7 @@
     var w = el.clientWidth, h = el.clientHeight;
     if (w <= 0 || h <= 0) return null; // 容器未布局（页面隐藏）-> 延迟到可见
     var c = echarts.init(el, null, { devicePixelRatio: window.devicePixelRatio || 1 });
+    _snapshotWrapper(id, c);
     c.setOption({ animation: false, backgroundColor: "transparent" });
     instances[id] = c;
     ensureObserver();

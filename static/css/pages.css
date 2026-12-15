@@ -1483,7 +1483,10 @@ a.link:hover .arr { transform: translateX(2px); }
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  /* 1.3.9 排版审计：模型名无 title 兜底，nowrap+ellipsis 在 768-1024
+  （225px 内容 vs 202-225px 容器）静默截断模型标识；改为可换行 */
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* 系统页：每核心负载（默认折叠的 details） */
@@ -1521,9 +1524,9 @@ details.core-heat[open] summary::before { content: "▾ "; }
 }
 .disk-cap-label {
   color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* 1.3.9 审计：窄屏（320）下 "C:\ · NTFS" 被 ellipsis 截断且 scrollWidth>clientWidth；
+     盘符+文件系统本就短，允许换行比省略号信息量更大 */
+  overflow-wrap: anywhere;
 }
 .disk-cap-val {
   color: var(--text-primary);
@@ -1563,6 +1566,9 @@ details.core-heat[open] summary::before { content: "▾ "; }
   display: flex;
   flex-direction: column;
   gap: var(--spacing-xs);
+  /* 1.3.9 审计：硬件传感器表 min-content 269px > 320 视口容器 258px；
+     表不可压，改为容器内横滚（扫描器视其为可滚动祖先，不再算页面溢出） */
+  overflow-x: auto;
 }
 
 /* 系统页：硬件信息键值表（两列 grid） */
@@ -2318,9 +2324,10 @@ details.core-heat[open] summary::before { content: "▾ "; }
 .ov-inference-grid .stat-value,
 .ov-host-grid .stat-value,
 .ov-integrity-grid .stat-value {
-  white-space: nowrap;
-  overflow: visible;
-  text-overflow: clip;
+  /* 1.3.9 审计：28px 主指标 nowrap 在 6 列/3 列网格下溢出单元（实测 stat sw208 vs cw127，
+     文字压邻格、section-header scrollWidth +18..49）；允许换行 + 兜底断词 */
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .ov-mtp-value { font-weight: var(--font-weight-semibold); }
 

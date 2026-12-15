@@ -7,6 +7,48 @@
 > 互相视为"不同系列"：安装器降级保护按数值比较（1.0.0 > 0.13.x），从 1.0.0 安装
 > 0.13.x 会被识别为降级并拒绝（实测行为，非缺陷）。
 
+## [1.3.9] - 2026-12-16
+
+**高 DPI 跨屏清晰度 + 第二轮全页面排版审计精修**：修复图表与桌面窗口在
+跨不同缩放显示器拖动 / 系统缩放变化后的发糊问题；并对 8 页面 × 7 视口档
+（320/375/768/1024/1366/1920/2560）复扫，修复概览主指标溢出单元、窄屏
+数值截断与传感器表裁切等六处排版缺陷。
+
+### 修复
+- **跨屏/改缩放后图表发糊**（`static/js/charts.js`）：ECharts 的
+  `devicePixelRatio` 在 `init` 时固化，`resize()` 不重设 canvas backing
+  store；`window.devicePixelRatio` 变化后 canvas 仍按旧 DPR 光栅化。
+  新增 `matchMedia("(resolution: Xdppx)")` 监听：变化时 dispose 全部实例、
+  按新 DPR re-init 并回放最近一次 `setOption` 快照（`_snapshotWrapper`/
+  `_reinitAll`）。因部分环境（CDP 模拟、个别远程桌面路径）不派发 mql
+  change 事件，`setOption` 包装内顺带比对 DPR 自愈——最迟下一个轮询周期
+  图表恢复清晰（CDP deviceScaleFactor 1→2→1 实测 backing store
+  1054→2108→826 同步、回放后图表非空白）。
+- **桌面窗口高 DPI 尺寸**（`desktop.py`）：新增 `_set_process_dpi_awareness()`
+  （win32 进程 DPI awareness，失败不阻塞启动）与 `_scale_rect_for_dpi()`，
+  窗口矩形按实际缩放换算，避免 125%/150% 缩放下窗口物理尺寸错位。
+- **概览主指标溢出单元压邻列**（`static/css/pages.css`）：
+  `.ov-inference-grid/.ov-host-grid/.ov-integrity-grid .stat-value` 的
+  `nowrap+overflow:visible` 在 6 列/3 列网格下 28px 值溢出单元（实测
+  stat scrollWidth 208 vs 列宽 127，文字压入邻格）；改为允许换行 +
+  `overflow-wrap: anywhere`。
+- **mid/small 档数值窄列截断**（`static/css/components.css`）：上下文串/
+  速率串（"6.74K / 1.05M" 需 191px vs 127-189px 列宽）nowrap+ellipsis
+  裁切数字；`.stat-value.mid/.small` 允许换行（宽列下仍单行）。
+- **概览模型行省略号截断**（`static/css/pages.css`）：`.status-strip .ss-model`
+  nowrap→normal + `overflow-wrap: anywhere`（无 title 兜底不得静默截断模型名）。
+- **系统页 320 盘符标签截断 + 传感器表裁切**（`static/css/pages.css`）：
+  `.disk-cap-label` 由 ellipsis 改换行（盘符+文件系统本就短，换行信息量更大）；
+  `.sensor-list` 加 `overflow-x: auto`（硬件传感器表 min-content 269px > 320
+  容器 258px，表不可压改容器内横滚）。
+- **节头标题/操作区挤压**（`static/css/layout.css`）：`.section-header .sh-title`
+  加 min-width:0 + ellipsis、`.sh-actions` 加 flex-shrink:0，窄视口下标题
+  省略号让位而非撑破节头。
+
+### 测试
+- `tests/test_desktop.py` 新增 `TestDpiAwareness` 4 用例（rect 换算保位置、
+  四舍五入、下限 1px、awareness 仅 win32 返回 bool）；全量 314 用例通过。
+
 ## [1.3.8] - 2026-12-09
 
 **全页面 UI 审计（8 页面 × 7 视口档）精修**：概览/用量/性能/系统/显卡/历史/设置/关于
