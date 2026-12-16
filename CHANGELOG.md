@@ -7,6 +7,54 @@
 > 互相视为"不同系列"：安装器降级保护按数值比较（1.0.0 > 0.13.x），从 1.0.0 安装
 > 0.13.x 会被识别为降级并拒绝（实测行为，非缺陷）。
 
+## [1.4.2] - 2026-12-16
+
+**性能分析深化：请求级筛选 / 基线对比 / 配置时间线 / 推理质量观测**：
+请求历史与统计支持按结束原因、实例、缓存复用筛选；选定档案时报告附
+同窗全量基线对比；新增配置变更时间线（含启动/重连后的历史回填）；
+新增推理质量观测列（恢复次数 / 重复覆盖率，仅观测不判定正确性）。
+
+### 新增
+- **请求级筛选**：`/api/perf/requests`、`/api/perf/requests.csv`、
+  `/api/perf/stats` 新增 `finish`（stop/length/aborted）、`instance_id`、
+  `reuse`（fresh/reused，按 cached_tokens>0 划分）三个筛选参数；性能页
+  请求历史区新增对应筛选控件，CSV 导出与统计同口径遵守。
+- **同窗基线对比**：`/api/perf/stats` 在选定 `profile_id` 时额外返回
+  `baseline`——同一时间窗、同筛选、不限档案的全量聚合；报告新增
+  "基线对比"表（样本数、Decode 均值/中位/P95、首 Token 均值、草稿
+  接受率/覆盖率、命中率的 Δ，覆盖率类以 pp 计），并明示基线含当前
+  档案自身。
+- **配置事件时间线**：新表 `perf_config_events`（server/ts/指纹/档案/
+  来源/回填请求数）；采集器在启动、轮询发现指纹变化、重连时记录事件，
+  并对历史窗口做一次性回填（`source=backfill`，含当时请求数）；新端点
+  `GET /api/perf/config-events`（ts 倒序，limit 1..5000）；性能页新增
+  "配置时间线"区（最多 500 条，只记录指纹变化不记录参数内容），报告
+  附最近 20 条变更帮助解释跨窗口差异。
+- **推理质量观测**：`perf_requests` 新增 `reasoning_recoveries`、
+  `reasoning_repeat_coverage` 两列（v11 迁移，旧行保持 NULL 不造 0）；
+  请求历史表新增"推理质量"列（次数 / 覆盖率，任一缺失分别显示或
+  显示 —）；CSV 同步导出。明示：这是引擎行为观测，不是回答正确性
+  判定。
+- **草稿覆盖率**：`compute_stats` 的 drafts 块新增 `valid_rows` /
+  `invalid_rows` / `coverage`（有效样本/窗口总行数）；对比视图与报告
+  新增"草稿覆盖率"行（offered/accepted 缺失或非法的行不计入接受率
+  分子分母，但计入覆盖率分母，避免"高接受率+低覆盖"被掩盖）。
+- **上下文分桶细化**：4 桶 → 9 桶（0-2K / 2K-8K / 8K-16K / 16K-32K /
+  32K-64K / 64K-128K / 128K-256K / 256K-512K / ≥512K），空桶跳过；
+  小样本（<32K）首 Token >10s 单独计数（`ttft_outliers_small_ctx`），
+  提示此类请求通常不是 prefill 慢。
+- **历史回填**：启动与重连后对 `perf.retention_days` 窗口内缺失的请求
+  行做一次性回填（周期任务之外的补拉，`_run_perf_backfill`），减少
+  监控重启造成的请求历史空洞。
+- **测试**：`tests/test_perf.py` 共 64 例（新增 TestStats142 /
+  TestPerfDb142 / TestPerfPipeline142 / TestPerfApi142）；
+  `tests/test_migration.py` 新增 V10→V11 fixture（旧数据原样保留、
+  新列默认 NULL、新表可写可读）与 v11 结构断言。
+
+### 变更
+- **数据库 schema v11**：`perf_requests` 加两个推理质量列；新表
+  `perf_config_events`。旧库自动迁移，历史数据不变。
+
 ## [1.4.1] - 2026-12-16
 
 **性能分析增强：统计口径 / 对比分析 / 报告扩展**（任务书 §4/§5 缺口补齐）：

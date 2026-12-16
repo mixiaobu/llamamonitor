@@ -115,6 +115,7 @@ METADATA_INTERVAL = 600.0 # COLD：/props + /v1/models（模型元数据，~10 �
 HISTOGRAM_INTERVAL = 15.0    # /metrics?format=prometheus 延迟 Histogram 采样
                              # + Strata 主机硬件落库（spec 建议 10~15s）
 V1_STATUS_INTERVAL = 300.0   # /v1/status（uptime/concurrency；低频 5 分钟）
+PERF_BACKFILL_INTERVAL = 300.0  # 1.4.2 COLD：/metrics?requests=all 低频补采（5 分钟）
 REQUESTS_ALL_TTL = 30.0      # 按需"查看更多"请求的内存缓存 TTL
 REQUESTS_ALL_MAX = 200       # 按需拉取的最大请求数
 # ---- 1.3.3 分端点超时（§19：HOT 短、WARM/COLD 略长；绝不无限）----
@@ -254,6 +255,10 @@ class StrataCollector:
         self._perf_last_pid: int | None = None
         self._perf_queue: dict[str, tuple[float, float | None]] = {}
         self._perf_prune_next: float = 0.0
+        # 1.4.2 配置时间线 + requests=all 补采
+        self._perf_event_seen: bool = False            # 已记过配置事件（source=startup 判定）
+        self._perf_backfill_running: bool = False      # 补采防重入
+        self._perf_backfill_task: asyncio.Task | None = None
         self._last_schema_error_logged: str | None = None
         self._counter_tracker = OutputCounterTracker()
         self._event_tracker = RequestEventTracker()
@@ -741,6 +746,13 @@ class StrataCollector:
                         cfg.get("model"), cfg.get("engine_version"), now_wall,
                         first_seen=earliest)
                     self._perf_last_fp = fp
+                    # 1.4.2 §5：配置事件时间线——首见 source=startup，
+                    # 之后每次指纹变化 source=poll（backfill/重连触发另记）。
+                    self.db.record_perf_config_event(
+                        self.server_id, now_wall, fp,
+                        profile_id=self._perf_last_pid,
+                        source="poll" if self._perf_event_seen else "startup")
+                    self._perf_event_seen = True
             instance_id = "unknown"
             inst = (self._telemetry or {}).get("instance") or {}
             if isinstance(inst.get("id"), str):
@@ -764,6 +776,92 @@ class StrataCollector:
                 self.db.prune_perf_requests(now_wall - days * 86400.0)
         except Exception:
             logger.warning("性能参数落库失败（本轮跳过，不中断采集）", exc_info=True)
+
+    # ---- 1.4.2 §5：requests=all 低频补采 + 配置事件 ----
+
+    async def _run_perf_backfill(self, source: str = "backfill") -> int:
+        """补采入口（防重入 + 异常隔离）；返回新插入行数。"""
+        if self.db is None or self._perf_backfill_running:
+            return 0
+        self._perf_backfill_running = True
+        try:
+            return await self._backfill_perf_requests(source)
+        except Exception:
+            logger.warning("requests=all 补采失败（下轮重试）", exc_info=True)
+            return 0
+        finally:
+            self._perf_backfill_running = False
+
+    async def _backfill_perf_requests(self, source: str = "backfill",
+                                      limit: int = 5000) -> int:
+        """
+        /metrics?requests=all 低频补采：覆盖采集断档/监视器重启/引擎重载
+        期间漏掉的旧请求。
+
+        - 归因用**每条请求自身的 start_ts**（get_perf_config_profile_at）——
+          配置改动前的旧请求不会落到当前配置上；配置未知时 profile_id=None
+          （区分"配置未知"与"真实历史"）；
+        - INSERT OR IGNORE 去重，重复执行幂等；
+        - 本轮回填的指纹与库内最近事件不同 → 记一条 source=<source> 事件；
+        - queue_s 只对仍在 telemetry 活动映射内的近期请求可得，旧请求为
+          None（不伪造）。
+        """
+        if self.db is None:
+            return 0
+        payload, ok, _ = await self._fetch_json(
+            "/metrics?requests=all", MAX_METRICS_BYTES, timeout=COLD_TIMEOUT)
+        if not ok or not isinstance(payload, dict):
+            return 0
+        reqs = [r for r in (payload.get("requests") or []) if isinstance(r, dict)]
+        if not reqs:
+            return 0
+        instance_id = "unknown"
+        inst = (self._telemetry or {}).get("instance") or {}
+        if isinstance(inst.get("id"), str):
+            instance_id = inst["id"]
+        inserted = 0
+        for req in reqs[:limit]:
+            row = strata_perf.request_row(
+                req, server_id=self.server_id, instance_id=instance_id)
+            if row is None:
+                continue
+            start = row.get("start_ts")
+            row["profile_id"] = (
+                self.db.get_perf_config_profile_at(self.server_id, start)
+                if start is not None else None)
+            if self.db.record_perf_request(row):
+                inserted += 1
+        cfg = strata_perf.extract_config(payload)
+        if cfg:
+            fp = strata_perf.config_fingerprint(cfg)
+            if fp != self.db.get_last_perf_config_fingerprint(self.server_id):
+                now_wall = self.clock.now()
+                pid = self.db.get_perf_config_profile_at(self.server_id, now_wall)
+                if pid is None and fp == self._perf_last_fp:
+                    pid = self._perf_last_pid
+                self.db.record_perf_config_event(
+                    self.server_id, now_wall, fp, profile_id=pid,
+                    source=source, request_count=len(reqs))
+                self._perf_last_fp = fp
+        logger.info("requests=all 补采完成（%s）：新增 %d / 拉取 %d 条",
+                    source, inserted, len(reqs))
+        return inserted
+
+    async def _perf_backfill_work(self) -> None:
+        """COLD：requests=all 低频补采（PERF_BACKFILL_INTERVAL；single-flight）。"""
+        await self._run_perf_backfill("backfill")
+
+    def _schedule_perf_backfill(self, source: str) -> None:
+        """引擎重载（重连等价）等事件：立即调度一次补采（防重入；不阻塞 HOT）。"""
+        t = self._perf_backfill_task
+        if t is not None and not t.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._perf_backfill_task = loop.create_task(
+            self._run_perf_backfill(source), name="strata-perf-backfill-trigger")
 
     async def _poll_status(self) -> None:
         """WARM：/status（5s 节流；辅助源，失败保留上一轮值——故障隔离）。"""
@@ -961,6 +1059,8 @@ class StrataCollector:
         lc = self._lifecycle.observe(engine_gen=gen)
         if lc["engine_reloaded"]:
             logger.info("Strata 引擎重新加载（engine.gen=%s）", gen)
+            # 1.4.2：引擎重载≈重连——立即补采一次，把新会话/断档期请求收进来
+            self._schedule_perf_backfill("reconnect")
 
     def _recompute_activity(self) -> None:
         """统一 activity 判定入口（唯一实现：strata_telemetry.unified_activity）。"""
@@ -1232,7 +1332,15 @@ class StrataCollector:
             loop.create_task(
                 self._cold_loop(self._metadata_work, METADATA_INTERVAL, "metadata"),
                 name="strata-metadata"),
+            loop.create_task(
+                self._cold_loop(self._perf_backfill_work,
+                                PERF_BACKFILL_INTERVAL, "perf-backfill"),
+                name="strata-perf-backfill"),
         ]
+        # 启动补采：COLD 循环首轮要等一个周期（5 分钟），监视器刚启动时的
+        # 断档窗口不宜空等——立即跑一次（lifespan 首轮 collect_once 之后）。
+        loop.create_task(
+            self._run_perf_backfill("startup"), name="strata-perf-backfill-startup")
 
     async def _hot_loop(self) -> None:
         """HOT 循环：monotonic deadline 调度（不漂移/不重叠/不追赶）。

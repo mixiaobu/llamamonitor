@@ -96,7 +96,7 @@ DB_HEALTH_PROTECTIVE = (DB_HEALTH_CORRUPT, DB_HEALTH_UNAVAILABLE, DB_HEALTH_INCO
 # v9 = 1.3.7（data_gaps 完全重复行清理）
 # v10 = 1.4.0（perf_config_profiles 配置指纹档案 + perf_requests 请求级长期历史）
 # 版本机制见 _connect/_migrate
-CURRENT_SCHEMA_VERSION = 10
+CURRENT_SCHEMA_VERSION = 11
 
 # live_samples 默认保留时长：48 小时（实际值来自配置 collector.live_retention_hours）
 LIVE_SAMPLE_RETENTION_SECONDS = 48 * 3600
@@ -626,6 +626,45 @@ def _migrate_v9_to_v10(conn: sqlite3.Connection) -> None:
         logger.warning("写入 migration 事件失败（不影响迁移本身）", exc_info=True)
 
 
+def _migrate_v10_to_v11(conn: sqlite3.Connection) -> None:
+    """
+    v10 -> v11（1.4.2 §3/§5）：
+    - perf_requests 增列 reasoning_recoveries / reasoning_repeat_coverage
+      （引擎 /v1/requests 实测携带；PRAGMA 守卫，幂等可重跑）；
+    - 新建 perf_config_events 配置事件时间线表（启动/轮询/重连/补采各来源的
+      配置观测；ts=观测时刻，backfill 来源时 ts=请求自身开始时刻）。
+    不删除、不重建任何既有表/数据。
+    """
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(perf_requests)").fetchall()}
+    if "reasoning_recoveries" not in cols:
+        conn.execute("ALTER TABLE perf_requests ADD COLUMN reasoning_recoveries INTEGER")
+    if "reasoning_repeat_coverage" not in cols:
+        conn.execute("ALTER TABLE perf_requests ADD COLUMN reasoning_repeat_coverage REAL")
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS perf_config_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            server_id TEXT NOT NULL,
+            ts REAL NOT NULL,
+            fingerprint TEXT NOT NULL,
+            profile_id INTEGER,
+            source TEXT NOT NULL DEFAULT 'poll',
+            request_count INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_perf_config_events_ts
+            ON perf_config_events (server_id, ts);
+        """
+    )
+    try:
+        conn.execute(
+            "INSERT INTO monitor_events(timestamp, event_type, severity, source, details_json) "
+            "VALUES(?, 'migration', 'info', 'database', ?)",
+            (int(time.time()), _json_dumps({"from": 10, "to": 11})),
+        )
+    except Exception:
+        logger.warning("写入 migration 事件失败（不影响迁移本身）", exc_info=True)
+
+
 def _migrate_v8_to_v9(conn: sqlite3.Connection) -> None:
     """
     v8 -> v9（1.3.7 S6）：清理 data_gaps 历史重复行。
@@ -670,6 +709,7 @@ _MIGRATIONS: dict[int, object] = {
     7: _migrate_v7_to_v8,
     8: _migrate_v8_to_v9,
     9: _migrate_v9_to_v10,
+    10: _migrate_v10_to_v11,
 }
 
 
@@ -2420,15 +2460,17 @@ class Database:
                     "duration_s, finish, gen, prompt_tokens, prompt_new, cached_tokens, "
                     "output_tokens, engine_generated, prompt_ms, decode_ms, decode_tok_s, "
                     "first_token_s, queue_s, drafts_offered, drafts_accepted, hit_rate, "
-                    "pcie_share, ram_blobs, file_blobs, file_mb) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "pcie_share, ram_blobs, file_blobs, file_mb, "
+                    "reasoning_recoveries, reasoning_repeat_coverage) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     tuple(row.get(k) for k in (
                         "server_id", "instance_id", "request_id", "profile_id",
                         "start_ts", "end_ts", "duration_s", "finish", "gen",
                         "prompt_tokens", "prompt_new", "cached_tokens", "output_tokens",
                         "engine_generated", "prompt_ms", "decode_ms", "decode_tok_s",
                         "first_token_s", "queue_s", "drafts_offered", "drafts_accepted",
-                        "hit_rate", "pcie_share", "ram_blobs", "file_blobs", "file_mb")))
+                        "hit_rate", "pcie_share", "ram_blobs", "file_blobs", "file_mb",
+                        "reasoning_recoveries", "reasoning_repeat_coverage")))
                 return cur.rowcount > 0
 
         try:
@@ -2441,8 +2483,15 @@ class Database:
     def get_perf_requests(self, server_id: str | None, start_ts: float | None,
                           end_ts: float | None, limit: int = 500,
                           offset: int = 0,
-                          profile_id: int | None = None) -> list[dict]:
-        """请求级历史（start_ts 倒序；可选 server/窗口/配置档案筛选）。"""
+                          profile_id: int | None = None,
+                          finish: str | None = None,
+                          instance_id: str | None = None,
+                          reuse: str | None = None) -> list[dict]:
+        """请求级历史（start_ts 倒序；可选 server/窗口/配置档案筛选）。
+
+        1.4.2 §5 新增筛选：finish（精确匹配结束原因）、instance_id（实例）、
+        reuse（请求类型：fresh=无缓存复用 / reused=有缓存复用）。
+        """
         conn = self._connect()
         where, args = [], []
         if server_id:
@@ -2457,6 +2506,16 @@ class Database:
         if profile_id is not None:
             where.append("profile_id = ?")
             args.append(profile_id)
+        if finish:
+            where.append("finish = ?")
+            args.append(finish)
+        if instance_id:
+            where.append("instance_id = ?")
+            args.append(instance_id)
+        if reuse == "fresh":
+            where.append("(cached_tokens IS NULL OR cached_tokens = 0)")
+        elif reuse == "reused":
+            where.append("cached_tokens > 0")
         clause = (" WHERE " + " AND ".join(where)) if where else ""
         rows = conn.execute(
             "SELECT * FROM perf_requests" + clause +
@@ -2466,7 +2525,10 @@ class Database:
 
     def count_perf_requests(self, server_id: str | None, start_ts: float | None,
                             end_ts: float | None,
-                            profile_id: int | None = None) -> int:
+                            profile_id: int | None = None,
+                            finish: str | None = None,
+                            instance_id: str | None = None,
+                            reuse: str | None = None) -> int:
         conn = self._connect()
         where, args = [], []
         if server_id:
@@ -2481,6 +2543,16 @@ class Database:
         if profile_id is not None:
             where.append("profile_id = ?")
             args.append(profile_id)
+        if finish:
+            where.append("finish = ?")
+            args.append(finish)
+        if instance_id:
+            where.append("instance_id = ?")
+            args.append(instance_id)
+        if reuse == "fresh":
+            where.append("(cached_tokens IS NULL OR cached_tokens = 0)")
+        elif reuse == "reused":
+            where.append("cached_tokens > 0")
         clause = (" WHERE " + " AND ".join(where)) if where else ""
         return int(conn.execute(
             "SELECT COUNT(*) FROM perf_requests" + clause, args).fetchone()[0])
@@ -2501,6 +2573,53 @@ class Database:
         except Exception:
             logger.warning("清理 perf_requests 失败（下轮重试）", exc_info=True)
             return 0
+
+    # ---- 1.4.2 §5：配置事件时间线（perf_config_events） ----
+
+    def record_perf_config_event(self, server_id: str, ts: float, fingerprint: str,
+                                 profile_id: int | None = None,
+                                 source: str = "poll",
+                                 request_count: int | None = None) -> bool:
+        """记录一条配置观测事件。失败返回 False（不中断采集）。"""
+        conn = self._connect()
+
+        def _do() -> bool:
+            with conn:
+                cur = conn.execute(
+                    "INSERT INTO perf_config_events("
+                    "server_id, ts, fingerprint, profile_id, source, request_count) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (server_id, ts, fingerprint, profile_id, source, request_count))
+                return cur.rowcount > 0
+
+        try:
+            with self._write_lock:
+                return bool(self._tx_with_retry(_do, what="record_perf_config_event"))
+        except Exception:
+            logger.warning("写入 perf_config_events 失败（事件丢弃）", exc_info=True)
+            return False
+
+    def get_perf_config_events(self, server_id: str | None = None,
+                               limit: int = 500) -> list[dict]:
+        """配置事件时间线（ts 倒序）；server_id 为空时跨服务器。"""
+        conn = self._connect()
+        where, args = [], []
+        if server_id:
+            where.append("server_id = ?")
+            args.append(server_id)
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        rows = conn.execute(
+            "SELECT * FROM perf_config_events" + clause +
+            " ORDER BY ts DESC LIMIT ?", (*args, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_last_perf_config_fingerprint(self, server_id: str) -> str | None:
+        """该服务器最近一条配置事件的指纹（无事件返回 None）。"""
+        conn = self._connect()
+        row = conn.execute(
+            "SELECT fingerprint FROM perf_config_events WHERE server_id = ? "
+            "ORDER BY ts DESC LIMIT 1", (server_id,)).fetchone()
+        return row[0] if row else None
 
     def close(self) -> None:
         if self._conn is not None:

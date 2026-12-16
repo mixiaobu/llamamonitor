@@ -32,6 +32,10 @@ _ui137/
 artifacts/ui-137/
 # 1.4.0：性能分析页 UI 审计输出沿用同一约定（截图/JSON 不进仓库）
 artifacts/ui-140/
+# 1.4.1 / 1.4.2：同约定（审计诊断 JSON 不进仓库）
+artifacts/ui-141/
+artifacts/ui-141b/
+artifacts/ui-142/
 
 # 开发模式可能在项目根生成的运行时文件
 config.json

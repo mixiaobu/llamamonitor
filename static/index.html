@@ -985,6 +985,16 @@
           </div>
         </div>
 
+        <div class="section">
+          <div class="section-header">
+            <span class="sh-title">配置时间线</span>
+            <span class="sh-actions"><span class="stat-hint" id="perfEventsHint"></span></span>
+          </div>
+          <div class="section-body">
+            <div class="table-wrap" id="perfEventsWrap"></div>
+          </div>
+        </div>
+
         <div class="section" id="perfCompareSection" hidden>
           <div class="section-header">
             <span class="sh-title">参数对比</span>
@@ -999,6 +1009,18 @@
           <div class="section-header">
             <span class="sh-title">请求历史</span>
             <span class="sh-actions">
+              <select class="select small" id="perfFinishFilter" aria-label="按结束原因筛选">
+                <option value="">全部结束原因</option>
+                <option value="stop">stop</option>
+                <option value="length">length</option>
+                <option value="aborted">aborted</option>
+              </select>
+              <input class="input small" type="text" id="perfInstanceFilter" placeholder="实例 ID" aria-label="按实例筛选" style="width:110px">
+              <select class="select small" id="perfReuseFilter" aria-label="按缓存复用筛选">
+                <option value="">复用不限</option>
+                <option value="reused">有缓存复用</option>
+                <option value="fresh">无缓存复用</option>
+              </select>
               <select class="select small" id="perfProfileFilter" aria-label="按配置档案筛选"></select>
               <button class="btn subtle small" id="perfCsvBtn" type="button" title="按当前范围与档案筛选导出 CSV">导出 CSV</button>
             </span>
@@ -1015,6 +1037,9 @@
         <div class="section">
           <div class="section-header">
             <span class="sh-title">性能报告</span>
+            <span class="sh-actions">
+              <select class="select small" id="perfBaselineFilter" aria-label="基线配置（同窗对比）"></select>
+            </span>
           </div>
           <div class="section-body">
             <div class="card perf-report" id="perfReport"></div>

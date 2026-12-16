@@ -417,6 +417,7 @@ def _build_perf_csv_body(rows: list, names: dict) -> bytes:
         "prompt_ms", "decode_ms", "decode_tok_s", "first_token_s", "queue_s",
         "drafts_offered", "drafts_accepted", "hit_rate", "pcie_share",
         "ram_blobs", "file_blobs", "file_mb",
+        "reasoning_recoveries", "reasoning_repeat_coverage",
     ])
     for r in rows:
         pid = r.get("profile_id")
@@ -448,6 +449,8 @@ def _build_perf_csv_body(rows: list, names: dict) -> bytes:
             _num(r.get("ram_blobs")),
             _num(r.get("file_blobs")),
             _num(r.get("file_mb")),
+            _num(r.get("reasoning_recoveries")),
+            _num(r.get("reasoning_repeat_coverage")),
         ])
     return ("\ufeff" + buf.getvalue()).encode("utf-8")  # utf-8-sig：BOM + UTF-8
 
@@ -2123,8 +2126,15 @@ def build_app(
         limit: int = 500,
         offset: int = 0,
         profile_id: str | None = None,
+        finish: str | None = None,
+        instance_id: str | None = None,
+        reuse: str | None = None,
     ) -> dict:
-        """请求级长期历史（start_ts 倒序；可选 server/窗口/配置档案筛选）。"""
+        """请求级长期历史（start_ts 倒序；可选 server/窗口/配置档案筛选）。
+
+        1.4.2 §5：新增 finish（精确匹配结束原因）、instance_id（实例）、
+        reuse（请求类型：fresh=无缓存复用 / reused=有缓存复用）筛选。
+        """
         server_id = server or collector.server_id
         try:
             limit = max(1, min(int(limit), 5000))
@@ -2137,8 +2147,14 @@ def build_app(
                 pid = int(profile_id)
             except (TypeError, ValueError):
                 raise HTTPException(status_code=422, detail="profile_id 无效")
-        rows = db.get_perf_requests(server_id, start, end, limit, offset, profile_id=pid)
-        total = db.count_perf_requests(server_id, start, end, profile_id=pid)
+        rows = db.get_perf_requests(
+            server_id, start, end, limit, offset, profile_id=pid,
+            finish=finish or None, instance_id=instance_id or None,
+            reuse=reuse or None)
+        total = db.count_perf_requests(
+            server_id, start, end, profile_id=pid,
+            finish=finish or None, instance_id=instance_id or None,
+            reuse=reuse or None)
         return {
             "server_id": server_id,
             "total": total,
@@ -2153,6 +2169,9 @@ def build_app(
         start: float | None = None,
         end: float | None = None,
         profile_id: str | None = None,
+        finish: str | None = None,
+        instance_id: str | None = None,
+        reuse: str | None = None,
     ) -> Response:
         """
         1.4.0 §5：请求级性能历史 CSV 导出（UTF-8 with BOM，Excel 直接打开）。
@@ -2171,7 +2190,10 @@ def build_app(
                 raise HTTPException(status_code=422, detail="profile_id 无效")
         # 与 daily.csv 相同模式：DB 读在事件循环线程（快），CSV 构建放 to_thread
         # （to_thread 工作线程里再用 sqlite 连接会触发 check_same_thread）。
-        rows = db.get_perf_requests(server_id, start, end, 50000, 0, pid)
+        rows = db.get_perf_requests(
+            server_id, start, end, 50000, 0, pid,
+            finish=finish or None, instance_id=instance_id or None,
+            reuse=reuse or None)
         # 配置档案 id -> 名称（导出里带上人类可读名，未知档案留空）
         names: dict[int, str] = {}
         try:
@@ -2195,6 +2217,9 @@ def build_app(
         start: float | None = None,
         end: float | None = None,
         profile_id: str | None = None,
+        finish: str | None = None,
+        instance_id: str | None = None,
+        reuse: str | None = None,
     ) -> dict:
         """
         1.4.1 §4/§5：请求级统计聚合（对比页/报告的唯一统计口径）。
@@ -2203,6 +2228,9 @@ def build_app(
           加权草稿接受率（Σaccepted/Σoffered）、上下文分桶、相关性、异常计数、
           按配置档案分组；分页接口只用于展示，不参与统计；
         - 上限 50000 行防御性截断（truncated=true 时前端明确提示）；
+        - 1.4.2 §5：选定配置档案时返回 **同窗对比基线** baseline——同一时间窗、
+          同筛选（finish/instance_id/reuse）、不限配置档案的全量统计；未选档案
+          时 baseline=null（自己和自己比没有意义）；
         - 纯聚合计算放 to_thread，不阻塞事件循环，也不影响 1s 采集。
         """
         server_id = server or collector.server_id
@@ -2212,9 +2240,17 @@ def build_app(
                 pid = int(profile_id)
             except (TypeError, ValueError):
                 raise HTTPException(status_code=422, detail="profile_id 无效")
-        rows = db.get_perf_requests(server_id, start, end, 50000, 0, pid)
+        f_kw = dict(finish=finish or None, instance_id=instance_id or None,
+                    reuse=reuse or None)
+        rows = db.get_perf_requests(server_id, start, end, 50000, 0, pid, **f_kw)
         truncated = len(rows) >= 50000
         stats = await asyncio.to_thread(strata_perf.compute_stats, rows)
+        # 同窗基线（1.4.2 §5）：同窗口同筛选、不限档案
+        baseline = None
+        if pid is not None:
+            base_rows = db.get_perf_requests(
+                server_id, start, end, 50000, 0, None, **f_kw)
+            baseline = await asyncio.to_thread(strata_perf.compute_stats, base_rows)
         # 档案分组补人类可读名（未知档案保持 null，不造名）
         if stats.get("profiles"):
             names: dict[int, str] = {}
@@ -2233,7 +2269,23 @@ def build_app(
             "window": {"start": start, "end": end},
             "truncated": truncated,
             "stats": stats,
+            "baseline": baseline,
         }
+
+    @app.get("/api/perf/config-events")
+    async def api_perf_config_events(server: str | None = None,
+                                     limit: int = 500) -> dict:
+        """1.4.2 §5：配置事件时间线（startup/poll/reconnect/backfill 观测）。
+
+        ts 倒序；source 标明观测来源；request_count 为 backfill 轮拉取条数。
+        """
+        server_id = server or collector.server_id
+        try:
+            limit = max(1, min(int(limit), 5000))
+        except (TypeError, ValueError):
+            limit = 500
+        events = db.get_perf_config_events(server_id, limit)
+        return {"server_id": server_id, "events": events}
 
     def _is_local_server(server_id: str) -> bool:
         """server_id (host:port) 是否本机（回环地址 / localhost）。"""

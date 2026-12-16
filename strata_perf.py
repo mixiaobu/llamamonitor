@@ -146,19 +146,31 @@ def extract_config(metrics: dict | None) -> dict:
     if "spec" in cfg:
         cfg["spec"] = _norm_spec(cfg["spec"])
     # 硬件静态：设备名列表 + RAM 总量
-    hw = metrics.get("hardware_static") or metrics.get("hardware") or {}
-    devices = hw.get("devices") if isinstance(hw, dict) else None
+    # 1.4.2 §3-4：实测 hardware_static 无 devices/mem_total 键（GPU 信息在
+    # gpu_name/gpu_count，RAM 在 hardware.ram_total）。此前 `hardware_static or
+    # hardware` 短路导致 devices/ram_total 恒 None，指纹丢失硬件维度。现分别
+    # 从两个块取，并支持 gpu_name 单卡回退（多卡且无枚举时保持 None，不猜）。
+    hw_s = metrics.get("hardware_static")
+    hw_s = hw_s if isinstance(hw_s, dict) else {}
+    hw_d = metrics.get("hardware")
+    hw_d = hw_d if isinstance(hw_d, dict) else {}
+    devices = hw_s.get("devices")
     if isinstance(devices, list):
         cfg["devices"] = sorted(
             str(d.get("name") or d.get("model") or "")
             for d in devices if isinstance(d, dict))
     else:
-        cfg["devices"] = None
-    if isinstance(hw, dict):
-        mem = hw.get("mem_total") or hw.get("ram_total") or hw.get("memory_total")
-        cfg["ram_total"] = _num(mem) if mem is not None else None
-    else:
-        cfg["ram_total"] = None
+        gpu_name = hw_s.get("gpu_name")
+        gpu_count = hw_s.get("gpu_count")
+        if isinstance(gpu_name, str) and gpu_name and (
+                gpu_count is None or _num(gpu_count) in (None, 1)):
+            cfg["devices"] = [gpu_name]
+        else:
+            cfg["devices"] = None
+    mem = (hw_s.get("mem_total") or hw_s.get("ram_total")
+           or hw_d.get("ram_total") or hw_d.get("mem_total")
+           or hw_d.get("memory_total"))
+    cfg["ram_total"] = _num(mem) if mem is not None else None
     # 引擎版本号兜底（engine.engine 字符串有时才是版本）
     if cfg.get("engine_version") is None:
         ev = eng.get("engine")
@@ -176,7 +188,23 @@ def config_fingerprint(cfg: dict) -> str:
 
 
 def _fp_value(v: Any) -> Any:
-    """指纹值归一化：数值化（int/float 统一）、列表排序、其余 str()。"""
+    """指纹值归一化：数值化（int/float 统一）、**数值字符串归一化**、列表排序、其余 str()。
+
+    1.4.2 §3-4：引擎快照里同一旋钮可能以数值或字符串出现（实测 pcie_frac="0.10"、
+    spec_min_p="0.50"）。此前字符串原样 str() 入指纹，导致 "0.10" 与 0.1 被当成
+    两种配置。现统一：可解析为有限数值的字符串 → 数值（整数值归一为 int）。
+    NaN/inf 字符串（"nan"/"1e999"→inf）保持字符串原样，不造值。
+    """
+    if isinstance(v, str):
+        s = v.strip()
+        if s:
+            try:
+                f = float(s)
+            except ValueError:
+                return v
+            if math.isfinite(f):
+                return int(f) if f == int(f) else round(f, 6)
+            return v
     n = _num(v)
     if n is not None and isinstance(n, int) and not isinstance(n, bool):
         return n
@@ -242,6 +270,9 @@ def request_row(req: dict, *, server_id: str, instance_id: str,
         "ram_blobs": _num(req.get("ram_blobs")),
         "file_blobs": _num(req.get("file_blobs")),
         "file_mb": _num(req.get("file_mb")),
+        # 1.4.2 §3：推理恢复/重复覆盖（引擎 /v1/requests 实测携带；缺失保持 None）
+        "reasoning_recoveries": _num(req.get("reasoning_recoveries")),
+        "reasoning_repeat_coverage": _num(req.get("reasoning_repeat_coverage")),
     }
 
 
@@ -252,12 +283,19 @@ def request_row(req: dict, *, server_id: str, instance_id: str,
 # 前端分页加载仅用于展示，不参与统计 → 保证"统计口径准确"。
 # ---------------------------------------------------------------------------
 
-# 上下文长度分桶（按 prompt_tokens 划分；区间为 [lo, hi)，None 为无上界）
+# 上下文长度分桶（按 prompt_tokens 划分；区间为 [lo, hi)，None 为无上界）。
+# 1.4.2 §4：实测存在 60K-120K 长上下文请求，旧四桶（>=32K 一桶）分辨率不足；
+# 扩为九桶。空桶不输出（前端可据此隐藏），样本合并由前端按 n 展示承担。
 CTX_BUCKETS: tuple[tuple[str, int, int | None], ...] = (
-    ("<2K", 0, 2048),
+    ("0-2K", 0, 2048),
     ("2K-8K", 2048, 8192),
     ("8K-32K", 8192, 32768),
-    (">=32K", 32768, None),
+    ("32K-64K", 32768, 65536),
+    ("64K-128K", 65536, 131072),
+    ("128K-256K", 131072, 262144),
+    ("256K-512K", 262144, 524288),
+    ("512K-1M", 524288, 1048576),
+    ("1M+", 1048576, None),
 )
 
 
@@ -313,12 +351,18 @@ def _pearson(pairs) -> float | None:
 
 
 def _prefill_tok_s(row: dict) -> float | None:
-    """Prefill 速度（tok/s）= prompt_tokens / prompt_ms × 1000；缺失/为 0 不计算。"""
-    pt = _num(row.get("prompt_tokens"))
+    """Prefill 速度（tok/s）= **实际新读 prompt_new** / prompt_ms × 1000。
+
+    1.4.2 §3-1：旧实现用 prompt_tokens（含缓存复用的总长）。实测 93.7% 复用的
+    请求被算成 168472 tok/s（正确 ~248）。现只用实际读取量 prompt_new：
+    - prompt_new 缺失/<=0（含完全复用）→ None（不产生虚高或 0 速假象）；
+    - prompt_ms 缺失/<=0 → None。
+    """
+    pn = _num(row.get("prompt_new"))
     pms = _num(row.get("prompt_ms"))
-    if pt is None or pms is None or float(pms) <= 0:
+    if pn is None or pms is None or float(pn) <= 0 or float(pms) <= 0:
         return None
-    return float(pt) / float(pms) * 1000.0
+    return float(pn) / float(pms) * 1000.0
 
 
 def _reuse_rate(row: dict) -> float | None:
@@ -331,17 +375,51 @@ def _reuse_rate(row: dict) -> float | None:
 
 
 def _draft_stats(rows: list[dict]) -> dict:
-    """草稿接受（加权口径）：Σaccepted / Σoffered（任务书 §4），不是逐请求比率平均。"""
+    """草稿接受（加权口径）：Σaccepted / Σoffered（任务书 §4），不是逐请求比率平均。
+
+    1.4.2 §3-2：只统计 **Offered 与 Accepted 均有效** 的样本：
+    - 任一侧缺失 → 整行剔除（旧实现把缺失 Accepted 当 0 但 Offered 照计，稀释比率）；
+    - 校验 0 <= Accepted <= Offered，越界行剔除并计数（invalid_rows）；
+    - offered <= 0（非 MTP 请求）不计入分子分母；
+    - 新增 valid_rows / coverage = 有效样本 / 窗口总行数（§3 覆盖率要求）。
+    """
     offered = 0
     accepted = 0
+    valid_rows = 0
+    invalid_rows = 0
+    total = len(rows)
     for r in rows:
         o = _num(r.get("drafts_offered"))
         a = _num(r.get("drafts_accepted"))
-        if o:
-            offered += int(o)
-            accepted += int(a or 0)
+        if o is None or a is None:
+            continue
+        o = float(o)
+        a = float(a)
+        if o <= 0:
+            continue
+        if a < 0 or a > o:
+            invalid_rows += 1
+            continue
+        valid_rows += 1
+        offered += int(o)
+        accepted += int(a)
     return {"offered": offered, "accepted": accepted,
-            "rate": round(accepted / offered, 4) if offered else None}
+            "rate": round(accepted / offered, 4) if offered else None,
+            "valid_rows": valid_rows, "invalid_rows": invalid_rows,
+            "coverage": round(valid_rows / total, 4) if total else None}
+
+
+def _valid_draft_accept(row: dict) -> float | None:
+    """单请求草稿接受率（仅 Offered/Accepted 均有效且 0<=A<=O 时）；否则 None。"""
+    o = _num(row.get("drafts_offered"))
+    a = _num(row.get("drafts_accepted"))
+    if o is None or a is None:
+        return None
+    o = float(o)
+    a = float(a)
+    if o <= 0 or a < 0 or a > o:
+        return None
+    return a / o
 
 
 def _core_block(rows: list[dict]) -> dict:
@@ -391,7 +469,8 @@ def _empty_correlations() -> dict:
 
 def _empty_anomalies() -> dict:
     return {"finish_counts": {}, "zero_output": 0, "zero_decode": 0,
-            "ttft_outliers_gt_10s": 0, "non_stop_finish": 0}
+            "ttft_outliers_gt_10s": 0, "ttft_outliers_small_ctx": 0,
+            "non_stop_finish": 0}
 
 
 def compute_stats(rows: list[dict] | None) -> dict:
@@ -419,9 +498,9 @@ def compute_stats(rows: list[dict] | None) -> dict:
     accept_pairs, reuse_prefill_pairs = [], []
     hit_decode_pairs, pcie_decode_pairs = [], []
     for r in rows:
-        o = _num(r.get("drafts_offered"))
-        a = _num(r.get("drafts_accepted"))
-        acc = (float(a) / float(o)) if o else None
+        # 1.4.2 §3-2：接受率只用有效草稿样本（缺失 Accepted 不再 float(None) 崩溃，
+        # 也不再当 0 计入）
+        acc = _valid_draft_accept(r)
         accept_pairs.append((acc, _num(r.get("decode_tok_s"))))
         reuse_prefill_pairs.append((_reuse_rate(r), _prefill_tok_s(r)))
         hit_decode_pairs.append((_num(r.get("hit_rate")), _num(r.get("decode_tok_s"))))
@@ -460,6 +539,7 @@ def compute_stats(rows: list[dict] | None) -> dict:
     # 异常与稳定性（§5）
     finish_counts: dict[str, int] = {}
     zero_output = zero_decode = ttft_out = non_stop = 0
+    ttft_out_small_ctx = 0
     for r in rows:
         f = r.get("finish")
         if f:
@@ -475,11 +555,17 @@ def compute_stats(rows: list[dict] | None) -> dict:
         ft = _num(r.get("first_token_s"))
         if ft is not None and float(ft) > 10.0:
             ttft_out += 1
+            # 1.4.2 §3-7：长 Prompt 首 Token >10s 可能是正常 prefill 耗时；
+            # 只有小上下文（<32K）仍 >10s 才是值得排查的异常信号。
+            pt = _num(r.get("prompt_tokens"))
+            if pt is not None and float(pt) < 32768:
+                ttft_out_small_ctx += 1
     anomalies = {
         "finish_counts": finish_counts,
         "zero_output": zero_output,
         "zero_decode": zero_decode,
         "ttft_outliers_gt_10s": ttft_out,
+        "ttft_outliers_small_ctx": ttft_out_small_ctx,
         "non_stop_finish": non_stop,
     }
 

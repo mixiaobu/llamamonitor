@@ -15,6 +15,7 @@
 运行：python -m unittest discover -s tests
 """
 
+import asyncio
 import json
 import tempfile
 import unittest
@@ -342,10 +343,14 @@ class TestComputeStats(unittest.TestCase):
 
     def test_context_buckets(self):
         s = compute_stats(_stat_rows())
+        # 1.4.2：九桶（含缺失桶），标签 "下界-上界"（K=1024）
         labels = [b["label"] for b in s["context_buckets"]]
-        self.assertEqual(labels, ["<2K", "2K-8K", ">=32K"])  # 8K-32K 空桶不出现
+        self.assertEqual(labels, ["0-2K", "2K-8K", "32K-64K"])
         self.assertEqual(s["context_buckets"][0]["n"], 1)
         self.assertEqual(s["context_buckets"][2]["n"], 1)
+        # 桶内 decode 均值透传（10 / 30）
+        self.assertEqual(s["context_buckets"][0]["decode_mean"], 10.0)
+        self.assertEqual(s["context_buckets"][2]["decode_mean"], 30.0)
 
     def test_missing_prompt_not_bucketed(self):
         rows = _stat_rows()
@@ -380,13 +385,24 @@ class TestComputeStats(unittest.TestCase):
     def test_prefill_and_reuse(self):
         s = compute_stats(_stat_rows())
         pf = s["prefill_tok_s"]
-        # 1000/100ms=10000、5000/200=25000、40000/400=100000 tok/s
+        # 1.4.2：prefill 只用 prompt_new（缓存命中 prefill 近乎零成本，
+        # 混入缓存 token 会稀释速率）：1000/0.1=10000、4900/0.2=24500、
+        # 39800/0.4=99500 tok/s
         self.assertEqual(pf["n"], 3)
         self.assertEqual(pf["min"], 10000.0)
-        self.assertEqual(pf["max"], 100000.0)
-        # 总量口径缓存复用率 = 300 / (300 + 45700)
+        self.assertEqual(pf["max"], 99500.0)
+        # 总量口径缓存复用率 = 300 / (300 + 45700)（不变）
         self.assertAlmostEqual(s["cache_reuse_rate"],
                                300 / (300 + 45700), places=4)
+
+    def test_prefill_prompt_new_missing_falls_back_to_none(self):
+        # prompt_new 缺失/<=0 → 该请求不计入 prefill（不用 prompt_tokens 伪造）
+        rows = _stat_rows()
+        for r in rows:
+            r["prompt_new"] = None
+        s = compute_stats(rows)
+        self.assertEqual(s["prefill_tok_s"]["n"], 0)
+        self.assertIsNone(s["prefill_tok_s"]["mean"])
 
     def test_profiles_grouping_and_window(self):
         rows = _stat_rows()
@@ -735,6 +751,355 @@ class TestPerfApi(unittest.TestCase):
         st = body["stats"]
         self.assertEqual(st["n"], 0)
         self.assertEqual(st["profiles"], [])
+
+
+# ---------------------------------------------------------------------------
+# 5. 1.4.2：九桶 / 草稿覆盖率 / 小上下文 TTFT / 时间线事件 / 新筛选 / 基线
+# ---------------------------------------------------------------------------
+
+def _stat_row(prompt_tokens=None, decode_tok_s=None, offered=None,
+              accepted=None, first_token_s=None, finish="stop",
+              profile_id=None, start_ts=T0, **extra):
+    r = {"prompt_tokens": prompt_tokens, "decode_tok_s": decode_tok_s,
+         "drafts_offered": offered, "drafts_accepted": accepted,
+         "first_token_s": first_token_s, "finish": finish,
+         "profile_id": profile_id, "start_ts": start_ts}
+    r.update(extra)
+    return r
+
+
+class TestStats142(unittest.TestCase):
+    def test_context_bucket_boundaries_and_nine_buckets(self):
+        # 桶界（下界含、上界不含）：0→0-2K；2048/2049→2K-8K；16384→8K-32K；
+        # 32768→32K-64K；65536→64K-128K；131072→128K-256K；262144→256K-512K；
+        # 524288→512K-1M；1048576→1M+（九桶全出现）
+        pts = [0, 2048, 2049, 16384, 32768, 65536, 131072, 262144, 524288,
+               1048576]
+        rows = [_stat_row(prompt_tokens=p, decode_tok_s=10.0) for p in pts]
+        s = compute_stats(rows)
+        labels = [b["label"] for b in s["context_buckets"]]
+        self.assertEqual(labels, ["0-2K", "2K-8K", "8K-32K", "32K-64K",
+                                  "64K-128K", "128K-256K", "256K-512K",
+                                  "512K-1M", "1M+"])
+        by_label = {b["label"]: b for b in s["context_buckets"]}
+        self.assertEqual(by_label["0-2K"]["n"], 1)
+        self.assertEqual(by_label["2K-8K"]["n"], 2)   # 2048 与 2049
+
+    def test_none_prompt_not_bucketed(self):
+        s = compute_stats([_stat_row(prompt_tokens=None, decode_tok_s=5.0)])
+        self.assertEqual(s["context_buckets"], [])
+
+    def test_draft_coverage_excludes_invalid_rows(self):
+        # 有效：4/4、2/4；越界（a>o、a<0）计入 invalid_rows；
+        # 任一侧缺失 / offered<=0（非 MTP）整行跳过（不计分子分母，也不算 invalid）
+        rows = [
+            _stat_row(offered=4, accepted=4),
+            _stat_row(offered=4, accepted=2),
+            _stat_row(offered=0, accepted=0),      # 非 MTP → 跳过
+            _stat_row(offered=2, accepted=5),      # a>o → invalid
+            _stat_row(offered=4, accepted=-1),     # a<0 → invalid
+            _stat_row(offered=4, accepted=None),   # 缺失 → 跳过
+        ]
+        s = compute_stats(rows)
+        d = s["drafts"]
+        self.assertEqual(d["offered"], 8)          # 4+4，仅有效行
+        self.assertEqual(d["accepted"], 6)
+        self.assertAlmostEqual(d["rate"], 0.75, places=4)
+        self.assertEqual(d["valid_rows"], 2)
+        self.assertEqual(d["invalid_rows"], 2)
+        self.assertAlmostEqual(d["coverage"], round(2 / 6, 4), places=4)
+
+    def test_ttft_small_ctx_anomaly(self):
+        rows = [
+            _stat_row(first_token_s=15.0, prompt_tokens=1000),    # 小上下文异常
+            _stat_row(first_token_s=15.0, prompt_tokens=40000),   # 大上下文，只计总异常
+            _stat_row(first_token_s=0.5, prompt_tokens=1000),
+        ]
+        an = compute_stats(rows)["anomalies"]
+        self.assertEqual(an["ttft_outliers_gt_10s"], 2)
+        self.assertEqual(an["ttft_outliers_small_ctx"], 1)
+
+    def test_fp_numeric_string_normalization(self):
+        # 数值字符串 "8" 与 8 同指纹；"0.10" 与 0.1 同指纹（§3-4 实测痛点）
+        self.assertEqual(config_fingerprint({"spec": "8"}),
+                         config_fingerprint({"spec": 8}))
+        self.assertEqual(config_fingerprint({"pcie_frac": "0.10"}),
+                         config_fingerprint({"pcie_frac": 0.1}))
+        self.assertEqual(config_fingerprint({"context": "4096.0"}),
+                         config_fingerprint({"context": 4096}))
+        # NaN 不造值：float nan 与 "nan" 字符串都退化为 "nan"（同指纹，
+        # 但绝不当 0 或正常值处理）
+        self.assertEqual(config_fingerprint({"kv": "nan"}),
+                         config_fingerprint({"kv": float("nan")}))
+        # 真变更 → 指纹不同
+        self.assertNotEqual(config_fingerprint({"kv": "q8_0"}),
+                            config_fingerprint({"kv": "q4_0"}))
+
+    def test_extract_config_numeric_strings_and_gpu_fallback(self):
+        # spec 字符串归一化为数值（_norm_spec）
+        cfg = extract_config({"engine": {"spec": "8", "kv": "q8_0"}})
+        self.assertEqual(cfg["spec"], 8)
+        # 单卡回退：hardware_static.gpu_name + gpu_count<=1 → devices=[name]
+        p2 = {"engine": {}, "hardware_static": {"gpu_count": 1,
+                                                "gpu_name": "RTX 4090"}}
+        self.assertEqual(extract_config(p2)["devices"], ["RTX 4090"])
+        # 多卡且无枚举 → devices=None（不猜）
+        p3 = {"engine": {}, "hardware_static": {"gpu_count": 2}}
+        self.assertIsNone(extract_config(p3)["devices"])
+        # RAM 回退链：hardware.ram_total 优先于 hardware.mem_total
+        p4 = {"engine": {}, "hardware": {"ram_total": 64, "mem_total": 32}}
+        self.assertEqual(extract_config(p4)["ram_total"], 64)
+
+
+class TestPerfDb142(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self._tmp.name) / "perf142.db")
+
+    def tearDown(self):
+        self.db.close()
+        self._tmp.cleanup()
+
+    def _row(self, rid="r1", **extra):
+        r = {"server_id": "s1", "instance_id": "i1", "request_id": rid,
+             "profile_id": None, "start_ts": T0, "end_ts": T0 + 1,
+             "duration_s": 1.0}
+        r.update(extra)
+        return r
+
+    def test_reasoning_columns_roundtrip(self):
+        self.db.record_perf_request(self._row(
+            "r1", reasoning_recoveries=2, reasoning_repeat_coverage=0.5))
+        row = self.db.get_perf_requests("s1", None, None, 10)[0]
+        self.assertEqual(row["reasoning_recoveries"], 2)
+        self.assertAlmostEqual(row["reasoning_repeat_coverage"], 0.5)
+
+    def test_new_filters_finish_instance_reuse(self):
+        self.db.record_perf_request(self._row(
+            "r1", finish="stop", instance_id="i1", cached_tokens=0))
+        self.db.record_perf_request(self._row(
+            "r2", start_ts=T0 + 1, finish="length", instance_id="i2",
+            cached_tokens=100))
+        self.db.record_perf_request(self._row(
+            "r3", start_ts=T0 + 2, finish=None, instance_id="i1",
+            cached_tokens=None))
+        sid = "s1"
+        # finish 精确匹配
+        self.assertEqual(
+            [r["request_id"] for r in
+             self.db.get_perf_requests(sid, None, None, 10, finish="stop")],
+            ["r1"])
+        # instance_id
+        self.assertEqual(
+            sorted(r["request_id"] for r in
+                   self.db.get_perf_requests(sid, None, None, 10,
+                                             instance_id="i1")),
+            ["r1", "r3"])
+        # reuse：fresh = cached NULL 或 0；reused = cached > 0
+        self.assertEqual(
+            sorted(r["request_id"] for r in
+                   self.db.get_perf_requests(sid, None, None, 10,
+                                             reuse="fresh")),
+            ["r1", "r3"])
+        self.assertEqual(
+            [r["request_id"] for r in
+             self.db.get_perf_requests(sid, None, None, 10, reuse="reused")],
+            ["r2"])
+        # 非法 reuse 值 → 不加过滤（不报错）
+        self.assertEqual(
+            len(self.db.get_perf_requests(sid, None, None, 10,
+                                          reuse="bogus")), 3)
+        self.assertEqual(self.db.count_perf_requests(
+            sid, None, None, finish="stop"), 1)
+
+    def test_config_events_and_last_fingerprint(self):
+        self.db.record_perf_config_event("s1", T0, "fp_a",
+                                         source="startup")
+        self.db.record_perf_config_event(
+            "s1", T0 + 10, "fp_b", profile_id=7, source="poll",
+            request_count=5)
+        events = self.db.get_perf_config_events("s1")
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0]["fingerprint"], "fp_b")   # ts 倒序
+        self.assertEqual(events[0]["profile_id"], 7)
+        self.assertEqual(events[0]["request_count"], 5)
+        self.assertEqual(events[1]["source"], "startup")
+        self.assertEqual(self.db.get_last_perf_config_fingerprint("s1"),
+                         "fp_b")
+        self.assertEqual(len(self.db.get_perf_config_events("s1", limit=1)), 1)
+        self.assertEqual(self.db.get_perf_config_events("other"), [])
+        self.assertIsNone(self.db.get_last_perf_config_fingerprint("other"))
+
+
+class TestPerfPipeline142(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self._tmp.name) / "perf_pipe.db")
+        cfg = make_config(url="http://127.0.0.1:9091", poll_interval=2.0)
+        cfg.llama_server.provider = "strata"
+        self.collector = StrataCollector(cfg, self.db, clock=FakeClock(T0))
+
+    def tearDown(self):
+        self.db.close()
+        self._tmp.cleanup()
+
+    def _metrics(self, requests=None, **engine):
+        return {"engine": {"model": "m.gguf", "max_context": 4096, **engine},
+                "requests": requests or []}
+
+    def test_timeline_events_on_fp_change(self):
+        # 首见 source=startup；指纹变化 source=poll（ts 倒序读出）
+        self.collector._persist_perf(self._metrics(kv="q8_0"), T0)
+        self.collector._persist_perf(self._metrics(kv="q4_0"), T0 + 10)
+        events = self.db.get_perf_config_events(self.collector.server_id)
+        self.assertEqual(len(events), 2)
+        self.assertEqual([e["source"] for e in events], ["poll", "startup"])
+        # 同指纹重复轮不再记事件
+        self.collector._persist_perf(self._metrics(kv="q4_0"), T0 + 20)
+        self.assertEqual(
+            len(self.db.get_perf_config_events(self.collector.server_id)), 2)
+
+    def test_backfill_attributes_by_request_start_ts(self):
+        # 配置 A 在 T0 生效（first_seen=T0）；补采包含配置生效前的旧请求
+        # （profile_id 应为 None——不落到当前配置）与生效后的新请求（A）。
+        self.collector._persist_perf(self._metrics(kv="q8_0"), T0)
+        pid_a = self.db.get_perf_config_profile_at(
+            self.collector.server_id, T0)
+        payload = {
+            "engine": {"model": "m.gguf", "max_context": 4096, "kv": "q8_0"},
+            "requests": [
+                {"id": "r_old", "time": T0 - 100, "duration_s": 1.0},
+                {"id": "r_new", "time": T0 + 5, "duration_s": 1.0},
+            ],
+        }
+
+        async def fake_fetch(path, limit, timeout=None, endpoint=None):
+            return payload, True, None
+
+        self.collector._fetch_json = fake_fetch
+        inserted = asyncio.run(self.collector._backfill_perf_requests("test"))
+        self.assertEqual(inserted, 2)
+        rows = {r["request_id"]: r for r in
+                self.db.get_perf_requests(self.collector.server_id,
+                                          None, None, 10)}
+        self.assertIsNone(rows["r_old"]["profile_id"])   # 配置未知，不伪造
+        self.assertEqual(rows["r_new"]["profile_id"], pid_a)
+        # 同配置补采不重复事件（指纹与最近事件相同）
+        self.assertEqual(
+            len(self.db.get_perf_config_events(self.collector.server_id)), 1)
+        # 幂等：再跑一次不新增行
+        inserted2 = asyncio.run(self.collector._backfill_perf_requests("test"))
+        self.assertEqual(inserted2, 0)
+
+
+class TestPerfApi142(unittest.TestCase):
+    """1.4.2 API：stats 同窗基线 / 新筛选透传 / config-events 端点。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.db = Database(self.tmp / "perf_api142.db")
+        cfg = make_config(url="http://127.0.0.1:1", poll_interval=2.0)
+        cfg.llama_server.provider = "strata"
+        self.collector = StrataCollector(cfg, self.db, clock=FakeClock(T0))
+
+        async def _no_fetch_json(path, limit, timeout=None, endpoint=None):
+            return None, False, "unreachable"
+
+        self.collector._fetch_json = _no_fetch_json
+        self._clients = []
+
+    def tearDown(self):
+        for c in self._clients:
+            try:
+                c.__exit__(None, None, None)
+            except Exception:
+                pass
+        self.db.close()
+        self._tmp.cleanup()
+
+    def _client(self, host="127.0.0.1"):
+        from server import build_app
+        app = build_app(
+            self.db, self.collector,
+            loaded=make_loaded(make_config(), self.tmp),
+        )
+        client = TestClient(_with_client(app, host),
+                            raise_server_exceptions=False)
+        client.__enter__()
+        self._clients.append(client)
+        return client
+
+    def _seed(self):
+        """档案 A×2（fresh/length 各一）+ 档案 B×1；instance_id 区分。"""
+        sid = self.collector.server_id
+        pid_a = self.db.record_perf_config(
+            sid, "fp_a", {"kv": "q8_0"}, "m.gguf", "1.3.1", now=T0)
+        pid_b = self.db.record_perf_config(
+            sid, "fp_b", {"kv": "f16"}, "m2.gguf", "1.3.1", now=T0)
+        for i, (pid, fin, inst, cached) in enumerate([
+                (pid_a, "stop", "i1", 0),
+                (pid_a, "length", "i2", 100),
+                (pid_b, "stop", "i1", None)]):
+            self.db.record_perf_request({
+                "server_id": sid, "instance_id": inst, "request_id": f"s{i}",
+                "profile_id": pid, "start_ts": T0 + i, "end_ts": T0 + i + 1,
+                "duration_s": 1.0, "prompt_tokens": 100, "prompt_new": 50,
+                "cached_tokens": cached, "finish": fin})
+        return pid_a, pid_b
+
+    def test_stats_baseline_same_window(self):
+        client = self._client()
+        pid_a, _pid_b = client.portal.call(self._seed)
+        # 选档案 A：stats 只含 A 的 2 条；baseline = 同窗全部 3 条
+        body = client.get("/api/perf/stats",
+                          params={"profile_id": str(pid_a)}).json()
+        self.assertEqual(body["stats"]["n"], 2)
+        self.assertIsNotNone(body["baseline"])
+        self.assertEqual(body["baseline"]["n"], 3)
+        # 未选档案：无基线（自己比自己没有意义）
+        body2 = client.get("/api/perf/stats").json()
+        self.assertIsNone(body2["baseline"])
+
+    def test_stats_new_filters_passthrough(self):
+        client = self._client()
+        pid_a, _pid_b = client.portal.call(self._seed)
+        body = client.get("/api/perf/stats",
+                          params={"profile_id": str(pid_a),
+                                  "reuse": "reused"}).json()
+        self.assertEqual(body["stats"]["n"], 1)
+        # baseline 同样应用 reuse 筛选（同窗同筛选、不限档案）
+        self.assertEqual(body["baseline"]["n"], 1)
+        body = client.get("/api/perf/stats",
+                          params={"finish": "length"}).json()
+        self.assertEqual(body["stats"]["n"], 1)
+
+    def test_requests_new_filters_api(self):
+        client = self._client()
+        client.portal.call(self._seed)
+        body = client.get("/api/perf/requests",
+                          params={"reuse": "fresh"}).json()
+        self.assertEqual(body["total"], 2)     # cached 0 / None
+        body = client.get("/api/perf/requests",
+                          params={"instance_id": "i2"}).json()
+        self.assertEqual(body["total"], 1)
+        body = client.get("/api/perf/requests",
+                          params={"finish": "length"}).json()
+        self.assertEqual(body["total"], 1)
+
+    def test_config_events_endpoint(self):
+        client = self._client()
+        client.portal.call(
+            lambda: self.db.record_perf_config_event(
+                self.collector.server_id, T0, "fp_a", source="startup"))
+        body = client.get("/api/perf/config-events").json()
+        self.assertEqual(body["server_id"], self.collector.server_id)
+        self.assertEqual(len(body["events"]), 1)
+        self.assertEqual(body["events"][0]["source"], "startup")
+        # limit 夹取
+        body = client.get("/api/perf/config-events",
+                          params={"limit": 99999}).json()
+        self.assertEqual(len(body["events"]), 1)
 
 
 if __name__ == "__main__":

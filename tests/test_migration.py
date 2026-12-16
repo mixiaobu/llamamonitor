@@ -60,7 +60,7 @@ class FreshDatabaseTests(unittest.TestCase):
             d = Database(Path(td) / "fresh.db", wal=False)
             try:
                 self.assertEqual(d.get_schema_version(), CURRENT_SCHEMA_VERSION)
-                self.assertEqual(d.get_schema_version(), 10)  # 1.4.0：v10（perf_config_profiles / perf_requests 性能分析表）
+                self.assertEqual(d.get_schema_version(), 11)  # 1.4.2：v11（perf_config_events 时间线 + perf_requests 推理质量列）
                 tables = {
                     r[0]
                     for r in d._connect().execute(
@@ -82,6 +82,8 @@ class FreshDatabaseTests(unittest.TestCase):
                     "latency_histogram", "strata_hardware",
                     # v10（1.4.0）性能分析：配置档案 + 请求级历史
                     "perf_config_profiles", "perf_requests",
+                    # v11（1.4.2）配置事件时间线
+                    "perf_config_events",
                 ):
                     self.assertIn(expected, tables)
                 # v7 来源表关键列
@@ -112,6 +114,13 @@ class FreshDatabaseTests(unittest.TestCase):
                             "decode_tok_s", "first_token_s", "queue_s",
                             "drafts_offered", "drafts_accepted", "hit_rate"):
                     self.assertIn(col, perf_req_cols)
+                # v11（1.4.2）推理质量列 + 配置事件表关键列
+                for col in ("reasoning_recoveries", "reasoning_repeat_coverage"):
+                    self.assertIn(col, perf_req_cols)
+                perf_evt_cols = {r[1] for r in d._connect().execute("PRAGMA table_info(perf_config_events)")}
+                for col in ("server_id", "ts", "fingerprint", "profile_id",
+                            "source", "request_count"):
+                    self.assertIn(col, perf_evt_cols)
                 # v5 系统遥测表关键列
                 sys_sample_cols = {r[1] for r in d._connect().execute("PRAGMA table_info(system_samples)")}
                 for col in ("timestamp", "cpu_usage_percent", "cpu_frequency_mhz",
@@ -221,11 +230,11 @@ class LegacyMigrationTests(unittest.TestCase):
             try:
                 self.assertEqual(d2.get_schema_version(), CURRENT_SCHEMA_VERSION)
                 # no-op：不再插入额外 migration 事件
-                # （v0 -> 当前：2->3/3->4/4->5/5->6/6->7/7->8/8->9/9->10 共 8 条；1->2 不记事件）
+                # （v0 -> 当前：2->3/3->4/4->5/5->6/6->7/7->8/8->9/9->10/10->11 共 9 条；1->2 不记事件）
                 self.assertEqual(
                     d2._connect().execute(
                         "SELECT COUNT(*) FROM monitor_events WHERE event_type='migration'"
-                    ).fetchone()[0], 8,
+                    ).fetchone()[0], 9,
                 )
                 self.assertEqual(_snapshot(p), before)
             finally:
@@ -562,6 +571,83 @@ class V8V9GapDedupMigrationTests(unittest.TestCase):
                 self.assertEqual(rows[2], ("gpu", 200, 210, "unknown"))
             finally:
                 d.close()
+
+
+class V10V11MigrationFixtureTests(unittest.TestCase):
+    """1.4.2：v10 旧库（带性能数据）-> v11（perf_config_events + 推理质量列），
+    旧行原样保留（非破坏性迁移），新列默认 NULL、新表可写可读。"""
+
+    def _make_v10_db(self, path: Path) -> None:
+        """v1 schema + _MIGRATIONS[1..9] -> user_version=10（带旧数据）。"""
+        conn = sqlite3.connect(path)
+        conn.executescript(_SCHEMA_V1)
+        for v in range(1, 10):  # 应用 1..9 -> user_version=10
+            db_module._MIGRATIONS[v](conn)
+            conn.execute(f"PRAGMA user_version = {v + 1}")
+        conn.execute(
+            "INSERT INTO perf_config_profiles(server_id, engine_kind, fingerprint, "
+            "config_json, model, engine_version, first_seen, last_seen) "
+            "VALUES('s1', 'strata', 'fp_a', '{\"kv\": \"q8_0\"}', 'm.gguf', "
+            "'1.4.1', 1700000000, 1700000000)"
+        )
+        conn.execute(
+            "INSERT INTO perf_requests(server_id, instance_id, request_id, "
+            "profile_id, start_ts, end_ts, duration_s, finish, decode_tok_s) "
+            "VALUES('s1', 'i1', 'r1', 1, 1700000000, 1700000001, 1.0, "
+            "'stop', 100.0)"
+        )
+        conn.execute(
+            "INSERT INTO daily_usage(date, prompt_tokens, cached_tokens, "
+            "output_tokens) VALUES('2026-12-01', 100, 20, 50)"
+        )
+        conn.execute("PRAGMA user_version = 10")
+        conn.commit()
+        conn.close()
+
+    def test_v10_db_with_data_migrates_to_v11_intact(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "v10.db"
+            self._make_v10_db(p)
+            d = Database(p, wal=False)
+            try:
+                self.assertEqual(d.get_schema_version(), CURRENT_SCHEMA_VERSION)
+                conn = d._connect()
+                # v10 旧数据原样保留
+                self.assertEqual(
+                    tuple(conn.execute(
+                        "SELECT prompt_tokens, cached_tokens, output_tokens "
+                        "FROM daily_usage WHERE date='2026-12-01'"
+                    ).fetchone()),
+                    (100, 20, 50),
+                )
+                row = conn.execute(
+                    "SELECT request_id, decode_tok_s, reasoning_recoveries, "
+                    "reasoning_repeat_coverage FROM perf_requests "
+                    "WHERE request_id='r1'").fetchone()
+                self.assertEqual(row[0], "r1")
+                self.assertEqual(row[1], 100.0)
+                # 新列默认 NULL（不伪造 0）
+                self.assertIsNone(row[2])
+                self.assertIsNone(row[3])
+                # v11 新表就位且为空
+                self.assertEqual(
+                    conn.execute("SELECT COUNT(*) FROM perf_config_events")
+                    .fetchone()[0], 0)
+            finally:
+                d.close()
+            # 新表可写可读；新列可回填
+            d2 = Database(p, wal=False)
+            try:
+                d2.record_perf_config_event(
+                    "s1", 1700000100.0, "fp_b", profile_id=2,
+                    source="poll", request_count=3)
+                events = d2.get_perf_config_events("s1")
+                self.assertEqual(len(events), 1)
+                self.assertEqual(events[0]["fingerprint"], "fp_b")
+                self.assertEqual(events[0]["source"], "poll")
+                self.assertEqual(events[0]["request_count"], 3)
+            finally:
+                d2.close()
 
 
 if __name__ == "__main__":
