@@ -59,6 +59,7 @@ from runtime_provider import (
     verify_manual_provider,
 )
 from strata_collector import StrataCollector, strata_state_label
+import strata_perf
 from system_collector import SystemCollector
 from windows_integration import FOLDER_TARGETS, is_frozen, open_folder
 from config import (
@@ -2187,6 +2188,52 @@ def build_app(
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
+
+    @app.get("/api/perf/stats")
+    async def api_perf_stats(
+        server: str | None = None,
+        start: float | None = None,
+        end: float | None = None,
+        profile_id: str | None = None,
+    ) -> dict:
+        """
+        1.4.1 §4/§5：请求级统计聚合（对比页/报告的唯一统计口径）。
+
+        - 服务端对筛选窗口内**全量**请求行计算：样本数/均值/中位数/P95、
+          加权草稿接受率（Σaccepted/Σoffered）、上下文分桶、相关性、异常计数、
+          按配置档案分组；分页接口只用于展示，不参与统计；
+        - 上限 50000 行防御性截断（truncated=true 时前端明确提示）；
+        - 纯聚合计算放 to_thread，不阻塞事件循环，也不影响 1s 采集。
+        """
+        server_id = server or collector.server_id
+        pid: int | None = None
+        if profile_id not in (None, ""):
+            try:
+                pid = int(profile_id)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=422, detail="profile_id 无效")
+        rows = db.get_perf_requests(server_id, start, end, 50000, 0, pid)
+        truncated = len(rows) >= 50000
+        stats = await asyncio.to_thread(strata_perf.compute_stats, rows)
+        # 档案分组补人类可读名（未知档案保持 null，不造名）
+        if stats.get("profiles"):
+            names: dict[int, str] = {}
+            try:
+                for c in db.list_perf_configs(server_id):
+                    if c.get("id") is not None:
+                        names[int(c["id"])] = c.get("name") or ""
+            except Exception:
+                logger.warning("perf stats: 读取配置档案名称失败（不影响聚合）", exc_info=True)
+            for p in stats["profiles"]:
+                key = p.get("profile_id")
+                if key is not None:
+                    p["name"] = names.get(int(key)) or None
+        return {
+            "server_id": server_id,
+            "window": {"start": start, "end": end},
+            "truncated": truncated,
+            "stats": stats,
+        }
 
     def _is_local_server(server_id: str) -> bool:
         """server_id (host:port) 是否本机（回环地址 / localhost）。"""

@@ -1,17 +1,21 @@
 /* ============================================================
-  TokenMonitor — 性能分析页（1.4.0）
+  TokenMonitor — 性能分析页（1.4.0；1.4.1 统计增强）
   配置档案（perf_config_profiles）+ 请求级长期历史（perf_requests）
-  + 两档案参数对比 + 性能报告（Markdown 导出）。
+  + 两档案参数/性能对比 + 性能报告（Markdown 导出）。
 
-  数据源：GET /api/perf/configs、GET /api/perf/requests；
+  数据源：GET /api/perf/configs、GET /api/perf/requests、
+  GET /api/perf/stats（1.4.1 服务端全量聚合：中位数/P95/分桶/相关性）、
+  GET /api/strata/hardware-trend（硬件与能效，近 24h 窗口）；
   编辑元数据：PUT /api/perf/configs/{id}/meta（loopback-only）。
 
-  口径说明（与后端 strata_perf.py 一致）：
-  - 请求历史按 start_ts 倒序；profile_id 为按 start_ts 回退映射的
-    配置档案（无法确定 = null，显示"未知配置"）。
+  口径说明（与后端 strata_perf.py compute_stats 一致）：
+  - 统计一律来自服务端对筛选窗口内**全量**行的聚合（分页接口仅用于展示），
+    保证"中位数/P95/样本数"口径准确；
   - 草稿接受率 = sum(drafts_accepted)/sum(drafts_offered)（跨请求加权，
-    不是各请求接受率的算术平均）。
-  - 对比表只列**两份档案都声明过的键**中值不同者 + 单侧缺失键（标"—"）。
+    不是各请求接受率的算术平均）；
+  - 对比表只列**两份档案都声明过的键**中值不同者 + 单侧缺失键（标"—"）；
+  - 相关性为 Pearson r：样本 <3 或任一侧方差为 0 时不计算（显示"—"），
+    相关不等于因果；样本不足/条件不可比时明确提示。
   ============================================================ */
 (function () {
   "use strict";
@@ -23,7 +27,10 @@
     { value: "7d", label: "7 天" },
     { value: "30d", label: "30 天" },
     { value: "all", label: "全部" },
+    { value: "custom", label: "自定义" },
   ];
+
+  var RANGE_HOURS = { "24h": 24, "7d": 168, "30d": 720 };
 
   /* 配置键 → 中文显示名（顺序 = 对比表/报告展示顺序） */
   var CFG_LABELS = [
@@ -60,9 +67,19 @@
     ["ram_total", "RAM 总量"],
   ];
 
+  /* 相关性指标对（键 = /api/perf/stats correlations 字段） */
+  var CORR_LABELS = [
+    ["accept_vs_decode", "草稿接受率 vs Decode 速度"],
+    ["reuse_vs_prefill", "缓存复用率 vs Prefill 速度"],
+    ["hit_vs_decode", "专家命中率 vs Decode 速度"],
+    ["pcie_vs_decode", "PCIe 占用 vs Decode 速度"],
+  ];
+
   var state = {
     bound: false,
     range: "7d",
+    customStart: "",   // "YYYY-MM-DD"（range === "custom" 时生效）
+    customEnd: "",
     configs: [],
     requests: [],
     total: 0,
@@ -70,6 +87,9 @@
     limit: 200,
     profileFilter: "",
     compare: [],
+    stats: null,       // /api/perf/stats 的 stats 块（服务端全量聚合）
+    truncated: false,  // 统计行数达到 50000 上限被截断
+    hardware: [],      // /api/strata/hardware-trend 近 24h 序列（非 Strata 时为空）
     loading: false,
     editing: null, // { id, field: "name"|"note" } 内联编辑态
   };
@@ -107,16 +127,58 @@
     return Math.floor(s / 60) + " min " + Math.round(s % 60) + " s";
   }
 
+  /* 显存：strata_hardware.gpu_mem_used 为字节（与 Strata 遥测/假服务器一致） */
+  function fmtMemBytes(bytes) {
+    if (bytes === null || bytes === undefined || isNaN(bytes)) return "—";
+    var gib = Number(bytes) / (1024 * 1024 * 1024);
+    if (gib >= 1) return gib.toFixed(1) + " GiB";
+    return (Number(bytes) / (1024 * 1024)).toFixed(0) + " MiB";
+  }
+
   function esc(s) {
     return String(s === null || s === undefined ? "" : s)
       .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
   }
 
-  function rangeStart() {
-    if (state.range === "all") return null;
-    var hours = { "24h": 24, "7d": 168, "30d": 720 };
-    return Date.now() / 1000 - (hours[state.range] || 168) * 3600;
+  /* ---------- 时间范围 ---------- */
+
+  /* 当前筛选窗口 → { start, end }（epoch 秒；null = 不限）。
+     自定义：起止日期各按本地日 00:00 起算，结束日含全天（+86399s）；
+     起>止时自动对调。 */
+  function bounds() {
+    if (state.range === "custom") {
+      var s = state.customStart ? new Date(state.customStart + "T00:00:00").getTime() / 1000 : null;
+      var e = state.customEnd ? new Date(state.customEnd + "T00:00:00").getTime() / 1000 + 86399 : null;
+      if (s !== null && e !== null && e < s) { var t = s; s = e; e = t + 86399; }
+      return { start: s, end: e };
+    }
+    if (state.range === "all") return { start: null, end: null };
+    return { start: Date.now() / 1000 - (RANGE_HOURS[state.range] || 168) * 3600, end: null };
+  }
+
+  function rangeStart() { return bounds().start; }
+
+  function rangeLabel() {
+    if (state.range === "custom") {
+      if (!state.customStart && !state.customEnd) return "自定义（未选择日期）";
+      return "自定义 " + (state.customStart || "…") + " → " + (state.customEnd || "…");
+    }
+    if (state.range === "all") return "全部历史";
+    return { "24h": "近 24 小时", "7d": "近 7 天", "30d": "近 30 天" }[state.range] || state.range;
+  }
+
+  /* 报告/能效估算用的窗口时长（秒）；无界时退化为硬件序列跨度。 */
+  function rangeSeconds() {
+    var b = bounds();
+    var end = b.end !== null ? b.end : Date.now() / 1000;
+    if (b.start !== null) return Math.max(1, end - b.start);
+    var rows = state.hardware || [];
+    if (rows.length >= 2) {
+      var first = Number(rows[0].timestamp), last = Number(rows[rows.length - 1].timestamp);
+      if (isFinite(first) && isFinite(last) && last > first) return last - first;
+    }
+    return null; // "全部"且无硬件序列 → 时长未知，能效不估算
   }
 
   /* ---------- 数据加载 ---------- */
@@ -129,12 +191,22 @@
     });
   }
 
+  /* 返回不带前导 "?" 的参数串；调用方按自身 URL 形态选择 "?" 或 "&" 连接。 */
+  function filterQuery(extra) {
+    var b = bounds();
+    var params = [];
+    if (b.start !== null) params.push("start=" + b.start);
+    if (b.end !== null) params.push("end=" + b.end);
+    if (state.profileFilter) params.push("profile_id=" + encodeURIComponent(state.profileFilter));
+    if (extra) params.push(extra);
+    return params.join("&");
+  }
+
   function loadRequests(reset) {
     if (reset) { state.offset = 0; state.requests = []; }
-    var url = "/api/perf/requests?limit=" + state.limit + "&offset=" + state.offset;
-    var start = rangeStart();
-    if (start !== null) url += "&start=" + start;
-    if (state.profileFilter) url += "&profile_id=" + encodeURIComponent(state.profileFilter);
+    var qs = filterQuery();
+    var url = "/api/perf/requests?limit=" + state.limit + "&offset=" + state.offset
+      + (qs ? "&" + qs : "");
     return LM.api.get(url).then(function (data) {
       state.total = (data && data.total) || 0;
       var rows = (data && data.requests) || [];
@@ -145,10 +217,31 @@
     });
   }
 
+  /* 1.4.1：服务端全量统计（对比/报告/相关性的唯一口径；不受分页影响） */
+  function loadStats() {
+    var qs = filterQuery();
+    return LM.api.get("/api/perf/stats" + (qs ? "?" + qs : "")).then(function (data) {
+      state.stats = (data && data.stats) || null;
+      state.truncated = !!(data && data.truncated);
+    }).catch(function () {
+      state.stats = null;
+      state.truncated = false;
+    });
+  }
+
+  /* 硬件与能效：近 24h 遥测序列（非 Strata 后端 404 → 静默为空） */
+  function loadHardware() {
+    return LM.api.get("/api/strata/hardware-trend?minutes=1440").then(function (data) {
+      state.hardware = (data && data.series) || [];
+    }).catch(function () {
+      state.hardware = [];
+    });
+  }
+
   function refresh() {
     if (state.loading) return Promise.resolve();
     state.loading = true;
-    return Promise.all([loadConfigs(), loadRequests(true)]).then(function () {
+    return Promise.all([loadConfigs(), loadRequests(true), loadStats(), loadHardware()]).then(function () {
       state.loading = false;
       renderAll();
     }, function () {
@@ -273,7 +366,25 @@
     });
   }
 
-  /* ---------- 渲染：对比 ---------- */
+  /* ---------- 渲染：对比（参数 + 性能，1.4.1） ---------- */
+
+  function profileStat(pid) {
+    var list = (state.stats && state.stats.profiles) || [];
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i];
+      if (pid === null || pid === undefined) {
+        if (p.profile_id === null || p.profile_id === undefined) return p;
+      } else if (Number(p.profile_id) === Number(pid)) return p;
+    }
+    return null;
+  }
+
+  function deltaPct(va, vb) {
+    var a = Number(va), b = Number(vb);
+    if (!isFinite(a) || !isFinite(b) || a === 0) return "—";
+    var d = (b - a) / Math.abs(a) * 100;
+    return (d >= 0 ? "+" : "") + d.toFixed(1) + "%";
+  }
 
   function renderCompare() {
     var sec = $("perfCompareSection");
@@ -306,11 +417,86 @@
       diffs++;
       rows += "<tr><td>" + esc(pair[1]) + "</td><td>" + esc(sa) + "</td><td>" + esc(sb) + "</td></tr>";
     });
-    wrap.innerHTML =
-      '<table class="table-daily"><thead><tr><th>参数</th><th>A</th><th>B</th></tr></thead><tbody>'
+    var html =
+      '<div class="perf-subhead">参数差异</div>'
+      + '<table class="table-daily"><thead><tr><th>参数</th><th>A</th><th>B</th></tr></thead><tbody>'
       + (rows || '<tr><td colspan="3">两份档案参数完全一致</td></tr>')
       + "</tbody></table>"
       + '<div class="stat-hint">差异参数 ' + diffs + " 项（仅列出值不同者）。</div>";
+
+    /* 1.4.1：性能对比（当前筛选范围内的服务端聚合） */
+    var pa = profileStat(a.id), pb = profileStat(b.id);
+    html += '<div class="perf-subhead">性能对比（' + esc(rangeLabel()) + "）</div>";
+    if (!pa && !pb) {
+      html += '<div class="stat-hint">当前筛选范围内无请求数据，无法对比性能。</div>';
+    } else {
+      var metrics = [
+        ["样本数", function (p) { return p ? fmtNum(p.n) : "—"; }],
+        ["Decode 均值 tok/s", function (p) { return p ? fmtNum(p.decode_tok_s.mean, 1) : "—"; }],
+        ["Decode 中位 tok/s", function (p) { return p ? fmtNum(p.decode_tok_s.median, 1) : "—"; }],
+        ["Decode P95 tok/s", function (p) { return p ? fmtNum(p.decode_tok_s.p95, 1) : "—"; }],
+        ["首 Token 均值 s", function (p) { return p ? fmtNum(p.first_token_s.mean, 2) : "—"; }],
+        ["首 Token P95 s", function (p) { return p ? fmtNum(p.first_token_s.p95, 2) : "—"; }],
+        ["排队均值 s", function (p) { return p ? fmtNum(p.queue_s.mean, 2) : "—"; }],
+        ["草稿接受率（加权）", function (p) { return p ? fmtPct(p.drafts.rate) : "—"; }],
+        ["命中率均值", function (p) { return p ? fmtPct(p.hit_rate.mean) : "—"; }],
+        ["输出 Token", function (p) { return p ? fmtNum(p.tokens.output) : "—"; }],
+        ["缓存复用率", function (p) { return p ? fmtPct(p.cache_reuse_rate) : "—"; }],
+      ];
+      var rows2 = "";
+      metrics.forEach(function (m) {
+        var sa = m[1](pa), sb = m[1](pb);
+        var d = "—";
+        if (pa && pb && m[0] !== "样本数") {
+          d = deltaOf(m[0], pa, pb);
+        }
+        rows2 += "<tr><td>" + esc(m[0]) + "</td><td>" + esc(sa) + "</td><td>" + esc(sb)
+          + "</td><td>" + esc(d) + "</td></tr>";
+      });
+      html += '<table class="table-daily"><thead><tr><th>指标</th><th>A</th><th>B</th><th>Δ (B vs A)</th></tr></thead><tbody>'
+        + rows2 + "</tbody></table>";
+    }
+
+    /* 可比性提示（任务书 §4：样本不足或条件不可比时明确提示） */
+    var notes = [];
+    if (pa && pb) {
+      if ((pa.n || 0) < 5 || (pb.n || 0) < 5) {
+        notes.push("样本数不足（<5），性能对比仅供参考。");
+      }
+      if ((ca.model || "—") !== (cb.model || "—")) {
+        notes.push("两份档案模型不同（" + (ca.model || "—") + " / " + (cb.model || "—")
+          + "），性能差异不完全由参数导致。");
+      }
+      var ea = a.engine_version || ca.engine_version || "—";
+      var eb = b.engine_version || cb.engine_version || "—";
+      if (ea !== eb) {
+        notes.push("引擎版本不同（" + ea + " / " + eb + "），性能差异可能来自引擎升级。");
+      }
+    }
+    notes.push("相关不等于因果：两个窗口的负载、上下文长度与并发可能不同；"
+      + "参数对比未控制变量，结论请结合实际压测验证。");
+    html += notes.map(function (t) { return '<div class="stat-hint">⚠ ' + esc(t) + "</div>"; }).join("");
+    wrap.innerHTML = html;
+  }
+
+  /* Δ% 取值：与 renderCompare 的 metrics 行一一对应（避免重复闭包） */
+  function deltaOf(label, pa, pb) {
+    function pick(p) {
+      switch (label) {
+        case "Decode 均值 tok/s": return p.decode_tok_s.mean;
+        case "Decode 中位 tok/s": return p.decode_tok_s.median;
+        case "Decode P95 tok/s": return p.decode_tok_s.p95;
+        case "首 Token 均值 s": return p.first_token_s.mean;
+        case "首 Token P95 s": return p.first_token_s.p95;
+        case "排队均值 s": return p.queue_s.mean;
+        case "草稿接受率（加权）": return p.drafts.rate;
+        case "命中率均值": return p.hit_rate.mean;
+        case "输出 Token": return p.tokens.output;
+        case "缓存复用率": return p.cache_reuse_rate;
+        default: return null;
+      }
+    }
+    return deltaPct(pick(pa), pick(pb));
   }
 
   function fmtCfgVal(v) {
@@ -366,7 +552,8 @@
       + "<th>首 Token</th><th>排队</th><th>草稿接受</th><th>命中率</th>"
       + "</tr></thead><tbody>" + rows + "</tbody></table>";
     if (hint) {
-      hint.textContent = "共 " + state.total + " 条，已显示 " + state.requests.length + " 条。";
+      hint.textContent = "共 " + state.total + " 条，已显示 " + state.requests.length + " 条。"
+        + "（表格为分页展示；统计口径见下方报告，来自服务端全量聚合）";
     }
     if (more) more.hidden = state.requests.length >= state.total;
   }
@@ -383,41 +570,250 @@
     sel.value = cur;
   }
 
-  /* ---------- 报告 ---------- */
+  /* ---------- 报告（1.4.1 扩展：摘要/分桶/相关性/异常/硬件能效/调优参考） ---------- */
 
-  function aggregate(rows) {
-    var agg = {
-      n: rows.length,
-      decode: 0, decodeN: 0,
-      ttft: 0, ttftN: 0,
-      queue: 0, queueN: 0,
-      offered: 0, accepted: 0,
-      hit: 0, hitN: 0,
-      out: 0, promptNew: 0,
-    };
+  function statOf(p, path) {
+    // path 形如 "decode_tok_s.median"
+    var cur = p;
+    var parts = path.split(".");
+    for (var i = 0; i < parts.length; i++) {
+      if (cur === null || cur === undefined) return null;
+      cur = cur[parts[i]];
+    }
+    return cur === undefined ? null : cur;
+  }
+
+  function corrStrength(r) {
+    if (r === null || r === undefined) return "无法计算";
+    var a = Math.abs(r);
+    var s = a >= 0.7 ? "强" : a >= 0.4 ? "中等" : a >= 0.2 ? "弱" : "极弱";
+    return s + (r >= 0 ? "正相关" : "负相关");
+  }
+
+  function hwStats() {
+    var rows = state.hardware || [];
+    var out = { power: null, vram: null, span: null };
+    if (!rows.length) return out;
+    var pw = [], vr = [];
     rows.forEach(function (r) {
-      if (r.decode_tok_s !== null && r.decode_tok_s !== undefined) { agg.decode += Number(r.decode_tok_s); agg.decodeN++; }
-      if (r.first_token_s !== null && r.first_token_s !== undefined) { agg.ttft += Number(r.first_token_s); agg.ttftN++; }
-      if (r.queue_s !== null && r.queue_s !== undefined) { agg.queue += Number(r.queue_s); agg.queueN++; }
-      if (r.drafts_offered) { agg.offered += Number(r.drafts_offered); agg.accepted += Number(r.drafts_accepted || 0); }
-      if (r.hit_rate !== null && r.hit_rate !== undefined) { agg.hit += Number(r.hit_rate); agg.hitN++; }
-      agg.out += Number(r.output_tokens || 0);
-      agg.promptNew += Number(r.prompt_new || 0);
+      var p = Number(r.gpu_power), v = Number(r.gpu_mem_used);
+      if (isFinite(p) && p > 0) pw.push(p);
+      if (isFinite(v) && v >= 0) vr.push(v);
     });
-    return agg;
+    function agg(arr) {
+      if (!arr.length) return null;
+      var sum = 0, max = -Infinity;
+      arr.forEach(function (x) { sum += x; if (x > max) max = x; });
+      return { mean: sum / arr.length, max: max, n: arr.length };
+    }
+    out.power = agg(pw);
+    out.vram = agg(vr);
+    var t0 = Number(rows[0].timestamp), t1 = Number(rows[rows.length - 1].timestamp);
+    if (isFinite(t0) && isFinite(t1) && t1 > t0) out.span = t1 - t0;
+    return out;
   }
 
   function buildReport() {
     var lines = [];
+    var st = state.stats;
     var now = new Date();
     lines.push("# TokenMonitor 性能报告");
     lines.push("");
     lines.push("- 生成时间：" + fmtTs(now.getTime() / 1000, true));
-    lines.push("- 时间范围：" + (state.range === "all" ? "全部历史" : state.range));
-    lines.push("- 请求数：" + state.total);
+    lines.push("- 时间范围：" + rangeLabel());
+    lines.push("- 请求数：" + (st ? st.n : 0)
+      + (st && st.n ? "（服务端全量聚合" + (state.truncated ? "；已达 50000 行上限，统计基于最近部分" : "") + "）" : ""));
+    lines.push("- 数据说明：只含性能指标，不含请求正文/回答内容；缺失指标不推算、不造默认值。");
     lines.push("");
-    lines.push("## 配置档案");
+
+    if (!st || !st.n) {
+      lines.push("当前筛选范围内没有请求数据，无法生成统计。");
+      lines.push("");
+    } else {
+      /* 摘要 */
+      lines.push("## 摘要");
+      lines.push("");
+      lines.push("- 输出 Token 共 " + fmtNum(st.tokens.output)
+        + "；缓存复用率 " + fmtPct(st.cache_reuse_rate)
+        + "；草稿加权接受率 " + fmtPct(st.drafts.rate));
+      lines.push("- Decode tok/s：均值 " + fmtNum(st.decode_tok_s.mean, 1)
+        + " / 中位 " + fmtNum(st.decode_tok_s.median, 1)
+        + " / P95 " + fmtNum(st.decode_tok_s.p95, 1));
+      lines.push("- 首 Token：均值 " + fmtNum(st.first_token_s.mean, 2)
+        + " s / 中位 " + fmtNum(st.first_token_s.median, 2)
+        + " s / P95 " + fmtNum(st.first_token_s.p95, 2) + " s");
+      lines.push("- 排队：均值 " + fmtNum(st.queue_s.mean, 2) + " s / 中位 " + fmtNum(st.queue_s.median, 2) + " s");
+      lines.push("");
+
+      /* 按配置性能（含窗口与样本数） */
+      lines.push("## 按配置性能");
+      lines.push("");
+      lines.push("| 配置 | 样本 | 生效窗口 | Decode 均值 | 中位 | P95 | 首 Token 均值 | 接受率 | 命中率 | 输出 Token | 缓存复用 |");
+      lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+      (st.profiles || []).forEach(function (p) {
+        var name = p.profile_id === null || p.profile_id === undefined
+          ? "未知配置" : (p.name || profileName(p.profile_id));
+        lines.push("| " + name
+          + " | " + p.n
+          + " | " + fmtTs(p.first_ts) + " → " + fmtTs(p.last_ts)
+          + " | " + fmtNum(p.decode_tok_s.mean, 1)
+          + " | " + fmtNum(p.decode_tok_s.median, 1)
+          + " | " + fmtNum(p.decode_tok_s.p95, 1)
+          + " | " + fmtNum(p.first_token_s.mean, 2)
+          + " | " + fmtPct(p.drafts.rate)
+          + " | " + fmtPct(p.hit_rate.mean)
+          + " | " + fmtNum(p.tokens.output)
+          + " | " + fmtPct(p.cache_reuse_rate) + " |");
+      });
+      var thin = (st.profiles || []).filter(function (p) { return p.n < 5; });
+      if (thin.length) {
+        lines.push("");
+        lines.push("> 样本数不足（<5）的配置：以上数字仅供参考，不构成调参依据。");
+      }
+      lines.push("");
+
+      /* 上下文长度分桶 */
+      lines.push("## 上下文长度分桶（按 Prompt Token）");
+      lines.push("");
+      if (!(st.context_buckets || []).length) {
+        lines.push("无可用数据（请求缺少 prompt 长度）。");
+      } else {
+        lines.push("| 区间 | 样本 | Decode 均值 | 中位 | P95 | 首 Token 均值 | 接受率 | 缓存复用 |");
+        lines.push("| --- | --- | --- | --- | --- | --- | --- | --- |");
+        st.context_buckets.forEach(function (b) {
+          lines.push("| " + b.label
+            + " | " + b.n
+            + " | " + fmtNum(b.decode_mean, 1)
+            + " | " + fmtNum(b.decode_median, 1)
+            + " | " + fmtNum(b.decode_p95, 1)
+            + " | " + fmtNum(b.ttft_mean, 2)
+            + " | " + fmtPct(b.accept_rate)
+            + " | " + fmtPct(b.cache_reuse_rate) + " |");
+        });
+      }
+      lines.push("");
+
+      /* 相关性分析 */
+      lines.push("## 相关性分析（Pearson r）");
+      lines.push("");
+      lines.push("| 指标对 | r | 有效样本 | 判读 |");
+      lines.push("| --- | --- | --- | --- |");
+      CORR_LABELS.forEach(function (pair) {
+        var c = (st.correlations || {})[pair[0]] || { r: null, n: 0 };
+        lines.push("| " + pair[1]
+          + " | " + (c.r === null || c.r === undefined ? "—" : Number(c.r).toFixed(3))
+          + " | " + c.n
+          + " | " + corrStrength(c.r) + " |");
+      });
+      lines.push("");
+      lines.push("> r 仅反映当前样本内的线性相关；样本 <3 或任一侧无变化时无法计算（显示 —）。**相关不等于因果**。");
+      lines.push("");
+
+      /* 异常与稳定性 */
+      var an = st.anomalies || {};
+      lines.push("## 异常与稳定性");
+      lines.push("");
+      var finishParts = [];
+      Object.keys(an.finish_counts || {}).forEach(function (k) {
+        finishParts.push(k + " " + an.finish_counts[k]);
+      });
+      lines.push("- 结束分布：" + (finishParts.join("、") || "无数据"));
+      lines.push("- 零输出请求：" + (an.zero_output || 0) + "；零速请求：" + (an.zero_decode || 0)
+        + "；首 Token > 10s：" + (an.ttft_outliers_gt_10s || 0));
+      lines.push("- 非正常结束（非 stop）：" + (an.non_stop_finish || 0) + " 条");
+      lines.push("");
+
+      /* 硬件与能效 */
+      var hw = hwStats();
+      lines.push("## 硬件与能效（近 24 小时遥测）");
+      lines.push("");
+      if (!hw.power && !hw.vram) {
+        lines.push("无 GPU 遥测数据（或后端非 Strata），无法估算能效。");
+      } else {
+        if (hw.power) {
+          lines.push("- GPU 功率：均值 " + hw.power.mean.toFixed(1) + " W / 峰值 " + hw.power.max.toFixed(1) + " W");
+        } else {
+          lines.push("- GPU 功率：无遥测（该机型/驱动未上报功率）");
+        }
+        if (hw.vram) {
+          lines.push("- 显存占用：均值 " + fmtMemBytes(hw.vram.mean) + " / 峰值 " + fmtMemBytes(hw.vram.max));
+        }
+        var secs = rangeSeconds();
+        if (hw.power && secs && st.tokens.output > 0) {
+          var kwh = (hw.power.mean / 1000) * (secs / 3600);
+          if (kwh > 0) {
+            lines.push("- 能效估算：≈ " + Math.round(st.tokens.output / kwh).toLocaleString("zh-CN")
+              + " 输出 Token/kWh（按窗口平均功率粗估；未接墙插功率计，实际随负载变化）");
+          }
+        } else if (!hw.power) {
+          lines.push("- 能效估算：不可用（缺少功率遥测，不以配置值反推）");
+        }
+        lines.push("- 注：硬件数据为近 24 小时窗口，与报告范围可能不完全重合。");
+      }
+      lines.push("");
+
+      /* 调优参考（任务书 §5：真实统计依据；相关≠因果；不主动发起基准） */
+      lines.push("## 调优参考");
+      lines.push("");
+      var tips = [];
+      var withData = (st.profiles || []).filter(function (p) { return p.n >= 3 && p.decode_tok_s.median !== null; });
+      if (withData.length >= 2) {
+        withData.sort(function (x, y) { return y.decode_tok_s.median - x.decode_tok_s.median; });
+        var best = withData[0], worst = withData[withData.length - 1];
+        tips.push("Decode 中位最高：" + (best.name || profileName(best.profile_id))
+          + "（" + fmtNum(best.decode_tok_s.median, 1) + " tok/s，n=" + best.n + "）；最低："
+          + (worst.name || profileName(worst.profile_id)) + "（"
+          + fmtNum(worst.decode_tok_s.median, 1) + " tok/s，n=" + worst.n + "）。");
+        // 主要参数差异（最多 3 项）
+        var cfgA = null, cfgB = null;
+        state.configs.forEach(function (c) {
+          if (best.profile_id !== null && c.id === best.profile_id) cfgA = c.config || {};
+          if (worst.profile_id !== null && c.id === worst.profile_id) cfgB = c.config || {};
+        });
+        if (cfgA && cfgB) {
+          var diffKeys = [];
+          CFG_LABELS.forEach(function (pair) {
+            var k = pair[0];
+            if (fmtCfgVal(cfgA[k]) !== fmtCfgVal(cfgB[k])) diffKeys.push(pair[1] + "：" + fmtCfgVal(cfgA[k]) + " vs " + fmtCfgVal(cfgB[k]));
+          });
+          if (diffKeys.length) {
+            tips.push("主要参数差异（前 3 项）：" + diffKeys.slice(0, 3).join("；") + "。");
+          }
+        }
+      }
+      var ca2 = (st.correlations || {}).accept_vs_decode || {};
+      if (ca2.r !== null && ca2.r !== undefined) {
+        tips.push("草稿接受率与 Decode 速度呈" + corrStrength(ca2.r) + "（r=" + Number(ca2.r).toFixed(3)
+          + "，n=" + ca2.n + "）——仅供排查方向，不构成因果结论。");
+      }
+      var cr2 = (st.correlations || {}).reuse_vs_prefill || {};
+      if (cr2.r !== null && cr2.r !== undefined) {
+        tips.push("缓存复用率与 Prefill 速度呈" + corrStrength(cr2.r) + "（r=" + Number(cr2.r).toFixed(3)
+          + "，n=" + cr2.n + "）——仅供排查方向，不构成因果结论。");
+      }
+      if ((an.non_stop_finish || 0) > 0 || (an.zero_output || 0) > 0 || (an.ttft_outliers_gt_10s || 0) > 0) {
+        tips.push("存在非正常结束/零输出/首 Token 超 10s 的请求，建议先检查引擎日志与负载，再考虑调参。");
+      }
+      if (st.n < 5) {
+        tips.push("当前样本量较低（n=" + st.n + "），以上统计仅供初步参考。");
+      }
+      if (state.truncated) {
+        tips.push("数据已达 50000 行统计上限，结果基于最近的部分请求。");
+      }
+      if (!tips.length) {
+        tips.push("样本或可比数据不足，暂无调优建议。");
+      }
+      tips.forEach(function (t) { lines.push("- " + t); });
+      lines.push("- 本报告基于既有遥测生成，未主动发起任何基准测试；参数对比未控制变量（模型/上下文/并发/硬件可能不同）。");
+      lines.push("");
+    }
+
+    /* 配置档案明细（1.4.0 原有内容） */
+    lines.push("## 配置档案明细");
     lines.push("");
+    if (!state.configs.length) {
+      lines.push("暂无配置档案。");
+    }
     state.configs.forEach(function (c, i) {
       lines.push("### " + (c.name || "档案 #" + (i + 1)) + "（`" + c.fingerprint + "`）");
       lines.push("");
@@ -432,30 +828,6 @@
       if (c.note) lines.push("- 备注：" + c.note);
       lines.push("");
     });
-    lines.push("## 请求聚合（当前范围）");
-    lines.push("");
-    // 按 profile 分组聚合
-    var groups = {};
-    state.requests.forEach(function (r) {
-      var key = r.profile_id === null || r.profile_id === undefined ? "unknown" : String(r.profile_id);
-      if (!groups[key]) groups[key] = [];
-      groups[key].push(r);
-    });
-    lines.push("| 配置 | 请求数 | 平均 Decode tok/s | 平均首 Token s | 平均排队 s | 草稿接受率 | 平均命中率 | 输出 Token |");
-    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- |");
-    Object.keys(groups).forEach(function (key) {
-      var rows = groups[key];
-      var a = aggregate(rows);
-      lines.push("| " + (key === "unknown" ? "未知配置" : profileName(Number(key)))
-        + " | " + a.n
-        + " | " + (a.decodeN ? (a.decode / a.decodeN).toFixed(1) : "—")
-        + " | " + (a.ttftN ? (a.ttft / a.ttftN).toFixed(2) : "—")
-        + " | " + (a.queueN ? (a.queue / a.queueN).toFixed(2) : "—")
-        + " | " + (a.offered ? (a.accepted / a.offered * 100).toFixed(1) + "%" : "—")
-        + " | " + (a.hitN ? (a.hit / a.hitN * 100).toFixed(1) + "%" : "—")
-        + " | " + a.out + " |");
-    });
-    lines.push("");
     return lines.join("\n");
   }
 
@@ -468,7 +840,15 @@
       .replace(/^### (.*)$/gm, "<h4>$1</h4>")
       .replace(/^## (.*)$/gm, "<h3>$1</h3>")
       .replace(/^# (.*)$/gm, "<h3>$1</h3>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/^&gt; (.*)$/gm, "<div class=\"stat-hint\">$1</div>")
       .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/^\| (.*) \|$/gm, function (m, inner) {
+        // 表格行 → 管道分隔（极简渲染保持可读；导出文件仍是标准 MD 表格）
+        return "<div class=\"perf-report-tr\">" + inner.split(" | ").map(function (cell) {
+          return /^-+$/.test(cell.trim()) ? null : "<span>" + cell.trim() + "</span>";
+        }).filter(Boolean).join(" · ") + "</div>";
+      })
       .replace(/^- (.*)$/gm, "<div class=\"perf-report-li\">$1</div>")
       .replace(/\n[ \t]*\n+/g, "\n") // 压缩空行，避免 <br> 串出大段空白
       .replace(/\n/g, "<br>");
@@ -507,15 +887,30 @@
     if (LM.ui && LM.ui.segmented) {
       LM.ui.segmented($("perfRange"), RANGES, state.range, function (v) {
         state.range = v;
+        var cr = $("perfCustomRange");
+        if (cr) cr.hidden = v !== "custom";
         refresh();
       });
     }
+    var ps = $("perfStart"), pe = $("perfEnd");
+    if (ps) ps.addEventListener("change", function () {
+      state.customStart = ps.value || "";
+      refresh();
+    });
+    if (pe) pe.addEventListener("change", function () {
+      state.customEnd = pe.value || "";
+      refresh();
+    });
     var rb = $("perfRefreshBtn");
     if (rb) rb.addEventListener("click", function () { refresh(); });
     var pf = $("perfProfileFilter");
     if (pf) pf.addEventListener("change", function () {
       state.profileFilter = pf.value;
-      loadRequests(true).then(renderRequests);
+      Promise.all([loadRequests(true), loadStats()]).then(function () {
+        renderRequests();
+        renderCompare();
+        renderReport();
+      });
     });
     var mb = $("perfMoreBtn");
     if (mb) mb.addEventListener("click", function () {
@@ -527,13 +922,8 @@
     var cb = $("perfCsvBtn");
     if (cb) cb.addEventListener("click", function () {
       // 遵守当前时间范围 + 档案筛选（与请求历史一致）；后端 UTF-8 BOM，Excel 直开
-      var url = "/api/perf/requests.csv?";
-      var start = rangeStart();
-      if (start !== null) url += "start=" + start;
-      if (state.profileFilter) {
-        url += (start !== null ? "&" : "") + "profile_id=" + encodeURIComponent(state.profileFilter);
-      }
-      window.location.href = url;
+      var qs = filterQuery();
+      window.location.href = "/api/perf/requests.csv" + (qs ? "?" + qs : "");
       LM.ui.toast("CSV 导出已开始", "success");
     });
   }

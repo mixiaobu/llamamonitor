@@ -243,3 +243,273 @@ def request_row(req: dict, *, server_id: str, instance_id: str,
         "file_blobs": _num(req.get("file_blobs")),
         "file_mb": _num(req.get("file_mb")),
     }
+
+
+# ---------------------------------------------------------------------------
+# 1.4.1 §4/§5：请求级统计聚合（服务端计算，报告/对比/相关性分析的唯一口径）
+# 任务书："中位数、P95、样本数"、"接受率使用 Accepted 总量除以 Offered 总量"、
+# "只有存在真实数据时才能计算，不能根据配置值反推"、"样本不足…明确提示"。
+# 前端分页加载仅用于展示，不参与统计 → 保证"统计口径准确"。
+# ---------------------------------------------------------------------------
+
+# 上下文长度分桶（按 prompt_tokens 划分；区间为 [lo, hi)，None 为无上界）
+CTX_BUCKETS: tuple[tuple[str, int, int | None], ...] = (
+    ("<2K", 0, 2048),
+    ("2K-8K", 2048, 8192),
+    ("8K-32K", 8192, 32768),
+    (">=32K", 32768, None),
+)
+
+
+def _quantile_sorted(vals: list[float], q: float) -> float:
+    """线性插值分位数（与 numpy percentile 默认定义一致）；入参须升序且非空。"""
+    n = len(vals)
+    if n == 1:
+        return float(vals[0])
+    pos = q * (n - 1)
+    lo = int(math.floor(pos))
+    hi = int(math.ceil(pos))
+    if lo == hi:
+        return float(vals[lo])
+    frac = pos - lo
+    return float(vals[lo] * (1.0 - frac) + vals[hi] * frac)
+
+
+def _metric_stats(values) -> dict:
+    """单指标聚合：样本数 / 均值 / 中位数 / P95 / 最小 / 最大；None 不参与。"""
+    vals = sorted(float(v) for v in values if v is not None)
+    if not vals:
+        return {"n": 0, "mean": None, "median": None, "p95": None,
+                "min": None, "max": None}
+    return {
+        "n": len(vals),
+        "mean": round(sum(vals) / len(vals), 4),
+        "median": round(_quantile_sorted(vals, 0.5), 4),
+        "p95": round(_quantile_sorted(vals, 0.95), 4),
+        "min": round(vals[0], 4),
+        "max": round(vals[-1], 4),
+    }
+
+
+def _pearson(pairs) -> float | None:
+    """Pearson 相关系数 r∈[-1,1]；有效样本 <3 或任一侧无变化 → None（不硬造）。"""
+    pts = [(float(x), float(y)) for x, y in pairs
+           if x is not None and y is not None]
+    n = len(pts)
+    if n < 3:
+        return None
+    # 常量侧判定用精确值集合（浮点噪声会让"常量"的方差算出 ~1e-32 的伪正数，
+    # 进而产出误导性的 r=0.0；同值输入必须走"无变化"分支）
+    if len({p[0] for p in pts}) < 2 or len({p[1] for p in pts}) < 2:
+        return None
+    mx = sum(p[0] for p in pts) / n
+    my = sum(p[1] for p in pts) / n
+    sxx = sum((p[0] - mx) ** 2 for p in pts)
+    syy = sum((p[1] - my) ** 2 for p in pts)
+    if sxx <= 0.0 or syy <= 0.0:
+        return None
+    sxy = sum((p[0] - mx) * (p[1] - my) for p in pts)
+    return round(max(-1.0, min(1.0, sxy / math.sqrt(sxx * syy))), 4)
+
+
+def _prefill_tok_s(row: dict) -> float | None:
+    """Prefill 速度（tok/s）= prompt_tokens / prompt_ms × 1000；缺失/为 0 不计算。"""
+    pt = _num(row.get("prompt_tokens"))
+    pms = _num(row.get("prompt_ms"))
+    if pt is None or pms is None or float(pms) <= 0:
+        return None
+    return float(pt) / float(pms) * 1000.0
+
+
+def _reuse_rate(row: dict) -> float | None:
+    """单请求缓存复用率 = cached / (cached + prompt_new)；两者皆 0 → None。"""
+    cached = float(_num(row.get("cached_tokens")) or 0)
+    new = float(_num(row.get("prompt_new")) or 0)
+    if cached + new <= 0:
+        return None
+    return cached / (cached + new)
+
+
+def _draft_stats(rows: list[dict]) -> dict:
+    """草稿接受（加权口径）：Σaccepted / Σoffered（任务书 §4），不是逐请求比率平均。"""
+    offered = 0
+    accepted = 0
+    for r in rows:
+        o = _num(r.get("drafts_offered"))
+        a = _num(r.get("drafts_accepted"))
+        if o:
+            offered += int(o)
+            accepted += int(a or 0)
+    return {"offered": offered, "accepted": accepted,
+            "rate": round(accepted / offered, 4) if offered else None}
+
+
+def _core_block(rows: list[dict]) -> dict:
+    """核心聚合块（总体与各 profile/上下文桶共用同一口径）。"""
+    tokens = {"prompt_new": 0, "cached": 0, "output": 0, "engine_generated": 0}
+    # 聚合键 → 行字段名（cached 对应 cached_tokens，output 对应 output_tokens）
+    src_map = {"cached": "cached_tokens", "output": "output_tokens"}
+    reuse_vals = []
+    for r in rows:
+        for k in tokens:
+            v = _num(r.get(src_map.get(k, k)))
+            if v:
+                tokens[k] += int(v)
+        rr = _reuse_rate(r)
+        if rr is not None:
+            reuse_vals.append(rr)
+    cached_sum = tokens["cached"]
+    reuse_total = None
+    if cached_sum + tokens["prompt_new"] > 0:
+        reuse_total = round(cached_sum / (cached_sum + tokens["prompt_new"]), 4)
+    return {
+        "n": len(rows),
+        "decode_tok_s": _metric_stats(_num(r.get("decode_tok_s")) for r in rows),
+        "first_token_s": _metric_stats(_num(r.get("first_token_s")) for r in rows),
+        "queue_s": _metric_stats(_num(r.get("queue_s")) for r in rows),
+        "duration_s": _metric_stats(_num(r.get("duration_s")) for r in rows),
+        "prefill_tok_s": _metric_stats(_prefill_tok_s(r) for r in rows),
+        "prompt_tokens": _metric_stats(_num(r.get("prompt_tokens")) for r in rows),
+        "output_tokens": _metric_stats(_num(r.get("output_tokens")) for r in rows),
+        "hit_rate": _metric_stats(_num(r.get("hit_rate")) for r in rows),
+        "drafts": _draft_stats(rows),
+        "tokens": tokens,
+        "cache_reuse_rate": reuse_total,
+        "cache_reuse_rate_mean": (round(sum(reuse_vals) / len(reuse_vals), 4)
+                                  if reuse_vals else None),
+    }
+
+
+def _empty_correlations() -> dict:
+    return {
+        "accept_vs_decode": {"r": None, "n": 0},
+        "reuse_vs_prefill": {"r": None, "n": 0},
+        "hit_vs_decode": {"r": None, "n": 0},
+        "pcie_vs_decode": {"r": None, "n": 0},
+    }
+
+
+def _empty_anomalies() -> dict:
+    return {"finish_counts": {}, "zero_output": 0, "zero_decode": 0,
+            "ttft_outliers_gt_10s": 0, "non_stop_finish": 0}
+
+
+def compute_stats(rows: list[dict] | None) -> dict:
+    """
+    1.4.1 §4/§5 请求级统计聚合（纯函数；输入 perf_requests 行 dict 列表）。
+
+    口径：
+    - 加权草稿接受率 = Σaccepted / Σoffered；
+    - 上下文分桶按 prompt_tokens（[lo,hi) 上界不含；缺失不归桶）；
+    - 相关性 Pearson r：有效样本 <3 或任一侧方差 0 → r=None（前端显示"—"）；
+    - 异常与稳定性：finish 分布 / 零输出 / 零速 / 首 Token >10s / 非 stop 结束。
+    所有指标只基于真实行数据，缺失不造值。
+    """
+    rows = list(rows or [])
+    if not rows:
+        return {
+            **_core_block([]),
+            "context_buckets": [],
+            "correlations": _empty_correlations(),
+            "anomalies": _empty_anomalies(),
+            "profiles": [],
+        }
+
+    # 相关性（逐请求配对；缺失由 _pearson 自动跳过）
+    accept_pairs, reuse_prefill_pairs = [], []
+    hit_decode_pairs, pcie_decode_pairs = [], []
+    for r in rows:
+        o = _num(r.get("drafts_offered"))
+        a = _num(r.get("drafts_accepted"))
+        acc = (float(a) / float(o)) if o else None
+        accept_pairs.append((acc, _num(r.get("decode_tok_s"))))
+        reuse_prefill_pairs.append((_reuse_rate(r), _prefill_tok_s(r)))
+        hit_decode_pairs.append((_num(r.get("hit_rate")), _num(r.get("decode_tok_s"))))
+        pcie_decode_pairs.append((_num(r.get("pcie_share")), _num(r.get("decode_tok_s"))))
+
+    def _corr(pairs):
+        n = sum(1 for x, y in pairs if x is not None and y is not None)
+        return {"r": _pearson(pairs), "n": n}
+
+    # 上下文长度分桶
+    buckets = []
+    for label, lo, hi in CTX_BUCKETS:
+        sub = []
+        for r in rows:
+            pt = _num(r.get("prompt_tokens"))
+            if pt is None:
+                continue
+            pt = float(pt)
+            if pt < lo or (hi is not None and pt >= hi):
+                continue
+            sub.append(r)
+        if not sub:
+            continue
+        blk = _core_block(sub)
+        buckets.append({
+            "label": label,
+            "n": blk["n"],
+            "decode_mean": blk["decode_tok_s"]["mean"],
+            "decode_median": blk["decode_tok_s"]["median"],
+            "decode_p95": blk["decode_tok_s"]["p95"],
+            "ttft_mean": blk["first_token_s"]["mean"],
+            "accept_rate": blk["drafts"]["rate"],
+            "cache_reuse_rate": blk["cache_reuse_rate"],
+        })
+
+    # 异常与稳定性（§5）
+    finish_counts: dict[str, int] = {}
+    zero_output = zero_decode = ttft_out = non_stop = 0
+    for r in rows:
+        f = r.get("finish")
+        if f:
+            finish_counts[str(f)] = finish_counts.get(str(f), 0) + 1
+            if str(f) != "stop":
+                non_stop += 1
+        ot = _num(r.get("output_tokens"))
+        if ot is not None and float(ot) == 0:
+            zero_output += 1
+        dt = _num(r.get("decode_tok_s"))
+        if dt is not None and float(dt) == 0:
+            zero_decode += 1
+        ft = _num(r.get("first_token_s"))
+        if ft is not None and float(ft) > 10.0:
+            ttft_out += 1
+    anomalies = {
+        "finish_counts": finish_counts,
+        "zero_output": zero_output,
+        "zero_decode": zero_decode,
+        "ttft_outliers_gt_10s": ttft_out,
+        "non_stop_finish": non_stop,
+    }
+
+    # 按配置档案分组（None=未知配置；name 由 server 端 join）
+    groups: dict = {}
+    for r in rows:
+        pid = r.get("profile_id")
+        key = int(pid) if pid is not None else None
+        groups.setdefault(key, []).append(r)
+    profiles = []
+    for key in sorted(groups, key=lambda k: (k is None, k)):
+        sub = groups[key]
+        blk = _core_block(sub)
+        starts = [_num(r.get("start_ts")) for r in sub if _num(r.get("start_ts")) is not None]
+        profiles.append({
+            "profile_id": key,
+            "name": None,
+            "first_ts": min(starts) if starts else None,
+            "last_ts": max(starts) if starts else None,
+            **blk,
+        })
+
+    out = _core_block(rows)
+    out["context_buckets"] = buckets
+    out["correlations"] = {
+        "accept_vs_decode": _corr(accept_pairs),
+        "reuse_vs_prefill": _corr(reuse_prefill_pairs),
+        "hit_vs_decode": _corr(hit_decode_pairs),
+        "pcie_vs_decode": _corr(pcie_decode_pairs),
+    }
+    out["anomalies"] = anomalies
+    out["profiles"] = profiles
+    return out

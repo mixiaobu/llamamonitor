@@ -30,6 +30,7 @@ from strata_collector import StrataCollector
 from strata_perf import (
     _num,
     _norm_spec,
+    compute_stats,
     config_fingerprint,
     extract_config,
     request_row,
@@ -279,6 +280,127 @@ class TestPerfCollectorPipeline(unittest.TestCase):
         self.collector._persist_perf(m, T0)
         pid = self.db.get_perf_config_profile_at(self.collector.server_id, early)
         self.assertIsNotNone(pid)
+
+
+# ---------------------------------------------------------------------------
+# 2.5 1.4.1 统计聚合（compute_stats：中位数/P95/分桶/相关性/异常）
+# ---------------------------------------------------------------------------
+
+def _stat_rows():
+    """3 行固定样本：decode 10/20/30，草稿 1/4+2/4+4/4，prompt 1K/5K/40K。"""
+    return [
+        {"decode_tok_s": 10, "drafts_offered": 4, "drafts_accepted": 1,
+         "prompt_tokens": 1000, "prompt_ms": 100, "cached_tokens": 0,
+         "prompt_new": 1000, "output_tokens": 50, "finish": "stop",
+         "first_token_s": 0.1, "hit_rate": 0.5, "pcie_share": 0.2,
+         "profile_id": None, "start_ts": T0},
+        {"decode_tok_s": 20, "drafts_offered": 4, "drafts_accepted": 2,
+         "prompt_tokens": 5000, "prompt_ms": 200, "cached_tokens": 100,
+         "prompt_new": 4900, "output_tokens": 100, "finish": "stop",
+         "first_token_s": 0.2, "hit_rate": 0.6, "pcie_share": 0.3,
+         "profile_id": None, "start_ts": T0 + 1},
+        {"decode_tok_s": 30, "drafts_offered": 4, "drafts_accepted": 3,
+         "prompt_tokens": 40000, "prompt_ms": 400, "cached_tokens": 200,
+         "prompt_new": 39800, "output_tokens": 150, "finish": "length",
+         "first_token_s": 11.0, "hit_rate": 0.7, "pcie_share": 0.4,
+         "profile_id": None, "start_ts": T0 + 2},
+    ]
+
+
+class TestComputeStats(unittest.TestCase):
+    def test_empty_input(self):
+        s = compute_stats([])
+        self.assertEqual(s["n"], 0)
+        self.assertEqual(s["profiles"], [])
+        self.assertEqual(s["context_buckets"], [])
+        self.assertIsNone(s["decode_tok_s"]["mean"])
+        for v in s["correlations"].values():
+            self.assertIsNone(v["r"])
+            self.assertEqual(v["n"], 0)
+        self.assertEqual(s["anomalies"]["zero_output"], 0)
+
+    def test_none_input(self):
+        self.assertEqual(compute_stats(None)["n"], 0)
+
+    def test_metric_stats_mean_median_p95(self):
+        s = compute_stats(_stat_rows())
+        d = s["decode_tok_s"]
+        self.assertEqual(d["n"], 3)
+        self.assertEqual(d["mean"], 20.0)
+        self.assertEqual(d["median"], 20.0)
+        # 线性插值 P95：pos=0.95*2=1.9 → 20*0.1+30*0.9=29.0
+        self.assertAlmostEqual(d["p95"], 29.0, places=4)
+        self.assertEqual(d["min"], 10.0)
+        self.assertEqual(d["max"], 30.0)
+
+    def test_weighted_draft_rate(self):
+        # 任务书 §4：Σaccepted/Σoffered = 6/12，不是逐请求比率的平均
+        s = compute_stats(_stat_rows())
+        self.assertEqual(s["drafts"]["offered"], 12)
+        self.assertEqual(s["drafts"]["accepted"], 6)
+        self.assertAlmostEqual(s["drafts"]["rate"], 0.5, places=4)
+
+    def test_context_buckets(self):
+        s = compute_stats(_stat_rows())
+        labels = [b["label"] for b in s["context_buckets"]]
+        self.assertEqual(labels, ["<2K", "2K-8K", ">=32K"])  # 8K-32K 空桶不出现
+        self.assertEqual(s["context_buckets"][0]["n"], 1)
+        self.assertEqual(s["context_buckets"][2]["n"], 1)
+
+    def test_missing_prompt_not_bucketed(self):
+        rows = _stat_rows()
+        for r in rows:
+            r["prompt_tokens"] = None
+        s = compute_stats(rows)
+        self.assertEqual(s["context_buckets"], [])
+
+    def test_correlation_perfect_and_insufficient(self):
+        s = compute_stats(_stat_rows())
+        c = s["correlations"]["accept_vs_decode"]
+        # 接受率 0.25/0.5/0.75 与 decode 10/20/30 完全线性 → r=1
+        self.assertAlmostEqual(c["r"], 1.0, places=4)
+        self.assertEqual(c["n"], 3)
+        # 样本 <3 → None（不硬造）
+        two = compute_stats(_stat_rows()[:2])
+        self.assertIsNone(two["correlations"]["accept_vs_decode"]["r"])
+        # 任一侧方差为 0 → None
+        flat = _stat_rows()
+        for r in flat:
+            r["decode_tok_s"] = 10.0
+        self.assertIsNone(compute_stats(flat)["correlations"]["accept_vs_decode"]["r"])
+
+    def test_anomalies(self):
+        s = compute_stats(_stat_rows())
+        an = s["anomalies"]
+        self.assertEqual(an["finish_counts"], {"stop": 2, "length": 1})
+        self.assertEqual(an["non_stop_finish"], 1)
+        self.assertEqual(an["ttft_outliers_gt_10s"], 1)  # 11.0s > 10s
+        self.assertEqual(an["zero_output"], 0)
+
+    def test_prefill_and_reuse(self):
+        s = compute_stats(_stat_rows())
+        pf = s["prefill_tok_s"]
+        # 1000/100ms=10000、5000/200=25000、40000/400=100000 tok/s
+        self.assertEqual(pf["n"], 3)
+        self.assertEqual(pf["min"], 10000.0)
+        self.assertEqual(pf["max"], 100000.0)
+        # 总量口径缓存复用率 = 300 / (300 + 45700)
+        self.assertAlmostEqual(s["cache_reuse_rate"],
+                               300 / (300 + 45700), places=4)
+
+    def test_profiles_grouping_and_window(self):
+        rows = _stat_rows()
+        rows[0]["profile_id"] = 1
+        rows[1]["profile_id"] = 1
+        rows[2]["profile_id"] = None
+        s = compute_stats(rows)
+        self.assertEqual(len(s["profiles"]), 2)
+        # None（未知配置）排最后
+        self.assertIsNone(s["profiles"][1]["profile_id"])
+        self.assertEqual(s["profiles"][0]["n"], 2)
+        self.assertEqual(s["profiles"][0]["first_ts"], T0)
+        self.assertEqual(s["profiles"][0]["last_ts"], T0 + 1)
+        self.assertEqual(s["tokens"]["output"], 300)
 
 
 # ---------------------------------------------------------------------------
@@ -546,6 +668,73 @@ class TestPerfApi(unittest.TestCase):
         self.assertEqual(
             client.get("/api/perf/requests.csv",
                        params={"profile_id": "abc"}).status_code, 422)
+
+    def _seed_stats(self):
+        """两个具名档案 + 3 条请求（A×2、B×1），供 /api/perf/stats 断言。"""
+        sid = self.collector.server_id
+        pid_a = self.db.record_perf_config(
+            sid, "fp_a", {"kv": "q8_0"}, "m.gguf", "1.3.1", now=T0)
+        pid_b = self.db.record_perf_config(
+            sid, "fp_b", {"kv": "f16"}, "m2.gguf", "1.3.1", now=T0)
+        self.db.update_perf_config_meta(pid_a, "实验 A", None)
+        self.db.update_perf_config_meta(pid_b, "实验 B", None)
+        for i, (pid, dec) in enumerate([(pid_a, 100.0), (pid_a, 120.0),
+                                        (pid_b, 80.0)]):
+            self.db.record_perf_request({
+                "server_id": sid, "instance_id": "i1", "request_id": f"s{i}",
+                "profile_id": pid, "start_ts": T0 + i, "end_ts": T0 + i + 1,
+                "duration_s": 1.0, "prompt_tokens": 100, "prompt_new": 50,
+                "cached_tokens": 50, "output_tokens": 10,
+                "decode_tok_s": dec, "drafts_offered": 5,
+                "drafts_accepted": 2, "finish": "stop", "first_token_s": 0.1})
+        return pid_a, pid_b
+
+    def test_perf_stats_aggregation(self):
+        # 1.4.1 §4：服务端全量聚合（样本数/中位数/加权接受率/分组+档案名）
+        client = self._client()
+        pid_a, _pid_b = client.portal.call(self._seed_stats)
+        resp = client.get("/api/perf/stats")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertFalse(body["truncated"])
+        st = body["stats"]
+        self.assertEqual(st["n"], 3)
+        self.assertEqual(st["tokens"]["output"], 30)
+        # 缓存复用率（总量口径）= 150/(150+150)
+        self.assertAlmostEqual(st["cache_reuse_rate"], 0.5, places=4)
+        # 加权接受率 = 6/15 = 0.4
+        self.assertAlmostEqual(st["drafts"]["rate"], 0.4, places=4)
+        d = st["decode_tok_s"]
+        self.assertEqual(d["n"], 3)
+        self.assertEqual(d["mean"], 100.0)
+        self.assertEqual(d["median"], 100.0)
+        # 档案分组：2 组，名称已 join
+        names = {p["profile_id"]: p["name"] for p in st["profiles"]}
+        self.assertEqual(names, {pid_a: "实验 A", _pid_b: "实验 B"})
+        # 相关性：3 点但 decode/接受率方差为 0 → None（不硬造）
+        self.assertIsNone(st["correlations"]["accept_vs_decode"]["r"])
+
+    def test_perf_stats_filters(self):
+        client = self._client()
+        pid_a, _pid_b = client.portal.call(self._seed_stats)
+        # 档案筛选
+        body = client.get("/api/perf/stats",
+                          params={"profile_id": str(pid_a)}).json()
+        self.assertEqual(body["stats"]["n"], 2)
+        # 窗口筛选
+        body = client.get("/api/perf/stats",
+                          params={"start": T0 + 1}).json()
+        self.assertEqual(body["stats"]["n"], 2)
+        # 无效 profile_id → 422
+        resp = client.get("/api/perf/stats", params={"profile_id": "abc"})
+        self.assertEqual(resp.status_code, 422)
+
+    def test_perf_stats_empty(self):
+        client = self._client()
+        body = client.get("/api/perf/stats").json()
+        st = body["stats"]
+        self.assertEqual(st["n"], 0)
+        self.assertEqual(st["profiles"], [])
 
 
 if __name__ == "__main__":

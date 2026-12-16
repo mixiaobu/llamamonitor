@@ -712,6 +712,31 @@
   padding: 0 4px;
   border-radius: 3px;
 }
+.perf-report-tr {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--font-size-caption);
+  color: var(--text-secondary);
+  padding: 1px 0;
+  border-bottom: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.15));
+}
+.perf-report-tr span { margin-right: 0.75em; white-space: nowrap; }
+
+/* 1.4.1 自定义时间范围 + 对比小节标题 */
+.perf-custom-range {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+/* display 会覆盖 hidden 属性的 UA 样式，必须显式兜底（1.4.0 同款教训） */
+.perf-custom-range[hidden] { display: none; }
+.perf-custom-sep {
+  color: var(--text-secondary);
+  font-size: var(--font-size-caption);
+}
+.perf-subhead {
+  font-weight: 600;
+  margin: var(--spacing-md) 0 var(--spacing-sm);
+}
 
 /* C. 运行时状态（5 项，与摘要同构；§74-§76） */
 .runtime-grid {

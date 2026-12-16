@@ -52,7 +52,7 @@
 | GET | `/api/strata/uptime` | 1.3.2：引擎 uptime + 并发（/v1/status，5 分钟低频；重启后归零） |
 | GET | `/api/strata/hardware-trend?minutes=60` | 1.3.2：Strata 主机硬件历史（strata_hardware 表，15s 采样；`server_local` 标注来源；>2000 点降采样） |
 
-### 性能分析（1.4.0+，只读；meta 修改仅回环）
+### 性能分析（1.4.0+，1.4.1 增统计端点；只读，meta 修改仅回环）
 
 | 方法 | 路径 | L | 说明 |
 |---|---|---|---|
@@ -60,6 +60,7 @@
 | PUT | `/api/perf/configs/{profile_id}/meta` | ✓ | 编辑档案名称/备注（仅元数据；空字符串归一为 NULL；非字符串 400） |
 | GET | `/api/perf/requests` | | 请求级性能历史（start_ts 倒序；筛选 `server`/`start`/`end`/`profile_id`；分页 `limit`≤5000/`offset`；非法 `profile_id` → 422；返回 `total` 供分页） |
 | GET | `/api/perf/requests.csv` | | 1.4.0 §5：同筛选全量导出（不分页，防御性上限 50000 行；UTF-8 with BOM；时间列 ISO-8601 本地时间 + epoch 原始值；含档案名；绝不含请求正文） |
+| GET | `/api/perf/stats` | | 1.4.1：同筛选（`server`/`start`/`end`/`profile_id`，非法 `profile_id` → 422）服务端全量聚合：样本数、均值/中位数/P95（线性插值）、加权草稿接受率（Σaccepted/Σoffered）、上下文分桶（<2K/2K-8K/8K-32K/≥32K，按 prompt_tokens）、Pearson 相关性 ×4（r + 有效样本；样本 <3 或常量侧 → null）、异常计数（结束分布/零输出/零速/首 Token >10s/非 stop）、按档案分组（含名称）；上限 50000 行，`truncated` 标志 |
 
 ### 系统监控（1.1，只读）
 
