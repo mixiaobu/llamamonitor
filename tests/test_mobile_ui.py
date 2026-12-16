@@ -221,10 +221,18 @@ class TokenSourceTests(unittest.TestCase):
         cls.tokens = _read("css/tokens.css")
 
     def test_mobile_typography_tier(self):
-        # ≤760px 覆盖：body 15 / card 16 / hero 32 / metric 24
+        # 1.3.10 字号体系：手机只降 title/display/hero（20/24/28），
+        # body 等其余档与桌面一致——防回退到旧"手机大于桌面"（body 15/metric 24）。
         self.assertIn("@media (max-width: 760px)", self.tokens)
-        self.assertIn("--font-size-body: 15px", self.tokens)
-        self.assertIn("--font-size-hero: 32px", self.tokens)
+        seg = self.tokens[self.tokens.index("@media (max-width: 760px)"):]
+        seg = seg[:300]
+        self.assertIn("--font-size-title: 20px", seg)
+        self.assertIn("--font-size-display: 24px", seg)
+        self.assertIn("--font-size-hero: 28px", seg)
+        self.assertNotIn("--font-size-body", seg,
+                         "手机档不得覆盖 body（须与桌面 14px 一致）")
+        self.assertNotIn("--font-size-metric", seg,
+                         "手机档不得覆盖 metric（须与桌面 20px 一致）")
 
     def test_chart_height_tokens(self):
         self.assertIn("--chart-height-mobile: 260px", self.tokens)

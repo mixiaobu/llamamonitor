@@ -348,7 +348,7 @@
 }
 .section-header .sh-title {
   font-size: var(--font-size-subtitle);
-  font-weight: var(--font-weight-bold);
+  font-weight: var(--font-weight-semibold);
   color: var(--text-primary);
   line-height: 1.3;
   /* 1.3.9 排版审计：标题可收缩省略，保证 .sh-actions（查看 →）不被 flex 压缩
@@ -425,7 +425,7 @@
     background: none;
     border: none;
     color: var(--text-secondary);
-    font-size: 11px;   /* Round-8 §57：nav 文字 11-12px（原 13 超规格） */
+    font-size: var(--font-size-micro);   /* nav 标签（1.3.10 token 化） */
     cursor: pointer;
     transition: color var(--transition-fast);
     -webkit-tap-highlight-color: transparent;

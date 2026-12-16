@@ -415,7 +415,7 @@
 }
 .today-hero .hero-num {
   font-size: var(--font-size-hero);
-  font-weight: var(--font-weight-bold);
+  font-weight: var(--font-weight-semibold);
   line-height: 1.1;
   letter-spacing: -0.5px;
   color: var(--text-primary);
@@ -1782,10 +1782,10 @@ details.core-heat[open] summary::before { content: "▾ "; }
   gap: var(--spacing-lg) var(--spacing-xl);
 }
 .us-summary .us-hero .stat-value {
-  font-size: 34px;
+  font-size: var(--font-size-hero);
 }
 .us-summary .us-hero .stat-value.mid {
-  font-size: 28px;
+  font-size: var(--font-size-display);
 }
 @media (max-width: 760px), (orientation: landscape) and (max-height: 480px) {
   .us-summary .us-hero { grid-template-columns: minmax(0, 1fr); }
@@ -2306,14 +2306,18 @@ details.core-heat[open] summary::before { content: "▾ "; }
 .stat-grid.ov-inference-grid {
   grid-template-columns: repeat(6, minmax(0, 1fr));
 }
-@media (max-width: 988px) {
+/* 1.3.10：988→1700——"当前上下文"值（如 86.53K / 1.05M）26px 下约 200px 宽，
+   6 列单元需 ≥~230px：1366/1440/1600 视口（单元 150~220px）实测折行
+   （1000×650 "143.5 tok/s"、1366×768 "49.73K / 1.05M" 断两行）；
+   ≥1700（1920 起）单元 ≥246px 单行放下，保持 6 列。 */
+@media (max-width: 1700px) {
   .stat-grid.ov-inference-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 /* 概览主指标字号（规格 28-32px） */
 .ov-inference-grid .stat-value.mid,
 .ov-host-grid .stat-value.mid,
 .ov-integrity-grid .stat-value.mid {
-  font-size: 28px;
+  font-size: var(--font-size-display);
   line-height: 1.15;
 }
 .ov-inference-grid .stat,
@@ -2337,7 +2341,7 @@ details.core-heat[open] summary::before { content: "▾ "; }
 .stat-grid.ov-host-grid {
   grid-template-columns: repeat(6, minmax(0, 1fr));
 }
-@media (max-width: 988px) {
+@media (max-width: 1240px) {
   .stat-grid.ov-host-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 .ov-uptime-value { font-weight: var(--font-weight-semibold); }
@@ -2368,7 +2372,7 @@ details.core-heat[open] summary::before { content: "▾ "; }
 .stat-grid.ov-integrity-grid {
   grid-template-columns: repeat(5, minmax(0, 1fr));
 }
-@media (max-width: 988px) {
+@media (max-width: 1240px) {
   .stat-grid.ov-integrity-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 .ov-risk-value, .ov-db-value { font-weight: var(--font-weight-semibold); }
@@ -2391,7 +2395,7 @@ details.core-heat[open] summary::before { content: "▾ "; }
   border-radius: 999px;
   border: 1px solid var(--border-default);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--font-size-micro);
   font-weight: var(--font-weight-regular);
   line-height: 1.5;
   vertical-align: 1px;
@@ -2635,9 +2639,9 @@ details.core-heat[open] summary::before { content: "▾ "; }
 }
 .about-hero-card .about-hero .ah-logo svg { width: 38px; height: 38px; }
 
-/* Settings 字体（§293：Setting Title 14 / Desc 12~13 / Control 14） */
-.setting-row .setting-title { font-size: 14px; }
-.setting-row .setting-desc { font-size: 12.5px; }
+/* Settings 字体（1.3.10：走 token，Title=body / Desc=caption） */
+.setting-row .setting-title { font-size: var(--font-size-body); }
+.setting-row .setting-desc { font-size: var(--font-size-caption); }
 @media (min-width: 761px) {
   .setting-row { min-height: 56px; }
 }

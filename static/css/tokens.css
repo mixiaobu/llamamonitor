@@ -11,22 +11,23 @@
  ============================================================ */
 
 :root {
-  /* ---------- 字体（统一层级） ----------
- Page Title 24/700 · Page Subtitle 13/400 · Section Title 18/700
- Card Title 15/600 · Metric Big 40（概览）/32（普通）
- Metric Medium 22/600 · Body 14 · Secondary 13 · Caption 12
- （变量名沿用 以兼容既有引用，值统一到规范） */
+  /* ---------- 字体（统一层级，1.3.10 体系重构） ----------
+  Page Title 22/700 · Section Title 16/600 · Card Title 14/600
+  Body 14/400 · Secondary 13/400 · Caption 12/400 · Micro 11（nav/徽章）
+  Hero 30（核心大指标）· Display 26（普通大指标）· Metric 20（普通指标）
+  数字统一 tabular-nums（base.css）；层级靠字号+字重，不靠粗体堆砌。 */
   --font-family: "Segoe UI Variable Text", "Segoe UI Variable Display",
     "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", Arial, sans-serif;
-  --font-size-caption: 12px;
-  --font-size-body: 14px;
-  --font-size-secondary: 13px;
-  --font-size-subtitle: 18px;   /* = Section Title（旧名兼容） */
-  --font-size-title: 24px;      /* = Page Title（旧名兼容） */
-  --font-size-card: 15px;       /* Card Title（新增） */
-  --font-size-display: 32px;    /* = Metric Big 普通（旧名兼容） */
-  --font-size-hero: 40px;       /* = Metric Big 概览主指标（旧名兼容） */
-  --font-size-metric: 22px;     /* = Metric Medium（旧名兼容） */
+  --font-size-micro: 11px;      /* 辅助说明下限：nav 标签 / 小徽章 */
+  --font-size-caption: 12px;    /* 辅助说明 */
+  --font-size-body: 14px;       /* 正文 */
+  --font-size-secondary: 13px;  /* 次要文字 */
+  --font-size-card: 14px;       /* Card Title */
+  --font-size-subtitle: 16px;   /* = Section Title */
+  --font-size-title: 22px;      /* = Page Title */
+  --font-size-metric: 20px;     /* = 普通指标 */
+  --font-size-display: 26px;    /* = 普通大指标 */
+  --font-size-hero: 30px;       /* = 核心大指标 */
   --font-weight-regular: 400;
   --font-weight-semibold: 600;
   --font-weight-bold: 700;
@@ -117,20 +118,16 @@
   --transition-normal: 150ms ease;
 }
 
-/* ---------- 真 Mobile（≤760px）字号档覆盖（1.1.3 §9/§10 完整设置） ----------
- 手机上 12px caption / 13px secondary 偏小：caption 13 / secondary 14 /
- body 15 / card 16 / metric 24 / display 28 / hero 32。
- 只覆盖 token 值，组件规则不动（同一套规则跟随变量自动生效）。
- 手机正文下限 13px（极弱 footnote / 图表轴标签可更低）。 */
+/* ---------- 真 Mobile（≤760px）字号档覆盖（1.3.10 重构） ----------
+ 原则：手机不得大于桌面（旧档 body 15/card 16/metric 24 比桌面大，
+ 导致拥挤与换行）。正文档与桌面一致保可读性（12/13/14），
+ 仅大指标与标题收一号适配窄屏：title 20 / display 24 / hero 28。
+ 只覆盖 token 值，组件规则不动（同一套规则跟随变量自动生效）。 */
 @media (max-width: 760px), (orientation: landscape) and (max-height: 480px) {
   :root {
-    --font-size-caption: 13px;
-    --font-size-secondary: 14px;
-    --font-size-body: 15px;
-    --font-size-card: 16px;
-    --font-size-metric: 24px;
-    --font-size-display: 28px;
-    --font-size-hero: 32px;
+    --font-size-title: 20px;
+    --font-size-display: 24px;
+    --font-size-hero: 28px;
   }
 }
 

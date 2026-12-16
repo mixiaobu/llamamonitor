@@ -110,7 +110,7 @@
   overflow-wrap: anywhere;
 }
 .stat-value.large {
-  font-size: 28px; /* 介于 mid(22) 与 display(32)：关键摘要值 */
+  font-size: var(--font-size-display); /* 关键摘要值（1.3.10：与 display 同档） */
 }
 .stat-value.small {
   font-size: var(--font-size-body);
@@ -461,7 +461,7 @@
   color: var(--text-secondary);
   border-radius: var(--radius-small);
   cursor: pointer;
-  font-size: 15px;
+  font-size: var(--font-size-card);
   line-height: 1;
 }
 .infobar .infobar-close:hover {

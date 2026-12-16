@@ -7,6 +7,42 @@
 > 互相视为"不同系列"：安装器降级保护按数值比较（1.0.0 > 0.13.x），从 1.0.0 安装
 > 0.13.x 会被识别为降级并拒绝（实测行为，非缺陷）。
 
+## [1.3.10] - 2026-12-16
+
+**字体体系重设计 + 全页面排版精修 + README 精简**：统一字号/字重/行高体系
+（token 化，收敛零散硬编码与过度加粗），8 页面 × 9 视口档（含浅色主题）复扫精修；
+README 精简为面向用户的一分钟介绍，技术内容迁移 docs 目录。
+
+### 变更
+- **字号体系**（`static/css/tokens.css`）：主 token 重排为 micro 11 / caption 12 /
+  body 14 / secondary 13 / card 14 / subtitle 16 / title 22 / metric 20 /
+  display 26 / hero 30；手机端仅降 title/display/hero（20/24/28），其余档与桌面
+  一致——修复"手机字号大于桌面"；未使用整体 CSS zoom/scale。
+- **硬编码字号收敛**（layout/components/pages/mobile.css）：34/32/28/18/15/11px
+  等零散字号替换为 token；`.section-title`、`.sh-title`、`.hero-num` 字重 700→600，
+  减少粗体堆叠让层级更自然。
+- **README 精简**（README.md）：仅保留介绍 / 核心功能 / 真实界面截图 / 下载地址 /
+  快速使用 / 开发命令 / 文档链接 / 许可；配置、数据可靠性、设置页、Windows 集成
+  细节迁移至 `docs/CONFIG_GUIDE.md`、`docs/DATA_RELIABILITY.md`、
+  `docs/SETTINGS_GUIDE.md`、`docs/WINDOWS_INTEGRATION.md`；新增 MIT `LICENSE`。
+
+### 修复
+- **概览推理状态 1000~1600 视口折行**（`static/css/pages.css`）：6 列单元 150~220px
+  下 26px 主指标 + 单位必然断行（实测 1000×650 "143.5 tok/s"、1366×768
+  "49.73K / 1.05M" 断两行）；`.ov-inference-grid` 断点 988→1700（<1700 三列），
+  `.ov-host-grid`/`.ov-integrity-grid` 988→1240。
+- **Strata 请求生命周期事件显示"未知事件"**（`server.py`）：raw event type
+  `strata_request_event` 不在 `EVENT_PRESENTATION`，历史页与 CSV 导出中
+  first_token/admitted 等事件全部显示"未知事件"；新增按 details.event 的中文
+  子标题（请求排队/请求准入/首引擎 Token 生成/请求完成/请求取消/请求错误/
+  请求拒绝/请求超时），未知值回退通用标题不崩；`/api/events` 展示层与 CSV
+  导出两条路径同步生效。
+
+### 验证
+- 截图矩阵 9 视口 × 8 页（深色）+ 2 视口 × 8 页（浅色）共 88 张全页截图：
+  无横向溢出、无 console 错误、无未捕获异常（`_live_test/audit1310_shots.py`）。
+- 全量 unittest 回归通过（842+ 用例）。
+
 ## [1.3.9] - 2026-12-16
 
 **高 DPI 跨屏清晰度 + 第二轮全页面排版审计精修**：修复图表与桌面窗口在

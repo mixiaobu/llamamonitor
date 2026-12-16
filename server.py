@@ -2393,10 +2393,16 @@ def build_app(
                          "source", "detail", "severity", "raw_event_type"])
         for r in all_rows:
             et = r["event_type"]
-            pres = EVENT_PRESENTATION.get(et)
-            title = pres[0] if pres else "未知事件"
-            cat = pres[1] if pres else "其它"
-            sev = pres[2] if (pres and pres[2] is not None) else (r.get("severity") or "info")
+            if et == "strata_request_event":
+                ev_label = _STRATA_REQUEST_EVENT_LABELS.get(
+                    (r.get("details") or {}).get("event"))
+                title = ev_label or "Strata 请求事件"
+                cat, sev = "服务", (r.get("severity") or "info")
+            else:
+                pres = EVENT_PRESENTATION.get(et)
+                title = pres[0] if pres else "未知事件"
+                cat = pres[1] if pres else "其它"
+                sev = pres[2] if (pres and pres[2] is not None) else (r.get("severity") or "info")
             try:
                 detail = json.dumps(r.get("details") or {}, ensure_ascii=False)
             except Exception:
@@ -3477,6 +3483,8 @@ def build_app(
         "strata_model_loaded": ("Strata 模型加载完成", "服务", "info"),
         "strata_state_changed": ("Strata 服务状态变化", "服务", None),
         "strata_instance_changed": ("Strata 累计周期变化（服务重启）", "服务", "info"),
+        # Strata 请求生命周期（raw=strata_request_event）：标题按 details.event 细化
+        "strata_request_event": ("Strata 请求事件", "服务", None),
         # 应用（LlamaMonitor 生命周期）
         "monitor_start": ("LlamaMonitor 已启动", "应用", "info"),
         "monitor_stop": ("LlamaMonitor 已停止", "应用", "info"),
@@ -3514,6 +3522,19 @@ def build_app(
         "update_backup_failed": ("更新前备份失败", "更新", "error"),
         "update_success": ("更新完成", "更新", "success"),
     }
+    # strata_request_event 的中文子标题：按 details.event 取值；
+    # 未知 event 值回退通用标题（§145 未知安全，不崩不假造）。
+    _STRATA_REQUEST_EVENT_LABELS: dict[str, str] = {
+        "queued": "请求排队",
+        "admitted": "请求准入",
+        "first_token": "首引擎 Token 生成",
+        "finished": "请求完成",
+        "cancelled": "请求取消",
+        "errored": "请求错误",
+        "rejected": "请求拒绝",
+        "timeout": "请求超时",
+    }
+
     # category -> raw event_type 集合（供后端 category 过滤）
     _EVENT_CATEGORY_TYPES: dict[str, list[str]] = {}
     for _etype, (_t, _cat, _sv) in EVENT_PRESENTATION.items():
@@ -3564,11 +3585,17 @@ def build_app(
 
         def _present(r: dict) -> dict:
             et = r["event_type"]
-            pres = EVENT_PRESENTATION.get(et)
-            if pres is not None:
-                title, category_name, sev_override = pres
+            if et == "strata_request_event":
+                ev_label = _STRATA_REQUEST_EVENT_LABELS.get(
+                    (r.get("details") or {}).get("event"))
+                title = ev_label or "Strata 请求事件"
+                category_name, sev_override = "服务", None
             else:
-                title, category_name, sev_override = "未知事件", "其它", None
+                pres = EVENT_PRESENTATION.get(et)
+                if pres is not None:
+                    title, category_name, sev_override = pres
+                else:
+                    title, category_name, sev_override = "未知事件", "其它", None
             sev = sev_override if sev_override is not None else r.get("severity") or "info"
             return {
                 "id": r.get("id"),

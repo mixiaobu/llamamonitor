@@ -78,7 +78,7 @@ table.table-full th {
 }
 .section-title {
   font-size: var(--font-size-subtitle);
-  font-weight: var(--font-weight-bold);
+  font-weight: var(--font-weight-semibold);
   margin: 0;
 }
 .caption {
