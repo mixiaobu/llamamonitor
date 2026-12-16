@@ -1,5 +1,5 @@
 r"""
-update_service.py — LlamaMonitor 安全更新子系统（Phase 13）。
+update_service.py — TokenMonitor 安全更新子系统（Phase 13）。
 
 信任链（详见 docs/UPDATE_SECURITY.md）：
     LlamaMonitor.exe 内置 Ed25519 公钥（update_keys.py）

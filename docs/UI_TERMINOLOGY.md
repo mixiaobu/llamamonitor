@@ -1,9 +1,20 @@
 # UI 术语字典（唯一术语来源）
 
 > **状态**：Phase 16F（LlamaMonitor 1.0 Final Terminology Audit）已执行并冻结。
-> 本文件是 LlamaMonitor 前端（`static/`）所有用户可见文案的**唯一术语来源**。
+> 本文件是 TokenMonitor 前端（`static/`）所有用户可见文案的**唯一术语来源**。
 > 任何新增/修改 UI 文案都必须先对齐本表；被本表「废弃」的术语禁止重新引入。
 > 回归防护：`tests/test_ui_terminology.py`（扫描 `static/index.html` + `static/js/*.js`）。
+
+> **1.4.0 品牌与新页术语**：1.4.0 起产品品牌由 LlamaMonitor 更名为 **TokenMonitor**
+> （Phase 16F 审计等历史快照保留旧名原文；数据目录 / 注册表值名 / 安装包产物
+> 文件名因自动更新兼容仍用 LlamaMonitor）。用户可见映射同步更新：
+> monitor_start/stop/restart → "TokenMonitor 启动/停止/重启"，缺口表"应用"来源、
+> 设置页描述、退出弹窗、托盘、关于页均用 TokenMonitor。
+> "性能分析"页新增术语（导航标签遵循主导航两字规范，取 **分析**）：
+> **性能分析**（页标题）、**配置档案**（配置指纹档案，按指纹去重）、
+> **请求历史**（请求级长期历史：Decode/首 Token/排队/Draft Token 接受率/缓存命中率）、
+> **对比**（至多两份档案，只列值不同键与单侧缺失键）、**性能报告**（Markdown 导出）。
+> 详见 docs/PERF_ANALYSIS.md。
 
 **范围与边界**
 - 仅约束前端展示层（label / 标题 / tooltip / toast / 事件名 / 图表图例）。
@@ -16,7 +27,7 @@
 
 ## 1. Token 语义（派生指标 vs 原始指标）
 
-llama.cpp 只上报**增量原始指标**（`prompt_tokens_total` / `prompt_tokens_cached_total` / `tokens_predicted_total`）。下表「派生指标」由 LlamaMonitor 计算，**不是** llama.cpp 官方 metric，tooltip 必须标注「派生指标」。
+llama.cpp 只上报**增量原始指标**（`prompt_tokens_total` / `prompt_tokens_cached_total` / `tokens_predicted_total`）。下表「派生指标」由 TokenMonitor 计算，**不是** llama.cpp 官方 metric，tooltip 必须标注「派生指标」。
 
 | 旧术语（废弃） | 新术语（唯一） | 公式 | 类型 | 语义 |
 |---|---|---|---|---|
@@ -81,8 +92,8 @@ llama.cpp 只上报**增量原始指标**（`prompt_tokens_total` / `prompt_toke
 | 覆盖率（裸词） | **采集覆盖率** | tooltip：衡量监控数据**时间完整性**，**不代表 Token 统计精度** |
 | Token 丢失？（带问号） | **Token 可能缺失** | 是/否，不带问号 |
 | 开始/结束/时长（表头） | **开始时间 / 结束时间 / 持续时间** | 缺口表 |
-| 缺口来源 LLM/应用/GPU | **llama.cpp / LlamaMonitor / GPU 采集** | 来源映射 |
-| 缺口原因 服务器离线/监控重启/系统睡眠/无效指标 | **llama-server 不可达 / LlamaMonitor 重启 / 系统休眠 / 采集异常** | 原因映射（禁内部枚举） |
+| 缺口来源 LLM/应用/GPU | **llama.cpp / TokenMonitor / GPU 采集** | 来源映射 |
+| 缺口原因 服务器离线/监控重启/系统睡眠/无效指标 | **llama-server 不可达 / TokenMonitor 重启 / 系统休眠 / 采集异常** | 原因映射（禁内部枚举） |
 
 ## 7. 事件（监控事件列表）
 
@@ -90,9 +101,9 @@ llama.cpp 只上报**增量原始指标**（`prompt_tokens_total` / `prompt_toke
 
 | event_type（内部，保留） | 展示文案（唯一） |
 |---|---|
-| monitor_start | LlamaMonitor 启动 |
-| monitor_stop | LlamaMonitor 停止 |
-| monitor_restart_gap / monitor_restart | LlamaMonitor 重启 |
+| monitor_start | TokenMonitor 启动 |
+| monitor_stop | TokenMonitor 停止 |
+| monitor_restart_gap / monitor_restart | TokenMonitor 重启 |
 | server_online | llama-server 已连接 |
 | server_offline | llama-server 连接中断 |
 | metrics_valid | 指标有效 |
@@ -111,7 +122,7 @@ llama.cpp 只上报**增量原始指标**（`prompt_tokens_total` / `prompt_toke
 ### 8.1 llama-server
 | 旧 | 新 | 说明 |
 |---|---|---|
-| 服务器（卡标题） | **llama-server** | desc：配置 llama-server 监控端点。LlamaMonitor 仅通过 HTTP GET 读取指标数据，不代理或修改推理请求。 |
+| 服务器（卡标题） | **llama-server** | desc：配置 llama-server 监控端点。TokenMonitor 仅通过 HTTP GET 读取指标数据，不代理或修改推理请求。 |
 | 基础地址（…不要包含 metrics 路径） | **llama-server 地址** | desc 改为"…不含指标路径。" |
 | Metrics 路径 | **指标端点路径** | 例如 /metrics |
 | 连接超时（秒。） | **连接超时** | desc：请求超时时间（秒）。 |
@@ -132,7 +143,7 @@ llama.cpp 只上报**增量原始指标**（`prompt_tokens_total` / `prompt_toke
 ### 8.4 GPU
 | 旧 | 新 |
 |---|---|
-| GPU desc（Windows NVIDIA 只读监控…） | **通过 NVIDIA nvidia-smi 读取 GPU 状态。LlamaMonitor 仅采集监控数据，不修改 GPU 配置。** |
+| GPU desc（Windows NVIDIA 只读监控…） | **通过 NVIDIA nvidia-smi 读取 GPU 状态。TokenMonitor 仅采集监控数据，不修改 GPU 配置。** |
 | 轮询间隔（GPU） | **GPU 采集间隔** |
 | 历史保留 | **GPU 实时采样保留时长** |
 | 检测到的 GPU（不勾选=…） | **监控的 GPU**（desc：未选择时监控所有已检测到的 GPU。） |
@@ -182,7 +193,7 @@ llama.cpp 只上报**增量原始指标**（`prompt_tokens_total` / `prompt_toke
 | （读取 /metrics 端点…） | **仅通过 HTTP GET 读取 llama-server 指标数据进行监控，不代理或修改推理请求。** | 去 API 路径 |
 
 ## 10. 全局大小写 / 拼写规范
-- 保留英文写法（区分大小写）：**llama.cpp / llama-server / LlamaMonitor / KV Cache / Draft Token / Multi-Token / Speculative Decoding**。
+- 保留英文写法（区分大小写）：**llama.cpp / llama-server / TokenMonitor / KV Cache / Draft Token / Multi-Token / Speculative Decoding**。
 - **禁止**：`LLama` / `LLM server` / `llamacpp`（裸词，raw metric 名 `llamacpp:*` 仅允许出现在 tooltip「来源：」行）。
 - 中文用中文标点；数值与中文之间不加多余空格（单位除外，如 `tok/s`）。
 

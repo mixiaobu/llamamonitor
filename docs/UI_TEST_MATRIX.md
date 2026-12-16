@@ -164,6 +164,6 @@ CPU 降至 1.51%/core，验证了 UI-024 隐藏降频。
 ### 13.3 中文化范围
 
 - 专有名词保留：llama.cpp、GPU、MTP、TPS、Token、KV 缓存、nvidia-smi、SQLite WAL、
-  Ed25519、SHA-256、Release、CSV、UUID、PCIe、SM 时钟、GitHub、Windows、LlamaMonitor。
+  Ed25519、SHA-256、Release、CSV、UUID、PCIe、SM 时钟、GitHub、Windows、TokenMonitor。
 - 动态文案来源：formatters（相对时间）/ components（状态词 + modal）/ charts（空态 + 图例）/
   app（离线 InfoBar + 数据质量 + 缺口 + GPU kv + 能耗 + 范围）/ settings（toast + kv + modal）。

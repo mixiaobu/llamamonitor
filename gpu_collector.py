@@ -139,7 +139,7 @@ _NVM_COLUMNS = 20
 def find_nvidia_smi() -> Path | None:
     """
     查找 nvidia-smi：先 PATH（shutil.which），再驱动标准安装路径。
-    找不到返回 None（GPU Monitor unavailable，LlamaMonitor 本身继续正常运行）。
+    找不到返回 None（GPU Monitor unavailable，TokenMonitor 本身继续正常运行）。
     """
     found = shutil.which("nvidia-smi")
     if found:

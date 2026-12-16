@@ -1,4 +1,4 @@
-# LlamaMonitor 架构（线程边界 / async 事件循环 / 数据库访问 / 生命周期 ownership）
+# TokenMonitor 架构（线程边界 / async 事件循环 / 数据库访问 / 生命周期 ownership）
 
 > Phase 14 产物。目的：明确**谁创建资源、谁负责关闭、谁依赖谁**，供审计对照。
 > 与代码逐行一致（1.1.1 基线；1.1 新增 System / llama Runtime / HardwareSensorBridge
@@ -16,7 +16,7 @@ LlamaMonitor.exe（或 python desktop.py）
    │   3. AppLifecycle（shutdown 状态机，幂等 request_stop）
    │   4. UiCommandDispatcher（线程：UI 命令串行队列）
    │   5. ShowWindowListener / ShutdownListener（线程：Named Event 监听）
-   │   6. 端口防御（已有 LlamaMonitor 占端口 -> 打开浏览器+对话框退出）
+   │   6. 端口防御（已有 TokenMonitor 占端口 -> 打开浏览器+对话框退出）
    │   7. Database（懒连接，此时尚未 _connect）
    │   8. build_collector(cfg, db)（MetricsCollector + GpuCollector）
    │   9. build_app(...) + run_uvicorn_in_thread()（线程：uvicorn 事件循环）

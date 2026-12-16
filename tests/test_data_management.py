@@ -199,7 +199,7 @@ class DataManagementTests(unittest.TestCase):
             # BOM（UTF-8 with BOM，Windows Excel 直接打开不乱码）
             self.assertTrue(body.startswith(b"\xef\xbb\xbf"))
             # 文件名格式
-            self.assertRegex(filename, r"^LlamaMonitor_daily_\d{8}_\d{6}\.csv$")
+            self.assertRegex(filename, r"^TokenMonitor_daily_\d{8}_\d{6}\.csv$")
             text = body.decode("utf-8-sig")
             rows = list(csv.reader(io.StringIO(text)))
             header = rows[0]

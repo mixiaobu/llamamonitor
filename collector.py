@@ -85,7 +85,7 @@ CORE_COUNTERS = (
 # （1.3.0：定义下沉到共享 gap_tracker.GapTracker，两个推理后端采集器共用）
 
 # AUDIT-DATA-003：/metrics 响应大小上限（16 MB）。正常 llama-server 的 /metrics
-# 只有几 KB；超过即视为异常响应（防御性上限），按离线处理，保护 LlamaMonitor 内存。
+# 只有几 KB；超过即视为异常响应（防御性上限），按离线处理，保护 TokenMonitor 内存。
 MAX_METRICS_BYTES = 16 * 1024 * 1024
 
 # 1.3.3：/slots 响应大小上限（防御性；正常几十 slot * 几 KB 字段）
@@ -447,7 +447,7 @@ class MetricsCollector:
         测试中可用同名属性覆盖此方法来注入固定文本。
 
         AUDIT-DATA-003：流式读取 + MAX_METRICS_BYTES 上限——原 `response.text` 无大小
-        限制，异常 metrics server 一次返回数 GB 会把 LlamaMonitor 内存打爆。
+        限制，异常 metrics server 一次返回数 GB 会把 TokenMonitor 内存打爆。
         """
         now_wall = self.clock.now()
         now_mono = self.clock.monotonic()

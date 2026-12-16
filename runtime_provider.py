@@ -1,7 +1,7 @@
 """
 runtime_provider.py — Runtime Provider 识别层（1.3.0）
 
-一个 LlamaMonitor 实例监控一个推理服务；用户可在 llama.cpp 与 Strata 间
+一个 TokenMonitor 实例监控一个推理服务；用户可在 llama.cpp 与 Strata 间
 切换（设置 → 连接 → 推理后端：自动检测 / llama.cpp / Strata）。
 
 识别规则（§8/§9）——只用 GET，绝不调用任何控制接口：

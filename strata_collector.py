@@ -2,7 +2,7 @@
 strata_collector.py — Strata 推理后端采集器（1.3.0）
 
 与 collector.py（llama.cpp）同级的第二推理后端采集器：
-- 同一个 LlamaMonitor 实例监控一个推理服务（provider 由配置/自动识别决定）；
+- 同一个 TokenMonitor 实例监控一个推理服务（provider 由配置/自动识别决定）；
 - 统一落库口径：规范化 Token 写入同一套 daily_usage / live_samples
   （列语义与 llama.cpp 完全一致：prompt_tokens=实际计算 Prompt、
   cached_tokens=缓存复用、output_tokens=生成），Counter Baseline 按
@@ -54,6 +54,8 @@ import asyncio
 import json
 import logging
 import sys
+
+import strata_perf
 
 import httpx
 
@@ -247,6 +249,11 @@ class StrataCollector:
         self._telemetry_received_mono: float | None = None  # 本地 monotonic 接收时刻（§27）
         self._telemetry_sampled_at: float | None = None     # 远端 sampled_at（Unix 秒）
         self._telemetry_schema_error: str | None = None
+        # 1.4.0 性能参数追踪：配置指纹缓存 / 请求排队时刻映射 / 清理节拍
+        self._perf_last_fp: str | None = None
+        self._perf_last_pid: int | None = None
+        self._perf_queue: dict[str, tuple[float, float | None]] = {}
+        self._perf_prune_next: float = 0.0
         self._last_schema_error_logged: str | None = None
         self._counter_tracker = OutputCounterTracker()
         self._event_tracker = RequestEventTracker()
@@ -662,6 +669,8 @@ class StrataCollector:
             self._pending_sample = None
             normalized, metrics, now_wall, now_mono = pending
             self._persist_valid_sample(normalized, metrics, now_wall, now_mono)
+            # 1.4.0：性能参数档案 + 请求级历史落库（WARM 节奏；失败不中断采集）
+            self._persist_perf(metrics, now_wall)
         # 1.3.6：Telemetry 事件缓冲落库（§16/§28：已按 instance.id+seq 去重，
         # 不会每秒重复写入；同步 DB 写只发生在 WARM 轮，不进实时发布路径）
         if self._pending_events:
@@ -673,6 +682,88 @@ class StrataCollector:
                 for e in events:
                     self._record_event("strata_request_event", "info", "strata",
                                        e, now)
+
+    # ---- 1.4.0 性能参数追踪（配置档案 + 请求级历史）----
+
+    def _note_perf_queue(self, view: dict) -> None:
+        """
+        维护 request_id → (queued_at, admitted_at) 映射（telemetry activity
+        事件：queued/admitted），供 /metrics.requests 行的 queue_s 使用。
+        有界：最多保留 512 条（事件按 seq 到达，dict 插入序=时间序）。
+        """
+        act = view.get("activity") or {}
+        events = act.get("events") if isinstance(act, dict) else None
+        if not isinstance(events, list) or not events:
+            return
+        q = self._perf_queue
+        for ev in events:
+            if not isinstance(ev, dict):
+                continue
+            rid = ev.get("request_id")
+            at = ev.get("at")
+            if not isinstance(rid, str) or not isinstance(at, (int, float)):
+                continue
+            name = ev.get("event")
+            if name == "queued":
+                q[rid] = (float(at), None)
+            elif name == "admitted":
+                prev = q.get(rid)
+                if prev is not None:
+                    q[rid] = (prev[0], float(at))
+        if len(q) > 512:
+            for rid in list(q.keys())[: len(q) - 512]:
+                del q[rid]
+
+    def _persist_perf(self, metrics: dict | None, now_wall: float) -> None:
+        """
+        WARM 轮性能落库：
+        1. 配置档案：指纹变化 → perf_config_profiles upsert（同指纹只更 last_seen）；
+        2. 请求级历史：/metrics.requests[] → perf_requests（INSERT OR IGNORE 去重），
+           profile_id 按 start_ts 回退映射（配置改回旧参数时落回同一档案行）；
+        3. 保留策略：每小时清理一次超过 perf.retention_days 的记录。
+        任何失败只记日志，不中断采集。
+        """
+        if self.db is None or not isinstance(metrics, dict):
+            return
+        try:
+            reqs = [r for r in (metrics.get("requests") or []) if isinstance(r, dict)]
+            earliest = None
+            for r in reqs:
+                t = r.get("time")
+                if isinstance(t, (int, float)) and not isinstance(t, bool):
+                    earliest = t if earliest is None else min(earliest, t)
+            cfg = strata_perf.extract_config(metrics)
+            if cfg:
+                fp = strata_perf.config_fingerprint(cfg)
+                if fp != self._perf_last_fp:
+                    self._perf_last_pid = self.db.record_perf_config(
+                        self.server_id, fp, cfg,
+                        cfg.get("model"), cfg.get("engine_version"), now_wall,
+                        first_seen=earliest)
+                    self._perf_last_fp = fp
+            instance_id = "unknown"
+            inst = (self._telemetry or {}).get("instance") or {}
+            if isinstance(inst.get("id"), str):
+                instance_id = inst["id"]
+            qmap = {rid: (adm - queued) for rid, (queued, adm)
+                    in self._perf_queue.items() if adm is not None}
+            for req in reqs[-200:]:
+                row = strata_perf.request_row(
+                    req, server_id=self.server_id, instance_id=instance_id,
+                    queue_map=qmap)
+                if row is None:
+                    continue
+                start = row.get("start_ts")
+                row["profile_id"] = (
+                    self.db.get_perf_config_profile_at(self.server_id, start)
+                    if start is not None else None)
+                self.db.record_perf_request(row)
+            if now_wall >= self._perf_prune_next:
+                self._perf_prune_next = now_wall + 3600.0
+                days = float(getattr(self.config.perf, "retention_days", 180))
+                self.db.prune_perf_requests(now_wall - days * 86400.0)
+        except Exception:
+            logger.warning("性能参数落库失败（本轮跳过，不中断采集）", exc_info=True)
 
     async def _poll_status(self) -> None:
         """WARM：/status（5s 节流；辅助源，失败保留上一轮值——故障隔离）。"""
@@ -810,6 +901,7 @@ class StrataCollector:
         self._telemetry_received_mono = now_mono   # 本地接收时刻（§27：Age 优先 monotonic）
         self._telemetry_sampled_at = view.get("sampled_at")
         self.endpoint_ok["telemetry"] = True
+        self._note_perf_queue(view)
 
         # ---- 生命周期识别（§25）----
         inst = view.get("instance") or {}

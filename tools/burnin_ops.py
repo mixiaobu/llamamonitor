@@ -182,7 +182,7 @@ def tray_hide_show(n: int, rounds: int) -> None:
     log(f"=== tray hide/show x{rounds} (WM_CLOSE hide + named-event show) ===")
     for i in range(rounds):
         # hide：向主窗口发 WM_CLOSE（被 _on_closing 拦截 -> 隐藏，监控继续）
-        hwnd = user32.FindWindowW(None, "LlamaMonitor")
+        hwnd = user32.FindWindowW(None, "TokenMonitor")
         if hwnd:
             user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
             time.sleep(2.5)

@@ -1,5 +1,5 @@
 /* ============================================================
- LlamaMonitor — Charts, 
+ TokenMonitor — Charts, 
  ECharts 统一管理：
  - 单一主题对象（dark/light，与 tokens 同步）；
  - 语义颜色集中管理（全应用同一映射）；
@@ -383,7 +383,7 @@
     var p = pal(), col = colors();
     var hasData = rows && rows.length > 0;
     setEmpty(containerId, !hasData, "暂无历史",
-      "LlamaMonitor 将在采集指标时开始建立用量历史。");
+      "TokenMonitor 将在采集指标时开始建立用量历史。");
     if (!hasData) return;
     var bw = barWidthFor(rows.length);
     c.setOption({

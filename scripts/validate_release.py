@@ -14,7 +14,7 @@ validate_release.py — Release 产物验证（Phase 12，§88/§87）。
 5. Installer EXE 存在且非 0 长度；
 6. EXE PE 版本资源：FileDescription / ProductName / ProductVersion /
    FileVersion（x.y.z.0 形式）与 version.py 一致（版本一致性，§87）；
-7. `LlamaMonitor.exe --version` 输出 `LlamaMonitor <version>` 且退出码 0
+7. `LlamaMonitor.exe --version` 输出 `TokenMonitor <version>` 且退出码 0
    （在临时 LOCALAPPDATA 下运行，不碰真实数据）。
 
 用法：python scripts/validate_release.py [release_dir] [version]
@@ -125,8 +125,8 @@ def check_pe_metadata(exe: Path, version: str) -> list[str]:
         return ["(skip) PE metadata check needs Windows"]
     expected_filever = version + ".0"
     checks = {
-        "FILEDESC": ("LlamaMonitor", "FileDescription"),
-        "PRODUCTNAME": ("LlamaMonitor", "ProductName"),
+        "FILEDESC": ("TokenMonitor", "FileDescription"),
+        "PRODUCTNAME": ("TokenMonitor", "ProductName"),
         "PRODUCTVERSION": (version, "ProductVersion"),
     }
     for sub, (expected, label) in checks.items():
@@ -254,7 +254,7 @@ def validate_release(release_dir: str | Path, version: str) -> list[str]:
             # 解码未定义字节抛 UnicodeDecodeError。
             got = (proc.stdout or b"").decode("utf-8", "replace").strip()
             err = (proc.stderr or b"").decode("utf-8", "replace").strip()
-            expected = f"LlamaMonitor {version}"
+            expected = f"TokenMonitor {version}"
             if proc.returncode != 0:
                 failures.append(f"--version exit code {proc.returncode}: {err[:200]}")
             elif expected not in got:

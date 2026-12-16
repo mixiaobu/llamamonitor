@@ -350,12 +350,12 @@ def request_shutdown(
             return 0
         # 有存活实例持有：请求优雅退出，然后等 Mutex 释放
         notify_shutdown(name=event_name)
-        logger.info("已请求运行中的 LlamaMonitor 优雅退出，等待最多 %.0fs ...", timeout)
+        logger.info("已请求运行中的 TokenMonitor 优雅退出，等待最多 %.0fs ...", timeout)
         result = _WaitForSingleObject(handle, int(timeout * 1000))
         if result in (WAIT_OBJECT_0, WAIT_ABANDONED):
-            logger.info("LlamaMonitor 已退出（Mutex 已释放）")
+            logger.info("TokenMonitor 已退出（Mutex 已释放）")
             return 0
-        logger.warning("等待 %.0fs 后 LlamaMonitor 仍在运行", timeout)
+        logger.warning("等待 %.0fs 后 TokenMonitor 仍在运行", timeout)
         return 1
     finally:
         _CloseHandle(handle)

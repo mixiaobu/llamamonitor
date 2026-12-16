@@ -7,6 +7,44 @@
 > 互相视为"不同系列"：安装器降级保护按数值比较（1.0.0 > 0.13.x），从 1.0.0 安装
 > 0.13.x 会被识别为降级并拒绝（实测行为，非缺陷）。
 
+## [1.4.0] - 2026-12-16
+
+**品牌更名 TokenMonitor + 性能分析页**：产品品牌由 LlamaMonitor 更名为
+TokenMonitor（自动更新链与既有数据完全兼容）；新增"性能分析"页：配置档案
+自动归档、请求级性能历史、双档案参数对比、Markdown 性能报告导出。
+
+### 变更
+- **品牌更名**（全部用户可见文本）：应用名、窗口标题、系统托盘、About、
+  退出确认弹窗、设置保存提示、事件来源（"TokenMonitor 启动/停止/重启"）、
+  PE 文件信息（FileDescription/ProductName=`TokenMonitor`、
+  Company=`TokenMonitor Project`）、`--version` 输出、开始菜单快捷方式名、
+  README 与文档显示名。
+- **兼容性保留**（自动更新/升级链与既有数据不受影响）：安装包文件名
+  `LlamaMonitor-Setup-<版本>-win-x64.exe`、Portable ZIP
+  `LlamaMonitor-<版本>-win-x64.zip`、应用内可执行 `LlamaMonitor.exe`、
+  数据目录 `%LOCALAPPDATA%\LlamaMonitor`、注册表自启动值名 `LlamaMonitor`、
+  单实例互斥量、AppId/卸载键 GUID、GitHub 仓库地址、Python 包名
+  `llamamonitor`。历史审计报告/发布说明/测试记录中的旧名原文保留。
+
+### 新增
+- **性能分析页**（导航新入口；`static/js/perf.js` + `strata_perf.py` +
+  `db.py` 两张新表 + `server.py` `/api/perf/*`）：
+  - **配置档案**：从 Strata 遥测采样自动归档生效推理参数（采样参数→
+    数值规范化→指纹去重），展示采样次数/首次-最近时间/生效窗口；
+    档案名称与备注可编辑（`PUT /api/perf/configs/{id}/meta`，仅 loopback）。
+  - **请求级性能历史**：每请求 Decode tok/s、首 Token 延迟、排队时间、
+    草稿接受率、缓存命中率、输出/新增 Token；按服务器/时间窗（24h/7d/30d/
+    全部）/配置档案筛选，分页 JSON + 全量 CSV 导出。
+  - **双档案对比**：勾选两份档案对比参数差异（只列两份档案都声明过且值
+    不同的键 + 单侧缺失键，中文显示名）。
+  - **性能报告**：一键生成 Markdown 报告（配置档案清单 + 按档案分组的
+    请求聚合表）并导出 `tokenmonitor-perf-report-<日期>.md`。
+- **数据库 schema v10**：`perf_config_profiles`（配置指纹档案）与
+  `perf_requests`（请求级长期历史，去重键 server+instance+request）；
+  旧库自动迁移，历史数据不变。
+- **测试**：`tests/test_perf.py` 35 例（参数提取/规范化/指纹/请求行去重/
+  端点筛选/CSV/报告口径）。
+
 ## [1.3.10] - 2026-12-16
 
 **字体体系重设计 + 全页面排版精修 + README 精简**：统一字号/字重/行高体系

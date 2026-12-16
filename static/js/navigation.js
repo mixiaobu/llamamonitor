@@ -1,5 +1,5 @@
 /* ============================================================
- LlamaMonitor — Navigation
+ TokenMonitor — Navigation
  NavigationView 控制器：
  - showPage(name)：切换 .active + aria-current；
  - 页面生命周期：showPage 时调用注册的 onShow 钩子（懒初始化图表、

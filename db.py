@@ -93,8 +93,10 @@ DB_HEALTH_PROTECTIVE = (DB_HEALTH_CORRUPT, DB_HEALTH_UNAVAILABLE, DB_HEALTH_INCO
 #       gpu_samples 高级遥测列扩展）；
 # v6 = 1.2.2（gpu_samples 高级遥测）；v7 = 1.3.0（daily_usage_by_source 来源级统计）；
 # v8 = 1.3.2（latency_histogram 延迟直方图 delta + strata_hardware 后端硬件采样）
+# v9 = 1.3.7（data_gaps 完全重复行清理）
+# v10 = 1.4.0（perf_config_profiles 配置指纹档案 + perf_requests 请求级长期历史）
 # 版本机制见 _connect/_migrate
-CURRENT_SCHEMA_VERSION = 9
+CURRENT_SCHEMA_VERSION = 10
 
 # live_samples 默认保留时长：48 小时（实际值来自配置 collector.live_retention_hours）
 LIVE_SAMPLE_RETENTION_SECONDS = 48 * 3600
@@ -542,6 +544,88 @@ def _migrate_v7_to_v8(conn: sqlite3.Connection) -> None:
         logger.warning("写入 migration 事件失败（不影响迁移本身）", exc_info=True)
 
 
+def _migrate_v9_to_v10(conn: sqlite3.Connection) -> None:
+    """
+    v9 -> v10（1.4.0 性能参数追踪）：新增两张**追加/幂等**表。
+
+    - perf_config_profiles：性能配置指纹档案。fingerprint = 规范化生效参数
+      （模型/引擎版本/MTP/KV/Prefill/专家缓存/并发/会话缓存/静态硬件）的
+      sha256；同一 (server_id, fingerprint) 只一行（重复关联不新增记录），
+      first_seen/last_seen 记录生效窗口；name/note 用户可编辑。
+      瞬时指标（显存占用/GPU 利用率等）不入指纹。
+    - perf_requests：请求级长期历史。去重键 (server_id, instance_id,
+      request_id)；profile_id = 请求**开始时刻**生效的配置档案（无法确定
+      时 NULL=未知，不把历史请求归到当前配置）；只存统计字段，
+      不存请求正文/回答/思考内容/密钥。
+
+    幂等：IF NOT EXISTS / UNIQUE 键 + INSERT OR IGNORE；不 DROP、不 DELETE、
+    不动旧数据（旧库 daily_usage/monitor_events 等原样保留）。
+    """
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS perf_config_profiles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            server_id TEXT NOT NULL,
+            engine_kind TEXT NOT NULL DEFAULT 'strata',
+            fingerprint TEXT NOT NULL,
+            config_json TEXT NOT NULL,
+            model TEXT,
+            engine_version TEXT,
+            first_seen REAL NOT NULL,
+            last_seen REAL NOT NULL,
+            name TEXT,
+            note TEXT,
+            UNIQUE(server_id, fingerprint)
+        );
+        CREATE INDEX IF NOT EXISTS idx_perf_config_seen
+            ON perf_config_profiles (server_id, first_seen);
+
+        CREATE TABLE IF NOT EXISTS perf_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            server_id TEXT NOT NULL,
+            instance_id TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            profile_id INTEGER,
+            start_ts REAL,
+            end_ts REAL,
+            duration_s REAL,
+            finish TEXT,
+            gen INTEGER,
+            prompt_tokens INTEGER,
+            prompt_new INTEGER,
+            cached_tokens INTEGER,
+            output_tokens INTEGER,
+            engine_generated INTEGER,
+            prompt_ms REAL,
+            decode_ms REAL,
+            decode_tok_s REAL,
+            first_token_s REAL,
+            queue_s REAL,
+            drafts_offered INTEGER,
+            drafts_accepted INTEGER,
+            hit_rate REAL,
+            pcie_share REAL,
+            ram_blobs INTEGER,
+            file_blobs INTEGER,
+            file_mb REAL,
+            UNIQUE(server_id, instance_id, request_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_perf_requests_ts
+            ON perf_requests (server_id, start_ts);
+        CREATE INDEX IF NOT EXISTS idx_perf_requests_profile
+            ON perf_requests (profile_id);
+        """
+    )
+    try:
+        conn.execute(
+            "INSERT INTO monitor_events(timestamp, event_type, severity, source, details_json) "
+            "VALUES(?, 'migration', 'info', 'database', ?)",
+            (int(time.time()), _json_dumps({"from": 9, "to": 10})),
+        )
+    except Exception:
+        logger.warning("写入 migration 事件失败（不影响迁移本身）", exc_info=True)
+
+
 def _migrate_v8_to_v9(conn: sqlite3.Connection) -> None:
     """
     v8 -> v9（1.3.7 S6）：清理 data_gaps 历史重复行。
@@ -585,6 +669,7 @@ _MIGRATIONS: dict[int, object] = {
     6: _migrate_v6_to_v7,
     7: _migrate_v7_to_v8,
     8: _migrate_v8_to_v9,
+    9: _migrate_v9_to_v10,
 }
 
 
@@ -2236,6 +2321,186 @@ class Database:
             step = len(out) / max_points
             out = [out[int(i * step)] for i in range(max_points)]
         return out
+
+    # ---- 1.4.0 性能参数追踪：配置指纹档案 + 请求级长期历史 ----
+
+    def record_perf_config(self, server_id: str, fingerprint: str, config: dict,
+                           model: str | None, engine_version: str | None,
+                           now: float | None = None,
+                           first_seen: float | None = None) -> int | None:
+        """
+        配置档案 upsert：同 (server_id, fingerprint) 仅更新 last_seen，
+        **不新增重复记录**；返回 profile id。失败返回 None（不中断采集）。
+
+        `first_seen` 可选（默认 now）：调用方可传入更早的时刻（如本轮最早
+        请求的 start_ts），使"监控启动前已在生效"的配置也能覆盖到该时刻
+        之前完成的请求（get_perf_config_profile_at 的回退映射）。
+        """
+        conn = self._connect()
+        now = time.time() if now is None else now
+        first_seen = now if first_seen is None else min(first_seen, now)
+        cfg_json = _json_dumps(config)
+
+        def _do() -> int:
+            with conn:
+                row = conn.execute(
+                    "SELECT id FROM perf_config_profiles "
+                    "WHERE server_id = ? AND fingerprint = ?",
+                    (server_id, fingerprint)).fetchone()
+                if row:
+                    conn.execute(
+                        "UPDATE perf_config_profiles SET last_seen = ? WHERE id = ?",
+                        (now, row["id"]))
+                    return int(row["id"])
+                cur = conn.execute(
+                    "INSERT INTO perf_config_profiles(server_id, fingerprint, config_json, "
+                    "model, engine_version, first_seen, last_seen) VALUES(?,?,?,?,?,?,?)",
+                    (server_id, fingerprint, cfg_json, model, engine_version,
+                     first_seen, now))
+                return int(cur.lastrowid)
+
+        try:
+            with self._write_lock:
+                return self._tx_with_retry(_do, what="record_perf_config")
+        except Exception:
+            logger.warning("写入 perf_config_profiles 失败（本轮配置档案丢弃）", exc_info=True)
+            return None
+
+    def get_perf_config_profile_at(self, server_id: str, ts: float) -> int | None:
+        """ts 时刻生效的配置档案（first_seen <= ts 中最新者）；无法确定返回 None。"""
+        conn = self._connect()
+        row = conn.execute(
+            "SELECT id FROM perf_config_profiles WHERE server_id = ? AND first_seen <= ? "
+            "ORDER BY first_seen DESC LIMIT 1",
+            (server_id, ts)).fetchone()
+        return int(row["id"]) if row else None
+
+    def list_perf_configs(self, server_id: str | None = None) -> list[dict]:
+        """配置档案列表（first_seen 升序 = 变更历史顺序）。"""
+        conn = self._connect()
+        if server_id:
+            rows = conn.execute(
+                "SELECT * FROM perf_config_profiles WHERE server_id = ? "
+                "ORDER BY first_seen ASC", (server_id,)).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM perf_config_profiles ORDER BY first_seen ASC").fetchall()
+        return [dict(r) for r in rows]
+
+    def update_perf_config_meta(self, profile_id: int, name: str | None,
+                                note: str | None) -> None:
+        """编辑配置档案名称/备注（仅元数据，不动指纹与窗口）。"""
+        conn = self._connect()
+
+        def _do() -> None:
+            with conn:
+                conn.execute(
+                    "UPDATE perf_config_profiles SET name = ?, note = ? WHERE id = ?",
+                    (name, note, profile_id))
+
+        try:
+            with self._write_lock:
+                self._tx_with_retry(_do, what="update_perf_config_meta")
+        except Exception:
+            logger.warning("更新 perf_config_profiles 元数据失败", exc_info=True)
+
+    def record_perf_request(self, row: dict) -> bool:
+        """
+        请求级历史落库：去重键 (server_id, instance_id, request_id)，
+        INSERT OR IGNORE——同请求重复上报不新增/不覆盖。
+        返回 True 表示本轮新插入。失败返回 False（不中断采集）。
+        """
+        conn = self._connect()
+
+        def _do() -> bool:
+            with conn:
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO perf_requests("
+                    "server_id, instance_id, request_id, profile_id, start_ts, end_ts, "
+                    "duration_s, finish, gen, prompt_tokens, prompt_new, cached_tokens, "
+                    "output_tokens, engine_generated, prompt_ms, decode_ms, decode_tok_s, "
+                    "first_token_s, queue_s, drafts_offered, drafts_accepted, hit_rate, "
+                    "pcie_share, ram_blobs, file_blobs, file_mb) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    tuple(row.get(k) for k in (
+                        "server_id", "instance_id", "request_id", "profile_id",
+                        "start_ts", "end_ts", "duration_s", "finish", "gen",
+                        "prompt_tokens", "prompt_new", "cached_tokens", "output_tokens",
+                        "engine_generated", "prompt_ms", "decode_ms", "decode_tok_s",
+                        "first_token_s", "queue_s", "drafts_offered", "drafts_accepted",
+                        "hit_rate", "pcie_share", "ram_blobs", "file_blobs", "file_mb")))
+                return cur.rowcount > 0
+
+        try:
+            with self._write_lock:
+                return bool(self._tx_with_retry(_do, what="record_perf_request"))
+        except Exception:
+            logger.warning("写入 perf_requests 失败（本轮请求记录丢弃）", exc_info=True)
+            return False
+
+    def get_perf_requests(self, server_id: str | None, start_ts: float | None,
+                          end_ts: float | None, limit: int = 500,
+                          offset: int = 0,
+                          profile_id: int | None = None) -> list[dict]:
+        """请求级历史（start_ts 倒序；可选 server/窗口/配置档案筛选）。"""
+        conn = self._connect()
+        where, args = [], []
+        if server_id:
+            where.append("server_id = ?")
+            args.append(server_id)
+        if start_ts is not None:
+            where.append("start_ts >= ?")
+            args.append(start_ts)
+        if end_ts is not None:
+            where.append("start_ts <= ?")
+            args.append(end_ts)
+        if profile_id is not None:
+            where.append("profile_id = ?")
+            args.append(profile_id)
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        rows = conn.execute(
+            "SELECT * FROM perf_requests" + clause +
+            " ORDER BY start_ts DESC LIMIT ? OFFSET ?",
+            (*args, limit, offset)).fetchall()
+        return [dict(r) for r in rows]
+
+    def count_perf_requests(self, server_id: str | None, start_ts: float | None,
+                            end_ts: float | None,
+                            profile_id: int | None = None) -> int:
+        conn = self._connect()
+        where, args = [], []
+        if server_id:
+            where.append("server_id = ?")
+            args.append(server_id)
+        if start_ts is not None:
+            where.append("start_ts >= ?")
+            args.append(start_ts)
+        if end_ts is not None:
+            where.append("start_ts <= ?")
+            args.append(end_ts)
+        if profile_id is not None:
+            where.append("profile_id = ?")
+            args.append(profile_id)
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        return int(conn.execute(
+            "SELECT COUNT(*) FROM perf_requests" + clause, args).fetchone()[0])
+
+    def prune_perf_requests(self, before_ts: float) -> int:
+        """保留策略：删除 before_ts 之前的请求记录（返回删除行数）。"""
+        conn = self._connect()
+
+        def _do() -> int:
+            with conn:
+                cur = conn.execute(
+                    "DELETE FROM perf_requests WHERE start_ts < ?", (before_ts,))
+                return cur.rowcount
+
+        try:
+            with self._write_lock:
+                return int(self._tx_with_retry(_do, what="prune_perf_requests"))
+        except Exception:
+            logger.warning("清理 perf_requests 失败（下轮重试）", exc_info=True)
+            return 0
 
     def close(self) -> None:
         if self._conn is not None:

@@ -1,5 +1,5 @@
 """
-desktop.py — LlamaMonitor Windows 桌面入口（Phase 5~10）
+desktop.py — TokenMonitor Windows 桌面入口（Phase 5~10）
 
 启动流程（单进程，不留下后台 Python 进程）：
 1. 解析参数（--background / --url / --db / --interval）；
@@ -83,7 +83,7 @@ READY_POLL_SECONDS = 0.2
 # 优雅关闭每阶段等待预算（总计约 8~12s；超时记 WARNING 后继续，不无限等待）
 SHUTDOWN_TIMEOUT_SECONDS = 8.0
 
-WINDOW_TITLE = "LlamaMonitor"
+WINDOW_TITLE = "TokenMonitor"
 WINDOW_WIDTH = 1400
 WINDOW_HEIGHT = 900
 WINDOW_MIN_SIZE = (1000, 650)  # Phase 15 spec §53：最小合理尺寸（<1100px 触发 compact 导航）
@@ -254,7 +254,7 @@ def _display_watcher_loop(stop: threading.Event, get_hwnd, poll_s: float = 2.0) 
             if fit:
                 user32.SetWindowPos(hwnd, None, fit[0], fit[1], fit[2], fit[3],
                                     SWP_NOZORDER | SWP_NOACTIVATE)
-                log.info("[LlamaMonitor] 显示变化（work=%s dpi %s->%s），窗口已调整 %s -> %s",
+                log.info("[TokenMonitor] 显示变化（work=%s dpi %s->%s），窗口已调整 %s -> %s",
                          work, prev_dpi, dpi, win, fit)
         except Exception:
             log.debug("显示监视单轮失败（忽略）", exc_info=True)
@@ -290,7 +290,7 @@ def _port_in_use(host: str, port: int) -> bool:
 
 
 def _port_is_llamamonitor(host: str, port: int) -> bool:
-    """端口上的服务是否响应 /api/status（判断为已运行的 LlamaMonitor）。"""
+    """端口上的服务是否响应 /api/status（判断为已运行的 TokenMonitor）。"""
     ph = _probe_host(host)
     try:
         # RC-004：同 wait_for_ready——本机端口探测不走系统代理
@@ -369,7 +369,7 @@ def _message_box(message: str, icon: int = 0x10) -> None:
         if sys.platform == "win32":
             import ctypes
 
-            ctypes.windll.user32.MessageBoxW(0, message, "LlamaMonitor", icon)
+            ctypes.windll.user32.MessageBoxW(0, message, "TokenMonitor", icon)
     except Exception:
         pass
 
@@ -545,7 +545,7 @@ def _patch_pywebview_set_on_top() -> bool:
 
 
 def main(argv: list[str] | None = None, loaded: LoadedConfig | None = None) -> int:
-    parser = argparse.ArgumentParser(description="LlamaMonitor 桌面入口（pywebview + 内嵌 FastAPI + 系统托盘）")
+    parser = argparse.ArgumentParser(description="TokenMonitor 桌面入口（pywebview + 内嵌 FastAPI + 系统托盘）")
     parser.add_argument("--background", action="store_true", help="后台启动：完整运行但主窗口保持隐藏（托盘）")
     parser.add_argument("--url", default=None, help="llama-server 基础地址（覆盖 config.json）")
     parser.add_argument("--db", default=None, help="SQLite 路径（覆盖 config.json）")
@@ -595,15 +595,15 @@ def main(argv: list[str] | None = None, loaded: LoadedConfig | None = None) -> i
     display_host = host if host not in ("0.0.0.0", "::") else "127.0.0.1"
     base_url = f"http://{display_host}:{port}"
     if display_host != host:
-        log.info("[LlamaMonitor] web.host=%s（bind-any）：窗口与内部 API 调用使用环回 %s。",
+        log.info("[TokenMonitor] web.host=%s（bind-any）：窗口与内部 API 调用使用环回 %s。",
                  host, base_url)
-    log.info("[LlamaMonitor] 启动: background=%s frozen=%s metrics=%s interval=%.1fs",
+    log.info("[TokenMonitor] 启动: background=%s frozen=%s metrics=%s interval=%.1fs",
              background, is_frozen(), cfg.metrics_url, cfg.collector.poll_interval_seconds)
 
     # ---------- 1. 单实例（最先：先于 DB / Collector / FastAPI） ----------
     single = SingleInstance()
     if not single.acquire():
-        log.info("[LlamaMonitor] 已有实例在运行：发送 ShowWindow 信号唤醒已有实例，本实例退出。")
+        log.info("[TokenMonitor] 已有实例在运行：发送 ShowWindow 信号唤醒已有实例，本实例退出。")
         notify_show_window()
         return 0
 
@@ -762,12 +762,12 @@ def main(argv: list[str] | None = None, loaded: LoadedConfig | None = None) -> i
     # ---------- 2. 端口防御（正常第二实例已被 mutex 拦截并唤醒第一实例） ----------
     if _port_in_use(host, port):
         if _port_is_llamamonitor(host, port):
-            log.warning("[LlamaMonitor] %s 已有 LlamaMonitor 在运行（mutex 未拦截），用默认浏览器打开。", base_url)
+            log.warning("[TokenMonitor] %s 已有 TokenMonitor 在运行（mutex 未拦截），用默认浏览器打开。", base_url)
             webbrowser.open(base_url + "/")
             # 阻塞对话框：给用户明确的退出路径（点 OK 本实例退出，已有实例不受影响）。
             # --windowed 无控制台，这是唯一能"等到用户确认"的同步点。
             _message_box(
-                "LlamaMonitor 已在运行。\n\n"
+                "TokenMonitor 已在运行。\n\n"
                 "已用默认浏览器打开其 Dashboard。\n"
                 "点击 OK 退出本实例（已运行的实例不受影响）。",
                 0x40,  # MB_ICONINFORMATION
@@ -781,7 +781,7 @@ def main(argv: list[str] | None = None, loaded: LoadedConfig | None = None) -> i
             single.release()
             lifecycle.mark_stopped()
             return 0
-        log.error("[LlamaMonitor] 端口 %d 已被其他程序占用，请关闭后重试。", port)
+        log.error("[TokenMonitor] 端口 %d 已被其他程序占用，请关闭后重试。", port)
         _fatal_dialog(f"端口 {port} 已被其他程序占用，请关闭后重试。")
         _shutdown_steps_done.set()
         dispatcher.stop()
@@ -847,7 +847,7 @@ def main(argv: list[str] | None = None, loaded: LoadedConfig | None = None) -> i
                     runtime=runtime, system=system, sensors=sensors)
     server, uv_thread = run_uvicorn_in_thread(app, host, port)
 
-    log.info("[LlamaMonitor] 正在启动 FastAPI（首次采集中）... metrics=%s interval=%.1fs",
+    log.info("[TokenMonitor] 正在启动 FastAPI（首次采集中）... metrics=%s interval=%.1fs",
              cfg.metrics_url, cfg.collector.poll_interval_seconds)
 
     def _perform_shutdown() -> None:
@@ -857,7 +857,7 @@ def main(argv: list[str] | None = None, loaded: LoadedConfig | None = None) -> i
             return
         _shutdown_steps_done.set()
         t0 = time.monotonic()
-        log.info("[LlamaMonitor] 开始优雅关闭（%s）", lifecycle.stop_reason)
+        log.info("[TokenMonitor] 开始优雅关闭（%s）", lifecycle.stop_reason)
 
         def _step(name: str, fn) -> None:
             try:
@@ -876,15 +876,15 @@ def main(argv: list[str] | None = None, loaded: LoadedConfig | None = None) -> i
         _step("停止 Shutdown 监听", shutdown_listener.stop)
         _step("释放单实例 Mutex", single.release)
         lifecycle.mark_stopped()
-        log.info("[LlamaMonitor] 已停止：Collector 已取消、SQLite 已关闭、托盘已停止、单实例已释放（%.1fs）。",
+        log.info("[TokenMonitor] 已停止：Collector 已取消、SQLite 已关闭、托盘已停止、单实例已释放（%.1fs）。",
                  time.monotonic() - t0)
 
     try:
         if not wait_for_ready(base_url):
-            log.error("[LlamaMonitor] API 未能在限时内就绪，退出。")
-            _fatal_dialog("LlamaMonitor 未能启动：API 未就绪，详见 monitor.log。")
+            log.error("[TokenMonitor] API 未能在限时内就绪，退出。")
+            _fatal_dialog("TokenMonitor 未能启动：API 未就绪，详见 monitor.log。")
             return 1
-        log.info("[LlamaMonitor] API 就绪。")
+        log.info("[TokenMonitor] API 就绪。")
 
         # ---------- Phase 13：更新成功检测 + 旧更新文件清理 ----------
         # 上一版本安装前写了 updates/pending_update.json；新版启动时若 to_version ==
@@ -895,9 +895,9 @@ def main(argv: list[str] | None = None, loaded: LoadedConfig | None = None) -> i
 
             result = check_pending_update(db, __version__, app_data_dir())
             if result == "success":
-                log.info("[LlamaMonitor] 更新成功（pending_update 与当前版本匹配）：已记录 update_success 事件。")
+                log.info("[TokenMonitor] 更新成功（pending_update 与当前版本匹配）：已记录 update_success 事件。")
             elif result == "mismatch":
-                log.warning("[LlamaMonitor] pending_update 版本不匹配（已记录 update_failed_mismatch 事件）。")
+                log.warning("[TokenMonitor] pending_update 版本不匹配（已记录 update_failed_mismatch 事件）。")
             UpdateService(updates_dir=app_data_dir() / "updates").cleanup_stale()
         except Exception:
             log.warning("更新状态检测失败（不影响启动）", exc_info=True)
@@ -910,24 +910,24 @@ def main(argv: list[str] | None = None, loaded: LoadedConfig | None = None) -> i
             health = _httpx.get(base_url + "/api/health", timeout=5.0,
                                 trust_env=trust_env_for(base_url)).json()
             if health.get("database") == "corrupt":
-                log.error("[LlamaMonitor] 数据库完整性检查失败（protective mode，只读）。")
+                log.error("[TokenMonitor] 数据库完整性检查失败（protective mode，只读）。")
                 _message_box(
                     "检测到数据库完整性问题（Database integrity issue）。\n\n"
                     "监控继续运行，但暂停写入数据库（保护现有数据）。\n"
                     "建议：在 Settings -> Data 中运行 Database Check，\n"
                     "或使用 Backup 导出当前数据。\n\n"
-                    "LlamaMonitor 不会自动删除或重建数据库。",
+                    "TokenMonitor 不会自动删除或重建数据库。",
                     icon=0x30,
                 )
             elif health.get("database") == "incompatible":
                 # Phase 12：数据库由更新版本创建（降级保护）/ pre-migration backup 失败
-                log.error("[LlamaMonitor] 数据库处于 incompatible 状态（只读保护模式）。")
+                log.error("[TokenMonitor] 数据库处于 incompatible 状态（只读保护模式）。")
                 _message_box(
-                    "This database was created by a newer version of LlamaMonitor.\n"
+                    "This database was created by a newer version of TokenMonitor.\n"
                     "Please upgrade the application.\n\n"
                     "检测到数据库 schema 比当前程序更新（或迁移前备份失败）：\n"
                     "监控继续以只读方式运行，暂停写入数据库。\n"
-                    "LlamaMonitor 不会自动降低 schema 或修改数据。\n\n"
+                    "TokenMonitor 不会自动降低 schema 或修改数据。\n\n"
                     f"详情: {health.get('database_detail') or ''}",
                     icon=0x30,
                 )
@@ -954,10 +954,10 @@ def main(argv: list[str] | None = None, loaded: LoadedConfig | None = None) -> i
         tray_ref["tray"] = tray
         app_state.tray_available = tray.available
         if not tray.available:
-            log.warning("[LlamaMonitor] 托盘不可用: %s", tray.reason)
+            log.warning("[TokenMonitor] 托盘不可用: %s", tray.reason)
             if background:
                 # background + tray 失败：不能让用户"完全找不回"，自动显示 Dashboard
-                log.warning("[LlamaMonitor] Tray failed in background mode; showing dashboard instead.")
+                log.warning("[TokenMonitor] Tray failed in background mode; showing dashboard instead.")
                 background = False
 
         # ---------- 5. pywebview 主窗口（主线程，阻塞直到真正退出） ----------
@@ -991,8 +991,8 @@ def main(argv: list[str] | None = None, loaded: LoadedConfig | None = None) -> i
                     return None
                 if not tray_hint_shown["v"] and tray_ref["tray"]:
                     tray_hint_shown["v"] = True
-                    tray_ref["tray"].notify("LlamaMonitor 仍在系统托盘中运行。")
-                log.info("[LlamaMonitor] 窗口已关闭 -> 隐藏到托盘（监控继续；Tray->Exit 才真正退出）")
+                    tray_ref["tray"].notify("TokenMonitor 仍在系统托盘中运行。")
+                log.info("[TokenMonitor] 窗口已关闭 -> 隐藏到托盘（监控继续；Tray->Exit 才真正退出）")
                 return False  # 取消关闭
 
             window.events.closing += _on_closing
@@ -1008,11 +1008,11 @@ def main(argv: list[str] | None = None, loaded: LoadedConfig | None = None) -> i
                 ).start()
             webview_module.start()  # 阻塞：点 X 被拦截隐藏，只有 destroy 才返回
         except Exception as exc:
-            log.warning("[LlamaMonitor] pywebview 不可用: %r", exc)
+            log.warning("[TokenMonitor] pywebview 不可用: %r", exc)
             # 回退：前台 -> 浏览器；后台(托盘正常) -> 仅托盘继续
             if not start_hidden:
                 webbrowser.open(base_url + "/")
-                log.info("[LlamaMonitor] 回退：系统默认浏览器已打开，Tray->Exit 退出。")
+                log.info("[TokenMonitor] 回退：系统默认浏览器已打开，Tray->Exit 退出。")
             # 等待退出信号（Tray->Exit / API exit / Ctrl+C）
             shutdown_event.wait()
 
@@ -1020,7 +1020,7 @@ def main(argv: list[str] | None = None, loaded: LoadedConfig | None = None) -> i
         _perform_shutdown()
         return 0
     except KeyboardInterrupt:
-        log.info("[LlamaMonitor] 收到 Ctrl+C，退出。")
+        log.info("[TokenMonitor] 收到 Ctrl+C，退出。")
         _perform_shutdown()
         return 0
     finally:
@@ -1037,6 +1037,6 @@ if __name__ == "__main__":
         # --windowed 无控制台：未捕获异常必须写日志 + 弹窗
         import logging
 
-        logging.getLogger("llamamonitor").exception("LlamaMonitor 启动崩溃")
-        _fatal_dialog("LlamaMonitor 启动时发生错误，详见 monitor.log。")
+        logging.getLogger("llamamonitor").exception("TokenMonitor 启动崩溃")
+        _fatal_dialog("TokenMonitor 启动时发生错误，详见 monitor.log。")
         sys.exit(1)

@@ -106,8 +106,8 @@ jobs:
           }
           gh release delete "${{ github.ref_name }}" --force --cleanup-tag 2>$null
           gh release create "${{ github.ref_name }}" @assets `
-            --title "LlamaMonitor $ver" `
-            --notes "LlamaMonitor $ver (Windows x64). Verify with release-manifest.sig (Ed25519) — see UPDATE_SECURITY.md."
+            --title "TokenMonitor $ver" `
+            --notes "TokenMonitor $ver (Windows x64). Verify with release-manifest.sig (Ed25519) — see UPDATE_SECURITY.md."
           Write-Host "GitHub Release created: ${{ github.ref_name }} ($ver)"
 
       - name: Upload portable zip

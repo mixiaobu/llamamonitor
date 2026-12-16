@@ -1,6 +1,6 @@
 # 发布流程（RELEASE）
 
-LlamaMonitor 的发布 = **版本** + **测试** + **PyInstaller 便携版** + **Inno Setup 安装器**
+TokenMonitor 的发布 = **版本** + **测试** + **PyInstaller 便携版** + **Inno Setup 安装器**
 + **校验**。全程在 Windows 11 / x64 上进行，版本由 `version.py` 单一来源驱动。
 
 > 本文是操作手册 + 检查清单。实际发布记录见 `docs/INSTALLER_TEST.md`。
@@ -15,7 +15,7 @@ LlamaMonitor 的发布 = **版本** + **测试** + **PyInstaller 便携版** + *
 
   | 制品 | 版本号形式 | 来源 |
   |---|---|---|
-  | `LlamaMonitor.exe --version` | `LlamaMonitor X.Y.Z` | `version.py` |
+  | `LlamaMonitor.exe --version` | `TokenMonitor X.Y.Z` | `version.py` |
   | `GET /api/version` / `/api/status` | `X.Y.Z` | `version.py` |
   | 设置页 About | `X.Y.Z` | `/api/version` |
   | PE FileVersion | `X.Y.Z.0` | `build_release.py` 由 `version.py` 生成 `version_info.txt` |
@@ -52,7 +52,7 @@ Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"   # 应为 True
 4. **生成版本资源**：`version.py` → `build/version_info.txt`（PE FileVersion = `x.y.z.0`）。
 5. **PyInstaller**：`--onedir` + `--version-file build/version_info.txt` → `dist/LlamaMonitor/`。
 6. **冒烟测试**：在**临时** `LOCALAPPDATA` 下跑 `LlamaMonitor.exe --version`，
-   断言打印 `LlamaMonitor <ver>`、退出码 0、且未泄漏 `monitor.db`/`config.json`
+   断言打印 `TokenMonitor <ver>`、退出码 0、且未泄漏 `monitor.db`/`config.json`
    （**绝不**触碰真实 `%LOCALAPPDATA%\LlamaMonitor`）。
 7. **Portable ZIP**：`make_portable.py` → `release/LlamaMonitor-<ver>-win-x64.zip`
    （顶层唯一 `LlamaMonitor/`，过滤用户数据文件）。
@@ -98,10 +98,10 @@ ZIP 可解压且顶层唯一 `LlamaMonitor/` 且含 `LlamaMonitor/LlamaMonitor.e
 
 ### 版本一致性
 - [ ] `version.py` 的 `__version__` 是目标版本。
-- [ ] `LlamaMonitor.exe --version` 输出 `LlamaMonitor <ver>`。
+- [ ] `LlamaMonitor.exe --version` 输出 `TokenMonitor <ver>`。
 - [ ] 运行中 `/api/version` 与 About 页显示同一 `<ver>`。
-- [ ] PE 属性：FileDescription/ProductName=`LlamaMonitor`，ProductVersion=`<ver>`，
-      FileVersion=`<ver>.0`，Company=`LlamaMonitor Project`（右键 EXE → 属性 → 详细信息）。
+- [ ] PE 属性：FileDescription/ProductName=`TokenMonitor`，ProductVersion=`<ver>`，
+      FileVersion=`<ver>.0`，Company=`TokenMonitor Project`（右键 EXE → 属性 → 详细信息）。
 - [ ] 安装后 Add/Remove Programs 显示 `<ver>`。
 - [ ] 发布文件名、`SHA256SUMS.txt`、`release-manifest.json`、本 CHANGELOG 标题的 `<ver>` 一致。
 - [ ] `release-manifest.sig` 存在且 `validate_release.py` 验签通过（key_id 在内置公钥表）。
@@ -133,7 +133,7 @@ ZIP 可解压且顶层唯一 `LlamaMonitor/` 且含 `LlamaMonitor/LlamaMonitor.e
 - winget manifest / 代码签名自动化 / 遥测
 - Authenticode 安装器代码签名（更新用 Ed25519 签名 manifest，见
   [`UPDATE_SECURITY.md`](UPDATE_SECURITY.md)；SmartScreen 提示由 Authenticode 决定）
-- 安装 Python / NVIDIA 驱动 / llama.cpp（安装器只装 LlamaMonitor 本体）
+- 安装 Python / NVIDIA 驱动 / llama.cpp（安装器只装 TokenMonitor 本体）
 - 防火墙规则 / 文件关联
 
 > 应用内更新（Check / Download / Install）**已在 Phase 13 纳入**：安装版从

@@ -60,7 +60,7 @@ class FreshDatabaseTests(unittest.TestCase):
             d = Database(Path(td) / "fresh.db", wal=False)
             try:
                 self.assertEqual(d.get_schema_version(), CURRENT_SCHEMA_VERSION)
-                self.assertEqual(d.get_schema_version(), 9)  # 1.3.7：v9（data_gaps 去重迁移）
+                self.assertEqual(d.get_schema_version(), 10)  # 1.4.0：v10（perf_config_profiles / perf_requests 性能分析表）
                 tables = {
                     r[0]
                     for r in d._connect().execute(
@@ -80,6 +80,8 @@ class FreshDatabaseTests(unittest.TestCase):
                     "daily_usage_by_source",
                     # v8（1.3.2）Strata 延迟 histogram 分桶 + 硬件/PCIe 采样
                     "latency_histogram", "strata_hardware",
+                    # v10（1.4.0）性能分析：配置档案 + 请求级历史
+                    "perf_config_profiles", "perf_requests",
                 ):
                     self.assertIn(expected, tables)
                 # v7 来源表关键列
@@ -97,6 +99,19 @@ class FreshDatabaseTests(unittest.TestCase):
                             "gpu_mem_total", "pcie_rx_mb", "pcie_tx_mb",
                             "cpu", "ram_used", "ram_total"):
                     self.assertIn(col, hw_cols)
+                # v10（1.4.0）性能分析表关键列
+                perf_cfg_cols = {r[1] for r in d._connect().execute("PRAGMA table_info(perf_config_profiles)")}
+                for col in ("server_id", "engine_kind", "fingerprint", "config_json",
+                            "model", "engine_version", "first_seen", "last_seen",
+                            "name", "note"):
+                    self.assertIn(col, perf_cfg_cols)
+                perf_req_cols = {r[1] for r in d._connect().execute("PRAGMA table_info(perf_requests)")}
+                for col in ("server_id", "instance_id", "request_id", "profile_id",
+                            "start_ts", "end_ts", "duration_s", "finish", "gen",
+                            "prompt_tokens", "prompt_new", "cached_tokens", "output_tokens",
+                            "decode_tok_s", "first_token_s", "queue_s",
+                            "drafts_offered", "drafts_accepted", "hit_rate"):
+                    self.assertIn(col, perf_req_cols)
                 # v5 系统遥测表关键列
                 sys_sample_cols = {r[1] for r in d._connect().execute("PRAGMA table_info(system_samples)")}
                 for col in ("timestamp", "cpu_usage_percent", "cpu_frequency_mhz",
@@ -206,11 +221,11 @@ class LegacyMigrationTests(unittest.TestCase):
             try:
                 self.assertEqual(d2.get_schema_version(), CURRENT_SCHEMA_VERSION)
                 # no-op：不再插入额外 migration 事件
-                # （v0 -> 当前：2->3/3->4/4->5/5->6/6->7/7->8/8->9 共 7 条；1->2 不记事件）
+                # （v0 -> 当前：2->3/3->4/4->5/5->6/6->7/7->8/8->9/9->10 共 8 条；1->2 不记事件）
                 self.assertEqual(
                     d2._connect().execute(
                         "SELECT COUNT(*) FROM monitor_events WHERE event_type='migration'"
-                    ).fetchone()[0], 7,
+                    ).fetchone()[0], 8,
                 )
                 self.assertEqual(_snapshot(p), before)
             finally:

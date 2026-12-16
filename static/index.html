@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LlamaMonitor</title>
+<title>TokenMonitor</title>
 <!-- 1.1.3：内联 SVG favicon（accent 蓝 + 监控折线）——消除浏览器回落 /favicon.ico
      的 404 console 噪音（浏览器版每次打开都会请求）。 -->
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f6bb8'/%3E%3Cpath d='M6 20l5-6 4 4 5-8 6 9' stroke='%23fff' stroke-width='2.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
@@ -35,6 +35,7 @@
 <script src="/static/js/polling.js"></script>
 <script src="/static/js/settings.js"></script>
 <script src="/static/js/system.js"></script>
+<script src="/static/js/perf.js"></script>
 <script src="/static/js/app.js"></script>
 </head>
 <body>
@@ -44,7 +45,7 @@
   <nav class="navview" aria-label="主导航">
     <div class="nav-brand">
       <button class="brand-icon" id="brandIcon" type="button" style="color:var(--accent)" title="收起侧边栏" aria-label="收起侧边栏"></button>
-      <span class="brand-name">LlamaMonitor</span>
+      <span class="brand-name">TokenMonitor</span>
     </div>
     <div class="nav-items">
       <button class="nav-item" data-page="overview" title="概览">
@@ -54,6 +55,9 @@
         <span class="nav-icon" data-icon="usage"></span><span class="nav-label">用量</span></button>
       <button class="nav-item" data-page="performance" title="性能">
         <span class="nav-icon" data-icon="performance"></span><span class="nav-label">性能</span></button>
+      <!-- 1.4.0：性能分析（配置档案 / 请求级历史 / 对比 / 报告） -->
+      <button class="nav-item" data-page="perf" title="性能分析">
+        <span class="nav-icon" data-icon="perf"></span><span class="nav-label">分析</span></button>
       <!-- 1.1.4：桌面主侧边栏顺序——系统 先于 显卡（移动端底栏保持 显卡 先于 系统，见 .mobile-nav） -->
       <button class="nav-item" data-page="system" title="系统">
         <span class="nav-icon" data-icon="system"></span><span class="nav-label">系统</span></button>
@@ -86,12 +90,15 @@
       <span class="mnav-icon" data-icon="system"></span><span class="mnav-label">系统</span></button>
   </nav>
 
-  <!-- ============ Overflow Sheet（移动端辅助页：历史/设置/关于） ============
+  <!-- ============ Overflow Sheet（移动端辅助页：性能分析/历史/设置/关于） ============
    由每页页头右侧 ••• 按钮（.page-overflow）触发；focus trap + 滚动锁。 -->
   <div class="sheet-scrim" id="moreSheetScrim" hidden></div>
   <div class="more-sheet" id="moreSheet" role="dialog" aria-modal="true" aria-label="更多页面" hidden>
     <div class="more-sheet-handle"></div>
     <div class="more-sheet-remote" id="moreSheetRemote" hidden>远程只读模式</div>
+    <button class="sheet-item" data-page="perf" type="button">
+      <span class="sheet-icon" data-icon="perf"></span>
+      <span class="sheet-text"><span class="sheet-title">性能分析</span><span class="sheet-desc">配置档案 / 请求历史 / 对比 / 报告</span></span></button>
     <button class="sheet-item" data-page="history" type="button">
       <span class="sheet-icon" data-icon="history"></span>
       <span class="sheet-text"><span class="sheet-title">监控历史</span><span class="sheet-desc">按天统计 / 缺口 / 导出</span></span></button>
@@ -793,7 +800,7 @@
           <!-- J. 后端硬件（Strata 主机；§62：与本机系统页区分；1.3.2：PCIe 实时 + 趋势） -->
           <div class="section">
             <div class="section-header">
-              <span class="sh-title">后端硬件 <span class="info-tip-slot" data-tip="以下数据来自 Strata 服务主机（/metrics hardware），不一定是 LlamaMonitor 所在机器。本机监控请使用「系统」页。PCIe 趋势由 LlamaMonitor 每 15 秒采样（实时保留窗口内）。"></span></span>
+              <span class="sh-title">后端硬件 <span class="info-tip-slot" data-tip="以下数据来自 Strata 服务主机（/metrics hardware），不一定是 TokenMonitor 所在机器。本机监控请使用「系统」页。PCIe 趋势由 TokenMonitor 每 15 秒采样（实时保留窗口内）。"></span></span>
               <span class="sh-actions">
                 <div class="seg" id="stHwTrendRange" role="group" aria-label="PCIe 吞吐趋势范围"></div>
                 <span class="sh-sub" id="stHwSub">Strata 主机</span>
@@ -913,7 +920,7 @@
         <!-- K-llama. Router 实例与事件流（llama.cpp Router 模式；1.3.2；只读 + SSE 单连接） -->
         <div class="section js-llama-only" id="routerSection">
           <div class="section-header">
-            <span class="sh-title">Router 实例 <span class="info-tip-slot" data-tip="检测到 llama-server 运行在 Router 模式（/models 返回多实例列表）。LlamaMonitor 只读监控第一个已加载实例：/metrics、/props、/v1/models 均带 model=&amp;autoload=false，从不触发模型加载/卸载/重载。事件流来自 /models/sse（单连接、断线自动重连、事件去重）。"></span></span>
+            <span class="sh-title">Router 实例 <span class="info-tip-slot" data-tip="检测到 llama-server 运行在 Router 模式（/models 返回多实例列表）。TokenMonitor 只读监控第一个已加载实例：/metrics、/props、/v1/models 均带 model=&amp;autoload=false，从不触发模型加载/卸载/重载。事件流来自 /models/sse（单连接、断线自动重连、事件去重）。"></span></span>
             <span class="sh-actions"><span class="sh-sub" id="routerSub">--</span></span>
           </div>
           <div class="section-body">
@@ -943,6 +950,69 @@
             <div class="card">
               <div id="loraList"><div class="stat-hint">暂无 LoRA 数据</div></div>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= 性能分析（1.4.0：配置档案 + 请求级长期历史 + 对比 + 报告） ================= -->
+      <section class="page" id="page-perf">
+        <div class="page-header">
+          <div class="ph-head">
+            <h1 class="page-title">性能分析</h1>
+            <p class="page-subtitle">配置参数档案与请求级长期历史；跨参数窗口对比与性能报告</p>
+          </div>
+          <div class="ph-actions">
+            <div class="seg" id="perfRange" role="group" aria-label="时间范围"></div>
+            <button class="btn subtle" id="perfExportBtn" type="button">导出报告</button>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="section-header">
+            <span class="sh-title">配置档案</span>
+            <span class="sh-actions">
+              <button class="btn subtle small" id="perfRefreshBtn" type="button">刷新</button>
+            </span>
+          </div>
+          <div class="section-body">
+            <div class="stat-hint" id="perfConfigsHint">勾选两份档案进行参数对比；「名称 / 备注」可内联编辑。</div>
+            <div id="perfConfigs" class="perf-config-list"></div>
+          </div>
+        </div>
+
+        <div class="section" id="perfCompareSection" hidden>
+          <div class="section-header">
+            <span class="sh-title">参数对比</span>
+            <span class="sh-actions" id="perfCompareMeta"></span>
+          </div>
+          <div class="section-body">
+            <div class="table-wrap" id="perfCompareWrap"></div>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="section-header">
+            <span class="sh-title">请求历史</span>
+            <span class="sh-actions">
+              <select class="select small" id="perfProfileFilter" aria-label="按配置档案筛选"></select>
+              <button class="btn subtle small" id="perfCsvBtn" type="button" title="按当前范围与档案筛选导出 CSV">导出 CSV</button>
+            </span>
+          </div>
+          <div class="section-body">
+            <div class="table-wrap" id="perfRequestsWrap"></div>
+            <div class="stat-hint" id="perfRequestsHint"></div>
+            <div class="btn-row" style="margin-top:var(--spacing-sm)">
+              <button class="btn subtle small" id="perfMoreBtn" type="button" hidden>加载更多</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="section-header">
+            <span class="sh-title">性能报告</span>
+          </div>
+          <div class="section-body">
+            <div class="card perf-report" id="perfReport"></div>
           </div>
         </div>
       </section>
@@ -1434,7 +1504,7 @@
                   <option value="strata">Strata</option>
                   <option value="gpu">GPU</option>
                   <option value="system">系统</option>
-                  <option value="application">LlamaMonitor</option>
+                  <option value="application">TokenMonitor</option>
                 </select>
               </div>
               <div class="gfb-group">
@@ -1551,7 +1621,7 @@
 
           <div class="settings-card" id="sec-server" data-sec="server">
             <h2>推理服务器</h2>
-            <p class="settings-desc">连接推理后端的监控端点（llama.cpp 或 Strata）。LlamaMonitor 仅读取监控接口，不代理或修改推理请求。</p>
+            <p class="settings-desc">连接推理后端的监控端点（llama.cpp 或 Strata）。TokenMonitor 仅读取监控接口，不代理或修改推理请求。</p>
             <!-- 连接状态（复用 /api/status 既有轮询与用户测试连接结果，不额外高频探测；
                  状态模型：已连接 / 不可达 / Metrics不可用 / 尚未测试） -->
             <div class="conn-status" id="serverConnStatus">
@@ -1561,7 +1631,7 @@
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <div class="setting-title">推理后端 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div>
+                <div class="setting-title">推理后端 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div>
                 <div class="setting-desc">自动：启动时识别服务特征（llama.cpp 或 Strata）；手动：按所选后端采集，测试连接会给出一致性提示。</div>
               </div>
               <div class="setting-control">
@@ -1575,7 +1645,7 @@
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <div class="setting-title">服务地址 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div>
+                <div class="setting-title">服务地址 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div>
                 <div class="setting-desc">基础地址，例如 http://127.0.0.1:9091，不包含接口路径。</div>
               </div>
               <div class="setting-control">
@@ -1584,14 +1654,14 @@
               <div class="field-error" id="setServerUrlErr" hidden></div>
             </div>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">Metrics 路径 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div><div class="setting-desc">llama.cpp 的 Prometheus 指标路径（默认 /metrics）；Strata 自动读取 /metrics（JSON）+ /status，此路径留空或 /metrics 均可。</div></div>
+              <div class="setting-info"><div class="setting-title">Metrics 路径 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">llama.cpp 的 Prometheus 指标路径（默认 /metrics）；Strata 自动读取 /metrics（JSON）+ /status，此路径留空或 /metrics 均可。</div></div>
               <div class="setting-control">
                 <input class="input w-l" id="setMetricsPath" type="text" spellcheck="false" aria-label="Metrics 路径">
               </div>
               <div class="field-error" id="setMetricsPathErr" hidden></div>
             </div>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">请求超时 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div><div class="setting-desc">读取监控接口的请求超时时间（1~30 秒）。</div></div>
+              <div class="setting-info"><div class="setting-title">请求超时 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">读取监控接口的请求超时时间（1~30 秒）。</div></div>
               <div class="setting-control">
                 <div class="input-suffix">
                   <input class="input w-s" id="setTimeoutSec" type="number" min="1" max="30" step="1" inputmode="numeric" aria-label="请求超时秒数">
@@ -1601,7 +1671,7 @@
               <div class="field-error" id="setTimeoutSecErr" hidden></div>
             </div>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">API Key <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div><div class="setting-desc">若服务端启用了 API Key 鉴权则填写（留空表示不发送）。只保存在本地配置，不进入日志与数据库。</div></div>
+              <div class="setting-info"><div class="setting-title">API Key <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">若服务端启用了 API Key 鉴权则填写（留空表示不发送）。只保存在本地配置，不进入日志与数据库。</div></div>
               <div class="setting-control">
                 <input class="input w-l" id="setApiKey" type="password" spellcheck="false" placeholder="留空表示不发送" aria-label="API Key" autocomplete="off">
               </div>
@@ -1620,7 +1690,7 @@
             <h2>指标采集</h2>
             <p class="settings-desc">从 llama-server 采集监控指标的周期与历史保留。</p>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">指标采样间隔 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div><div class="setting-desc">从 llama-server Metrics 读取数据的间隔（推荐 2–5 秒）。这是后台采样周期，不是页面刷新间隔。</div></div>
+              <div class="setting-info"><div class="setting-title">指标采样间隔 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">从 llama-server Metrics 读取数据的间隔（推荐 2–5 秒）。这是后台采样周期，不是页面刷新间隔。</div></div>
               <div class="setting-control">
                 <div class="input-suffix">
                   <input class="input w-s" id="setPollInterval" type="number" min="1" max="3600" step="1" inputmode="numeric" aria-label="指标采样间隔秒数">
@@ -1630,7 +1700,7 @@
               <div class="field-error" id="setPollIntervalErr" hidden></div>
             </div>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">短期历史保留 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div><div class="setting-desc">保留实时采样的历史（不影响每日统计）。</div></div>
+              <div class="setting-info"><div class="setting-title">短期历史保留 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">保留实时采样的历史（不影响每日统计）。</div></div>
               <div class="setting-control">
                 <div class="input-suffix">
                   <input class="input w-s" id="setLiveRetention" type="number" min="1" max="8760" step="1" inputmode="numeric" aria-label="短期历史保留小时数">
@@ -1680,16 +1750,16 @@
 
           <div class="settings-card" id="sec-gpu" data-sec="gpu">
             <h2>GPU 监控</h2>
-            <p class="settings-desc">通过 nvidia-smi 读取 NVIDIA GPU 状态。LlamaMonitor 不修改 GPU 配置。</p>
+            <p class="settings-desc">通过 nvidia-smi 读取 NVIDIA GPU 状态。TokenMonitor 不修改 GPU 配置。</p>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">启用 GPU 监控 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div></div>
+              <div class="setting-info"><div class="setting-title">启用 GPU 监控 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div></div>
               <div class="setting-control">
                 <label class="switch"><input type="checkbox" id="setGpuEnabled" aria-label="启用 GPU 监控"><span class="track"></span></label>
               </div>
             </div>
             <div class="gpu-params" id="gpuParams">
               <div class="setting-row">
-                <div class="setting-info"><div class="setting-title">GPU 采样间隔 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div><div class="setting-desc">读取 nvidia-smi 的采样周期。</div></div>
+                <div class="setting-info"><div class="setting-title">GPU 采样间隔 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">读取 nvidia-smi 的采样周期。</div></div>
                 <div class="setting-control">
                   <div class="input-suffix">
                     <input class="input w-s" id="setGpuPoll" type="number" min="1" max="3600" step="1" inputmode="numeric" aria-label="GPU 采样间隔秒数">
@@ -1699,7 +1769,7 @@
                 <div class="field-error" id="setGpuPollErr" hidden></div>
               </div>
               <div class="setting-row">
-                <div class="setting-info"><div class="setting-title">短期历史保留 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div><div class="setting-desc">GPU 实时采样的保留时长。</div></div>
+                <div class="setting-info"><div class="setting-title">短期历史保留 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">GPU 实时采样的保留时长。</div></div>
                 <div class="setting-control">
                   <div class="input-suffix">
                     <input class="input w-s" id="setGpuRetention" type="number" min="1" max="8760" step="1" inputmode="numeric" aria-label="GPU 短期历史保留小时数">
@@ -1709,7 +1779,7 @@
                 <div class="field-error" id="setGpuRetentionErr" hidden></div>
               </div>
               <div class="setting-row">
-                <div class="setting-info"><div class="setting-title">监控的 GPU <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div><div class="setting-desc">未选择时监控所有已检测到的 GPU。</div></div>
+                <div class="setting-info"><div class="setting-title">监控的 GPU <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">未选择时监控所有已检测到的 GPU。</div></div>
                 <div class="setting-control gpu-device-list" id="gpuDeviceList">
                   <div class="gpu-device-head">
                     <span class="gpu-device-count" id="gpuDeviceCount">检测中…</span>
@@ -1747,14 +1817,14 @@
               <div class="sensor-list sms-detail" id="sysMonSensorList" hidden><div class="stat-hint">加载中…</div></div>
             </div>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">启用系统监控 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div></div>
+              <div class="setting-info"><div class="setting-title">启用系统监控 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div></div>
               <div class="setting-control">
                 <label class="switch"><input type="checkbox" id="setSysEnabled" aria-label="启用系统监控"><span class="track"></span></label>
               </div>
             </div>
             <div class="sys-params" id="sysParams">
               <div class="setting-row">
-                <div class="setting-info"><div class="setting-title">基础采样间隔 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div><div class="setting-desc">CPU / 内存 / 磁盘 / 网络 的实时采样周期。</div></div>
+                <div class="setting-info"><div class="setting-title">基础采样间隔 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">CPU / 内存 / 磁盘 / 网络 的实时采样周期。</div></div>
                 <div class="setting-control">
                   <div class="input-suffix">
                     <input class="input w-s" id="setSysPoll" type="number" min="1" max="3600" step="1" inputmode="numeric" aria-label="基础采样间隔秒数">
@@ -1764,7 +1834,7 @@
                 <div class="field-error" id="setSysPollErr" hidden></div>
               </div>
               <div class="setting-row">
-                <div class="setting-info"><div class="setting-title">历史写入间隔 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div><div class="setting-desc">将实时系统采样写入短期历史的间隔（采样更频繁，按此周期落库）。</div></div>
+                <div class="setting-info"><div class="setting-title">历史写入间隔 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">将实时系统采样写入短期历史的间隔（采样更频繁，按此周期落库）。</div></div>
                 <div class="setting-control">
                   <div class="input-suffix">
                     <input class="input w-s" id="setSysHistory" type="number" min="1" max="3600" step="1" inputmode="numeric" aria-label="历史写入间隔秒数">
@@ -1774,7 +1844,7 @@
                 <div class="field-error" id="setSysHistoryErr" hidden></div>
               </div>
               <div class="setting-row">
-                <div class="setting-info"><div class="setting-title">短期历史保留 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div><div class="setting-desc">系统实时采样的保留时长。</div></div>
+                <div class="setting-info"><div class="setting-title">短期历史保留 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">系统实时采样的保留时长。</div></div>
                 <div class="setting-control">
                   <div class="input-suffix">
                     <input class="input w-s" id="setSysRetention" type="number" min="1" max="8760" step="1" inputmode="numeric" aria-label="系统短期历史保留小时数">
@@ -1785,14 +1855,14 @@
               </div>
             </div>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">启用高级硬件传感器 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div><div class="setting-desc">读取温度 / 功耗 / 风扇等硬件传感器（LibreHardwareMonitor）。</div></div>
+              <div class="setting-info"><div class="setting-title">启用高级硬件传感器 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">读取温度 / 功耗 / 风扇等硬件传感器（LibreHardwareMonitor）。</div></div>
               <div class="setting-control">
                 <label class="switch"><input type="checkbox" id="setSysAdvanced" aria-label="启用高级硬件传感器"><span class="track"></span></label>
               </div>
             </div>
             <div class="sys-adv-params" id="sysAdvParams">
               <div class="setting-row">
-                <div class="setting-info"><div class="setting-title">高级传感器采样间隔 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div><div class="setting-desc">硬件传感器桥接输出的周期。</div></div>
+                <div class="setting-info"><div class="setting-title">高级传感器采样间隔 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">硬件传感器桥接输出的周期。</div></div>
                 <div class="setting-control">
                   <div class="input-suffix">
                     <input class="input w-s" id="setSysAdvPoll" type="number" min="1" max="3600" step="1" inputmode="numeric" aria-label="高级传感器采样间隔秒数">
@@ -1810,7 +1880,7 @@
             <p class="settings-desc">数据库文件位置与存储选项。</p>
             <div class="setting-row">
               <div class="setting-info">
-                <div class="setting-title">数据库文件 <span class="eff-badge" title="更改数据库路径后需要重启 LlamaMonitor 生效">需重启</span></div>
+                <div class="setting-title">数据库文件 <span class="eff-badge" title="更改数据库路径后需要重启 TokenMonitor 生效">需重启</span></div>
                 <div class="setting-desc">自定义数据库文件路径，留空使用默认位置。</div>
                 <div class="setting-secondary" id="dbPathHint">当前：--</div>
               </div>
@@ -1822,7 +1892,7 @@
               <summary>高级存储设置</summary>
               <div class="adv-group-body">
                 <div class="setting-row">
-                  <div class="setting-info"><div class="setting-title">SQLite WAL <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div><div class="setting-desc">推荐：启用。</div></div>
+                  <div class="setting-info"><div class="setting-title">SQLite WAL <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">推荐：启用。</div></div>
                   <div class="setting-control">
                     <select class="select" id="setWal" aria-label="SQLite WAL">
                       <option value="true">启用</option>
@@ -1891,7 +1961,7 @@
 
             <h3 class="group-title">启动与后台</h3>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">随 Windows 启动</div><div class="setting-desc">登录 Windows 后在后台启动 LlamaMonitor。</div><div class="setting-status" id="autostartStatus"></div></div>
+              <div class="setting-info"><div class="setting-title">随 Windows 启动</div><div class="setting-desc">登录 Windows 后在后台启动 TokenMonitor。</div><div class="setting-status" id="autostartStatus"></div></div>
               <div class="setting-control">
                 <label class="switch"><input type="checkbox" id="setAutostart" aria-label="随 Windows 启动"><span class="track"></span></label>
               </div>
@@ -1903,7 +1973,7 @@
 
             <h3 class="group-title">Web 访问</h3>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">访问范围 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div><div class="setting-desc" id="webHostHint">仅本机访问。</div></div>
+              <div class="setting-info"><div class="setting-title">访问范围 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc" id="webHostHint">仅本机访问。</div></div>
               <div class="setting-control">
                 <select class="select" id="setWebScope" aria-label="访问范围">
                   <option value="loopback">仅本机</option>
@@ -1913,14 +1983,14 @@
               </div>
             </div>
             <div class="setting-row" id="webCustomHostRow" style="display:none">
-              <div class="setting-info"><div class="setting-title">自定义地址 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div><div class="setting-desc">绑定的网络地址（高级）。例如局域网 IP。</div></div>
+              <div class="setting-info"><div class="setting-title">自定义地址 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">绑定的网络地址（高级）。例如局域网 IP。</div></div>
               <div class="setting-control">
                 <input class="input w-m" id="setWebHost" type="text" spellcheck="false" placeholder="192.168.1.20" aria-label="自定义地址">
               </div>
               <div class="field-error" id="setWebHostErr" hidden></div>
             </div>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">端口 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div><div class="setting-desc">LlamaMonitor Web 界面监听的端口（1024~65535）。</div></div>
+              <div class="setting-info"><div class="setting-title">端口 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">TokenMonitor Web 界面监听的端口（1024~65535）。</div></div>
               <div class="setting-control">
                 <div class="input-suffix">
                   <input class="input w-s" id="setWebPort" type="number" min="1024" max="65535" step="1" inputmode="numeric" aria-label="端口">
@@ -1931,7 +2001,7 @@
 
             <h3 class="group-title">日志</h3>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">日志级别 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div><div class="setting-desc">DEBUG 仅用于问题诊断，可能生成更多日志。</div></div>
+              <div class="setting-info"><div class="setting-title">日志级别 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">DEBUG 仅用于问题诊断，可能生成更多日志。</div></div>
               <div class="setting-control">
                 <select class="select" id="setLogLevel" aria-label="日志级别">
                   <option>ERROR</option><option>WARNING</option><option>INFO</option><option>DEBUG</option>
@@ -1939,7 +2009,7 @@
               </div>
             </div>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">日志文件上限 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div><div class="setting-desc">单个日志文件达到该大小后轮转。</div></div>
+              <div class="setting-info"><div class="setting-title">日志文件上限 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">单个日志文件达到该大小后轮转。</div></div>
               <div class="setting-control">
                 <div class="input-suffix">
                   <input class="input w-s" id="setMaxLogSize" type="number" min="1" max="1024" step="1" inputmode="numeric" aria-label="日志文件上限">
@@ -1949,7 +2019,7 @@
               <div class="field-error" id="setMaxLogSizeErr" hidden></div>
             </div>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">轮转文件数量 <span class="eff-badge" title="更改后需要重启 LlamaMonitor 生效">需重启</span></div><div class="setting-desc">轮转后保留的日志文件数量。</div></div>
+              <div class="setting-info"><div class="setting-title">轮转文件数量 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">轮转后保留的日志文件数量。</div></div>
               <div class="setting-control">
                 <div class="input-suffix">
                   <input class="input w-s" id="setLogBackupCount" type="number" min="1" max="100" step="1" inputmode="numeric" aria-label="轮转文件数量">
@@ -1972,7 +2042,7 @@
             <h3 class="group-title">退出</h3>
             <div class="setting-row">
               <div class="setting-info"><div class="setting-title">退出应用</div><div class="setting-desc">退出后将停止后台监控。</div></div>
-              <div class="setting-control"><button class="btn danger" id="btnExitApp">退出 LlamaMonitor</button></div>
+              <div class="setting-control"><button class="btn danger" id="btnExitApp">退出 TokenMonitor</button></div>
             </div>
           </div>
 
@@ -2070,7 +2140,7 @@
           <div class="about-hero">
             <div class="ah-logo" id="aboutLogo"></div>
             <div>
-              <div class="ah-name">LlamaMonitor</div>
+              <div class="ah-name">TokenMonitor</div>
               <div class="ah-ver"><span id="aboutVersion">--</span></div>
               <div class="ah-tag">llama.cpp 本地只读监控工具</div>
             </div>
@@ -2130,9 +2200,9 @@
           <div class="section-body">
             <div class="card">
               <ul class="about-privacy">
-                <li>LlamaMonitor 通过 HTTP GET 读取 llama.cpp 监控接口，不代理或修改推理请求。</li>
+                <li>TokenMonitor 通过 HTTP GET 读取 llama.cpp 监控接口，不代理或修改推理请求。</li>
                 <li>监控数据保存在本机。</li>
-                <li>LlamaMonitor 不保存 Prompt 正文。</li>
+                <li>TokenMonitor 不保存 Prompt 正文。</li>
                 <li>只有检查软件更新时，才会访问配置的 GitHub Releases。</li>
               </ul>
             </div>

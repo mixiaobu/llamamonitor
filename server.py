@@ -1,5 +1,5 @@
 """
-server.py — LlamaMonitor FastAPI 后端（Phase 3 + Phase 7）
+server.py — TokenMonitor FastAPI 后端（Phase 3 + Phase 7）
 
 - 监听 web.host:web.port（来自统一配置 config.json，默认 127.0.0.1:8765，
   loopback 绑定，仅本机访问，不对外暴露）；
@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import json
 import logging
 import platform
 import re
@@ -386,6 +387,68 @@ def _csv_safe_text(value) -> str:
     if s[:1] in ("=", "+", "-", "@"):
         return "'" + s
     return s
+
+
+def _build_perf_csv_body(rows: list, names: dict) -> bytes:
+    """1.4.0 §5：perf_requests 行 -> CSV bytes（UTF-8 BOM；纯函数，可 to_thread）。
+
+    外部文本（request_id/instance_id/server_id/finish/档案名）一律过
+    _csv_safe_text（公式注入缓解）；None -> 空单元格（不伪造 0）。"""
+
+    def _iso(ts) -> str:
+        if ts is None:
+            return ""
+        try:
+            return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(ts)))
+        except (TypeError, ValueError, OSError):
+            return ""
+
+    def _num(v):
+        return v if v is not None else ""
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([
+        "start_time", "end_time", "start_ts", "duration_s",
+        "request_id", "instance_id", "server_id", "profile_id", "profile_name",
+        "gen", "finish",
+        "prompt_tokens", "prompt_new", "cached_tokens", "output_tokens",
+        "prompt_ms", "decode_ms", "decode_tok_s", "first_token_s", "queue_s",
+        "drafts_offered", "drafts_accepted", "hit_rate", "pcie_share",
+        "ram_blobs", "file_blobs", "file_mb",
+    ])
+    for r in rows:
+        pid = r.get("profile_id")
+        writer.writerow([
+            _iso(r.get("start_ts")),
+            _iso(r.get("end_ts")),
+            _num(r.get("start_ts")),
+            _num(r.get("duration_s")),
+            _csv_safe_text(r.get("request_id")),
+            _csv_safe_text(r.get("instance_id")),
+            _csv_safe_text(r.get("server_id")),
+            _num(pid),
+            _csv_safe_text(names.get(pid, "") if pid is not None else ""),
+            _num(r.get("gen")),
+            _csv_safe_text(r.get("finish")),
+            _num(r.get("prompt_tokens")),
+            _num(r.get("prompt_new")),
+            _num(r.get("cached_tokens")),
+            _num(r.get("output_tokens")),
+            _num(r.get("prompt_ms")),
+            _num(r.get("decode_ms")),
+            _num(r.get("decode_tok_s")),
+            _num(r.get("first_token_s")),
+            _num(r.get("queue_s")),
+            _num(r.get("drafts_offered")),
+            _num(r.get("drafts_accepted")),
+            _num(r.get("hit_rate")),
+            _num(r.get("pcie_share")),
+            _num(r.get("ram_blobs")),
+            _num(r.get("file_blobs")),
+            _num(r.get("file_mb")),
+        ])
+    return ("\ufeff" + buf.getvalue()).encode("utf-8")  # utf-8-sig：BOM + UTF-8
 
 
 def _throughput_window_avg(samples: list[dict]) -> dict:
@@ -1004,7 +1067,7 @@ def build_app(
 
     # AUDIT-SEC-005：production 关闭 /docs、/openapi.json、/redoc（完整 API 清单
     # 公开只是信息面暴露；写操作本就 loopback-only，无权限升级，但没必要留着）
-    app = FastAPI(title="LlamaMonitor", lifespan=lifespan,
+    app = FastAPI(title="TokenMonitor", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
 
     # 前端静态文件（/static/echarts.min.js、/static/index.html 等）
@@ -2009,6 +2072,122 @@ def build_app(
             "request_lifecycle": c._event_tracker.summary(),
         }
 
+    # ---------- 1.4.0：性能参数追踪（配置档案 + 请求级长期历史）----------
+
+    @app.get("/api/perf/configs")
+    async def api_perf_configs(server: str | None = None) -> dict:
+        """配置档案列表（first_seen 升序 = 变更历史顺序；config 已解析）。"""
+        server_id = server or collector.server_id
+        out = []
+        for r in db.list_perf_configs(server_id):
+            try:
+                cfg = json.loads(r.get("config_json") or "{}")
+            except Exception:
+                cfg = {}
+            row = dict(r)
+            row["config"] = cfg
+            out.append(row)
+        return {"server_id": server_id, "configs": out}
+
+    @app.put(
+        "/api/perf/configs/{profile_id}/meta",
+        dependencies=[Depends(_require_loopback)],
+    )
+    async def api_perf_config_meta(profile_id: int, request: Request) -> dict:
+        """编辑配置档案名称/备注（仅元数据）。"""
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(status_code=400, detail="invalid json")
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="body must be object")
+        name = body.get("name")
+        note = body.get("note")
+        if name is not None and not isinstance(name, str):
+            raise HTTPException(status_code=400, detail="name must be string")
+        if note is not None and not isinstance(note, str):
+            raise HTTPException(status_code=400, detail="note must be string")
+        db.update_perf_config_meta(
+            profile_id,
+            (name or "").strip() or None,
+            (note or "").strip() or None,
+        )
+        return {"ok": True}
+
+    @app.get("/api/perf/requests")
+    async def api_perf_requests(
+        server: str | None = None,
+        start: float | None = None,
+        end: float | None = None,
+        limit: int = 500,
+        offset: int = 0,
+        profile_id: str | None = None,
+    ) -> dict:
+        """请求级长期历史（start_ts 倒序；可选 server/窗口/配置档案筛选）。"""
+        server_id = server or collector.server_id
+        try:
+            limit = max(1, min(int(limit), 5000))
+            offset = max(0, int(offset))
+        except (TypeError, ValueError):
+            limit, offset = 500, 0
+        pid: int | None = None
+        if profile_id not in (None, ""):
+            try:
+                pid = int(profile_id)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=422, detail="profile_id 无效")
+        rows = db.get_perf_requests(server_id, start, end, limit, offset, profile_id=pid)
+        total = db.count_perf_requests(server_id, start, end, profile_id=pid)
+        return {
+            "server_id": server_id,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "requests": rows,
+        }
+
+    @app.get("/api/perf/requests.csv")
+    async def api_perf_requests_csv(
+        server: str | None = None,
+        start: float | None = None,
+        end: float | None = None,
+        profile_id: str | None = None,
+    ) -> Response:
+        """
+        1.4.0 §5：请求级性能历史 CSV 导出（UTF-8 with BOM，Excel 直接打开）。
+
+        - 与 /api/perf/requests 相同的 server/窗口/配置档案筛选，但**不分页**
+          （导出全部匹配行；上限 50000 行防御性截断）；
+        - 时间列输出 ISO-8601 本地时间（与页面一致），另附 epoch 秒原始值；
+        - 只含指标数据，绝不含请求正文/回答/思考内容（表里本来就没有）。
+        """
+        server_id = server or collector.server_id
+        pid: int | None = None
+        if profile_id not in (None, ""):
+            try:
+                pid = int(profile_id)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=422, detail="profile_id 无效")
+        # 与 daily.csv 相同模式：DB 读在事件循环线程（快），CSV 构建放 to_thread
+        # （to_thread 工作线程里再用 sqlite 连接会触发 check_same_thread）。
+        rows = db.get_perf_requests(server_id, start, end, 50000, 0, pid)
+        # 配置档案 id -> 名称（导出里带上人类可读名，未知档案留空）
+        names: dict[int, str] = {}
+        try:
+            for c in db.list_perf_configs(server_id):
+                if c.get("id") is not None:
+                    names[int(c["id"])] = c.get("name") or ""
+        except Exception:
+            logger.warning("perf CSV: 读取配置档案名称失败（不影响导出）", exc_info=True)
+        body = await asyncio.to_thread(_build_perf_csv_body, rows, names)
+        filename = "TokenMonitor_perf_requests_" + time.strftime("%Y%m%d_%H%M%S") + ".csv"
+        logger.info("Perf CSV exported: %s (%d rows)", filename, len(rows))
+        return Response(
+            content=body,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
     def _is_local_server(server_id: str) -> bool:
         """server_id (host:port) 是否本机（回环地址 / localhost）。"""
         host = server_id.split(":")[0].lower() if server_id else ""
@@ -2229,7 +2408,7 @@ def build_app(
         # AUDIT-1.1.1 PERF-1111-013：DB 读取在事件循环线程（快），CSV 构建
         # （逐行 _day_quality 的 gap_stats 聚合查询，数百~数千行）放 to_thread
         body = await asyncio.to_thread(_build_daily_csv_body, rows, all_live)
-        filename = "LlamaMonitor_daily_" + time.strftime("%Y%m%d_%H%M%S") + ".csv"
+        filename = "TokenMonitor_daily_" + time.strftime("%Y%m%d_%H%M%S") + ".csv"
         logger.info("CSV exported: %s (%d rows)", filename, len(rows))
         return Response(
             content=body,
@@ -2271,7 +2450,7 @@ def build_app(
                 r["power_max_w"] if r["power_max_w"] is not None else "",
                 round(r["energy_wh"], 3) if r["energy_wh"] else "",
             ])
-        filename = "LlamaMonitor_gpu_daily_" + time.strftime("%Y%m%d_%H%M%S") + ".csv"
+        filename = "TokenMonitor_gpu_daily_" + time.strftime("%Y%m%d_%H%M%S") + ".csv"
         body = ("\ufeff" + buf.getvalue()).encode("utf-8")  # utf-8-sig：BOM + UTF-8
         logger.info("GPU CSV exported: %s (%d rows)", filename, len(rows))
         return Response(
@@ -2282,11 +2461,11 @@ def build_app(
 
     # ---------- Round-5 History 页：采集缺口 / 监控事件 CSV 导出 ----------
     # Gap 来源/原因/风险的中英文标签（导出用；与前端展示层同一语义）。
-    _GAP_SOURCE_CSV = {"llama": "llama.cpp", "gpu": "GPU", "application": "LlamaMonitor",
+    _GAP_SOURCE_CSV = {"llama": "llama.cpp", "gpu": "GPU", "application": "TokenMonitor",
                        "system": "系统"}
     _GAP_REASON_CSV = {
         "server_offline": "llama.cpp 服务不可达",
-        "monitor_restart": "LlamaMonitor 重启",
+        "monitor_restart": "TokenMonitor 重启",
         "system_pause_or_sleep": "系统休眠",
         "invalid_metrics": "采集超时/异常",
         "unknown": "原因未确定",
@@ -2314,7 +2493,7 @@ def build_app(
         """
         采集缺口 CSV（UTF-8 BOM，Excel 直接打开）。遵守当前时间范围 + 来源/风险筛选
         （§199-205）。分页拉取全部范围内缺口（cursor 循环，避免单次物化整表）。
-        文件名 LlamaMonitor-Gaps-<start>_to_<end>.csv（§205）。
+        文件名 TokenMonitor-Gaps-<start>_to_<end>.csv（§205）。
         """
         start_ts, end_ts = _history_range_ts(preset, start_date, end_date)
         if source not in (None, "llama", "gpu", "application", "system"):
@@ -2351,7 +2530,7 @@ def build_app(
             ])
         s_iso = datetime.fromtimestamp(int(start_ts)).strftime("%Y-%m-%d") if start_ts else "all"
         e_iso = datetime.fromtimestamp(int(end_ts)).strftime("%Y-%m-%d")
-        filename = f"LlamaMonitor-Gaps-{s_iso}_to_{e_iso}.csv"
+        filename = f"TokenMonitor-Gaps-{s_iso}_to_{e_iso}.csv"
         body = ("\ufeff" + buf.getvalue()).encode("utf-8")
         logger.info("Gaps CSV exported: %s (%d rows)", filename, len(all_rows))
         return Response(
@@ -2418,7 +2597,7 @@ def build_app(
             ])
         s_iso = datetime.fromtimestamp(int(start_ts)).strftime("%Y-%m-%d") if start_ts else "all"
         e_iso = datetime.fromtimestamp(int(end_ts)).strftime("%Y-%m-%d")
-        filename = f"LlamaMonitor-Events-{s_iso}_to_{e_iso}.csv"
+        filename = f"TokenMonitor-Events-{s_iso}_to_{e_iso}.csv"
         body = ("\ufeff" + buf.getvalue()).encode("utf-8")
         logger.info("Events CSV exported: %s (%d rows)", filename, len(all_rows))
         return Response(
@@ -3345,7 +3524,7 @@ def build_app(
                       end_ts: float | None) -> list[dict]:
         """
         缺口展示层（§88-127）：
-        - reason 中文化：系统休眠 / LlamaMonitor 重启 / llama.cpp 服务不可达 /
+        - reason 中文化：系统休眠 / TokenMonitor 重启 / llama.cpp 服务不可达 /
           采集超时 / 采集器异常 / 数据源不可用 / 原因未确定（弃 raw unknown/sleep_gap 上主 UI）。
         - **原因推定**（§113）：reason=unknown 且缺口时段附近有 sleep_gap 事件
           -> reason_label 标"系统休眠（推定）"+ inferred=True + tooltip 说明证据；
@@ -3429,14 +3608,14 @@ def build_app(
         if source == "strata":
             return {
                 "system_pause_or_sleep": ("系统休眠", False, ""),
-                "monitor_restart": ("LlamaMonitor 重启", False, ""),
+                "monitor_restart": ("TokenMonitor 重启", False, ""),
                 "server_offline": ("Strata 服务不可达", False, ""),
                 "invalid_metrics": ("采集超时 / 异常", False, ""),
                 "unknown": ("原因未确定", False, ""),
             }.get(reason, ("原因未确定", False, ""))
         return {
             "system_pause_or_sleep": ("系统休眠", False, ""),
-            "monitor_restart": ("LlamaMonitor 重启", False, ""),
+            "monitor_restart": ("TokenMonitor 重启", False, ""),
             "server_offline": ("llama.cpp 服务不可达", False, ""),
             "invalid_metrics": ("采集超时 / 异常", False, ""),
             "unknown": ("原因未确定", False, ""),
@@ -3448,7 +3627,7 @@ def build_app(
     EVENT_SOURCE_LABELS: dict[str, str] = {
         "collector": "llama.cpp 采集器",
         "strata": "Strata 采集器",
-        "application": "LlamaMonitor",
+        "application": "TokenMonitor",
         "system": "系统",
         "gpu": "GPU",
         "database": "数据库",
@@ -3485,10 +3664,10 @@ def build_app(
         "strata_instance_changed": ("Strata 累计周期变化（服务重启）", "服务", "info"),
         # Strata 请求生命周期（raw=strata_request_event）：标题按 details.event 细化
         "strata_request_event": ("Strata 请求事件", "服务", None),
-        # 应用（LlamaMonitor 生命周期）
-        "monitor_start": ("LlamaMonitor 已启动", "应用", "info"),
-        "monitor_stop": ("LlamaMonitor 已停止", "应用", "info"),
-        "monitor_restart_gap": ("LlamaMonitor 已重启", "应用", "info"),
+        # 应用（TokenMonitor 生命周期）
+        "monitor_start": ("TokenMonitor 已启动", "应用", "info"),
+        "monitor_stop": ("TokenMonitor 已停止", "应用", "info"),
+        "monitor_restart_gap": ("TokenMonitor 已重启", "应用", "info"),
         "metrics_valid": ("指标采集有效", "应用", "info"),
         "invalid_metrics": ("采集到无效指标", "应用", "warning"),
         "counter_reset": ("Token 计数器重置", "应用", "warning"),
@@ -4674,7 +4853,7 @@ def main() -> None:
 
     import uvicorn
 
-    parser = argparse.ArgumentParser(description="LlamaMonitor FastAPI 后端（参数来自 config.json）")
+    parser = argparse.ArgumentParser(description="TokenMonitor FastAPI 后端（参数来自 config.json）")
     parser.add_argument("--url", default=None, help="llama-server 基础地址（覆盖 config.json）")
     parser.add_argument("--db", default=None, help="SQLite 路径（覆盖 config.json）")
     parser.add_argument("--interval", type=float, default=None, help="采集间隔秒数（覆盖 config.json）")

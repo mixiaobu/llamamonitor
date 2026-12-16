@@ -1,5 +1,5 @@
 /* ============================================================
- LlamaMonitor — Icons
+ TokenMonitor — Icons
  本地 SVG 线性图标（不引入字体图标/CDN）。
  24x24 viewBox，stroke=currentColor，由 CSS 控制尺寸。
  用法：LM.icons.get('gpu') -> SVG 字符串（内联注入）。
@@ -15,6 +15,9 @@
       '<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5V12l6 5.2"/>',
     performance:
       '<path d="M3 12.5h3.6l2.6-6.4 4.2 11.8 2.6-5.4H21"/>',
+    /* 1.4.0 性能分析：烧瓶（实验/分析，与 performance 的波形区分） */
+    perf:
+      '<path d="M10 3.5v5.6L4.9 18a2.2 2.2 0 0 0 1.9 3.3h10.4a2.2 2.2 0 0 0 1.9-3.3L14 9.1V3.5"/><path d="M8.5 3.5h7"/><path d="M7.6 14.5h8.8"/>',
     gpu:
       '<rect x="5.5" y="5.5" width="13" height="13" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 2.5v3M15 2.5v3M9 18.5v3M15 18.5v3M2.5 9h3M2.5 15h3M18.5 9h3M18.5 15h3"/>',
     /* 系统（1.1）：芯片 + 内部模块（与 gpu 区分——gpu 为外框芯片，system 强调内部逻辑块 + 引脚短脚） */

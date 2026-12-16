@@ -1,5 +1,5 @@
 /* ============================================================
- LlamaMonitor — Components
+ TokenMonitor — Components
  统一组件：Card / Stat / Button / Input / Switch / Segmented /
  InfoBar / StatusBadge / Toast / Modal / Table / EmptyState /
  InfoTooltip / Progress / SettingRow。
@@ -147,6 +147,11 @@
   white-space: nowrap;
   transition: background-color var(--transition-fast), border-color var(--transition-fast),
     color var(--transition-fast);
+}
+/* .btn 的 display:inline-flex 会盖过 UA 的 [hidden]{display:none}
+   （同 specificity 后写者胜）——1.4.0 perfMoreBtn 曾因此可见；统一兜底。 */
+.btn[hidden] {
+  display: none;
 }
 .btn:hover:not(:disabled) {
   background: var(--bg-card-hover);

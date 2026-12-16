@@ -1,5 +1,5 @@
 """
-config.py — LlamaMonitor 统一配置系统（Phase 7）
+config.py — TokenMonitor 统一配置系统（Phase 7）
 
 项目中唯一负责配置的模块：定位配置文件、创建默认配置、读取 JSON、
 校验取值、递归合并缺失默认值、提供最终配置对象，以及
@@ -19,7 +19,7 @@ config.py — LlamaMonitor 统一配置系统（Phase 7）
 - 未知字段：不删除、不导致启动失败，只 warning（Unknown config key: xxx）；
 - 缺失字段（含新版本新增字段）：递归用默认值补齐 —— 旧配置升级不会失败。
 
-无热重载：修改 config.json 后需要重启 LlamaMonitor 才生效。
+无热重载：修改 config.json 后需要重启 TokenMonitor 才生效。
 """
 
 from __future__ import annotations
@@ -117,6 +117,13 @@ class CollectorConfig:
 
 
 @dataclass
+class PerfConfig:
+    """1.4.0 性能参数追踪：请求级历史保留策略。"""
+
+    retention_days: int = 180                 # 1 ~ 3650（perf_requests 保留天数）
+
+
+@dataclass
 class GpuConfig:
     enabled: bool = True
     poll_interval_seconds: float = 2.0        # 1 ~ 3600（1.2 起默认 2s 全链路实时）
@@ -186,6 +193,7 @@ class AppConfig:
 
     llama_server: LlamaServerConfig = field(default_factory=LlamaServerConfig)
     collector: CollectorConfig = field(default_factory=CollectorConfig)
+    perf: PerfConfig = field(default_factory=PerfConfig)
     gpu: GpuConfig = field(default_factory=GpuConfig)
     web: WebConfig = field(default_factory=WebConfig)
     database: DatabaseConfig = field(default_factory=DatabaseConfig)
@@ -235,6 +243,9 @@ DEFAULT_CONFIG: dict = {
     "collector": {
         "poll_interval_seconds": 2,
         "live_retention_hours": 48,
+    },
+    "perf": {
+        "retention_days": 180,
     },
     "gpu": {
         "enabled": True,
@@ -422,6 +433,7 @@ def _build_app_config(merged: dict) -> tuple[AppConfig, list[str]]:
 
     ls = _section("llama_server")
     col = _section("collector")
+    perf_sec = _section("perf")
     gpu_sec = _section("gpu")
     web = _section("web")
     dat = _section("database")
@@ -464,6 +476,12 @@ def _build_app_config(merged: dict) -> tuple[AppConfig, list[str]]:
         live_retention_hours=_check(
             "collector", "live_retention_hours", col.get("live_retention_hours"),
             lambda v: _in_range(v, 1, 8760), float, 48.0,
+        ),
+    )
+    perf = PerfConfig(
+        retention_days=_check(
+            "perf", "retention_days", perf_sec.get("retention_days"),
+            lambda v: _is_int_in_range(v, 1, 3650), int, 180,
         ),
     )
     gpu = GpuConfig(
@@ -578,7 +596,7 @@ def _build_app_config(merged: dict) -> tuple[AppConfig, list[str]]:
     )
     return (
         AppConfig(
-            llama_server, collector, gpu, web_config, database, ui_config,
+            llama_server, collector, perf, gpu, web_config, database, ui_config,
             logging_config, backup_config, updates_config, system_config,
         ),
         errors,

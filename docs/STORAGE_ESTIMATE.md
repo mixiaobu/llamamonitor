@@ -1,4 +1,4 @@
-# LlamaMonitor 存储占用估算（Phase 14，1.1 增补）
+# TokenMonitor 存储占用估算（Phase 14，1.1 增补）
 
 > 实测环境：Windows 11，Python 3.13，SQLite（WAL，page_size 默认 4096），
 > 5 秒轮询（poll_interval=5s），真实 llama.cpp /metrics 负载。

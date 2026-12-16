@@ -1,4 +1,4 @@
-# LlamaMonitor 指标定义（Phase 14，1.1 增补）
+# TokenMonitor 指标定义（Phase 14，1.1 增补）
 
 > 本文档定义 Dashboard / API / 数据库里每个字段的**精确计算规则**。
 > 源：`stats.py`（纯函数）+ `collector.py`（组装）+ `gpu_collector.py`（能耗）+
@@ -142,7 +142,7 @@ predicted_seconds / n_decode / draft_tokens / accepted_tokens / draft_sequences`
 - **Fan `control_percent`**：只有 LHM 真实提供 Control 传感器时才有值
   （绝不从 RPM / 假定 MaxRPM 推算）；0 RPM 不是错误。
 - **传感器新鲜度**：值 > 30s 视为过期 -> 该字段 None（不返回陈旧读数）。
-- **生命周期**：LlamaMonitor 启动拉起（CREATE_NO_WINDOW），退出优雅终止
+- **生命周期**：TokenMonitor 启动拉起（CREATE_NO_WINDOW），退出优雅终止
   （关 stdin -> 宽限 -> Terminate）；崩溃指数退避重启（2/4/8/16/30s 上限）；
   **挂死看门狗**：3 × 传感器周期无输出 -> kill 重启（AUDIT-1.1.1 REL-1111-009）；
   启动清理孤儿 Bridge 进程（AUDIT-1.1.1 BUG-1111-007）。
@@ -174,7 +174,7 @@ predicted_seconds / n_decode / draft_tokens / accepted_tokens / draft_sequences`
   `strata_hardware`（复用已抓数据，不发额外请求）；实时保留窗口内清理。
 - **`server_local` 标注**：`/api/strata/hardware-trend` 返回 `server_local`
   bool，标注数据来自本机还是远程 Strata 主机（Strata 主机不一定是
-  LlamaMonitor 所在机器）。
+  TokenMonitor 所在机器）。
 - **PCIe 带宽**：`gpu_pcie_rx_mb` / `gpu_pcie_tx_mb`（MB/s）。Expert 卸载
   场景 RX 反映 CPU 内存 → GPU 的专家权重加载流量。
 - **PCIe 链路**：`gpu_pcie_gen`（代际）/ `gpu_pcie_width`（通道宽度）/

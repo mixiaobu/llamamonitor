@@ -1,5 +1,5 @@
 /* ============================================================
- LlamaMonitor — Settings / About（Round-7 产品化）
+ TokenMonitor — Settings / About（Round-7 产品化）
  三个状态概念严格分离（§225-§229）：
   - Saved State  = 已保存配置（initialConfig，来自 /api/config）；
   - Draft State  = 用户未保存编辑（表单 DOM + markDirty 跟踪）；
@@ -221,7 +221,7 @@
     var scope = $("setWebScope").value;
     if (scope === "lan") {
       hint.className = "setting-desc lan-note";
-      hint.textContent = "局域网中的设备可以访问 LlamaMonitor。远程访问保持只读，设置只能在本机修改。";
+      hint.textContent = "局域网中的设备可以访问 TokenMonitor。远程访问保持只读，设置只能在本机修改。";
     } else if (scope === "loopback") {
       hint.className = "setting-desc";
       hint.textContent = "仅本机访问。";
@@ -392,7 +392,7 @@
       var note = document.createElement("p");
       note.className = "settings-desc remote-note";
       note.id = "remoteReadOnlyNote";
-      note.textContent = "当前为远程只读模式：设置仅能在运行 LlamaMonitor 的电脑上修改（本机 127.0.0.1 访问）。";
+      note.textContent = "当前为远程只读模式：设置仅能在运行 TokenMonitor 的电脑上修改（本机 127.0.0.1 访问）。";
       var first = document.querySelector(".settings-pane .settings-card");
       if (first) {
         var oldNote = document.getElementById("remoteReadOnlyNote");
@@ -435,7 +435,7 @@
         settingsDirty = false;
         // §50/§51：Toast 按生效方式区分（主题立即生效；其余需重启）
         ui.toast(data.restart_required
-          ? "设置已保存，部分更改将在重启 LlamaMonitor 后生效。"
+          ? "设置已保存，部分更改将在重启 TokenMonitor 后生效。"
           : "设置已保存", "ok");
       } else {
         ui.toast("保存失败：" + ((data && data.error && data.error.message) || "配置无效"), "err");
@@ -1070,7 +1070,7 @@
   /* §193-§196：退出确认（正在后台采集时说明会停止监控） */
   function exitApp() {
     ui.modal({
-      title: "退出 LlamaMonitor",
+      title: "退出 TokenMonitor",
       text: "退出后将停止后台监控，直到再次启动应用。确定退出？",
       okLabel: "退出",
       danger: true,
@@ -1080,7 +1080,7 @@
         btn.disabled = true;
         btn.textContent = "正在退出\u2026";
         api.post("/api/app/exit").then(function () {
-          ui.toast("LlamaMonitor 正在退出...", "ok");
+          ui.toast("TokenMonitor 正在退出...", "ok");
         }).catch(function () { /* 应用正在退出 */ });
       },
     });
@@ -1157,7 +1157,7 @@
     if (mode === "development") {
       note = "开发模式下无法安装更新（请运行 EXE / 便携版构建来安装更新）。";
     } else if (mode === "portable") {
-      note = "便携版：LlamaMonitor 会下载并校验 ZIP，但绝不覆盖自身。用下方按钮打开下载文件夹或 GitHub Release。";
+      note = "便携版：TokenMonitor 会下载并校验 ZIP，但绝不覆盖自身。用下方按钮打开下载文件夹或 GitHub Release。";
     }
     $("updModeNote").textContent = note;
     $("updPortableActions").hidden = mode !== "portable";
@@ -1184,7 +1184,7 @@
       api.post("/api/update/" + action)
         .then(function (d) {
           if (action === "install" && d && d.state === "INSTALLING") {
-            ui.toast("正在安装 " + (d.available_version || "更新") + " - LlamaMonitor 即将关闭，安装程序将接管...", "ok");
+            ui.toast("正在安装 " + (d.available_version || "更新") + " - TokenMonitor 即将关闭，安装程序将接管...", "ok");
           }
           return loadUpdateStatus();
         })
@@ -1281,7 +1281,7 @@
      远程模式只复制 Version/Platform/Schema/Status，不复制本地文件路径，§291） */
   async function copyDiagInfo() {
     var out = $("aboutCopyResult");
-    var lines = ["LlamaMonitor " + (aboutInfo ? aboutInfo.version : $("aboutVersion").textContent)];
+    var lines = ["TokenMonitor " + (aboutInfo ? aboutInfo.version : $("aboutVersion").textContent)];
     lines.push("Platform: Windows x64");
     lines.push("Database Schema: " + $("aboutSchema").textContent);
     var remote = !api.isLocal();
@@ -1419,8 +1419,8 @@
       var st = updateStatus || {};
       var to = st.available_version || "新版本";
       updateAction("install",
-        "安装 LlamaMonitor " + to + "？\n\n" +
-        "LlamaMonitor 将先创建更新前备份（数据库 + 配置），然后正常退出，" +
+        "安装 TokenMonitor " + to + "？\n\n" +
+        "TokenMonitor 将先创建更新前备份（数据库 + 配置），然后正常退出，" +
         "由安装程序替换程序文件。需要先完成一次已验证的更新下载。");
     });
     bind("btnUpdateCancel", "click", function () { updateAction("cancel"); });
@@ -1534,9 +1534,9 @@
     if (!el) return;
     try {
       var d = await api.get("/api/version");
-      el.textContent = (d.name || "LlamaMonitor") + " " + (d.version || "--");
+      el.textContent = (d.name || "TokenMonitor") + " " + (d.version || "--");
     } catch (e) {
-      el.textContent = "LlamaMonitor --";
+      el.textContent = "TokenMonitor --";
     }
   }
 

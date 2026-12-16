@@ -1,6 +1,6 @@
 # 配置指南（Config Guide）
 
-LlamaMonitor 的全部运行时配置位于 `config.json`，首次启动自动生成默认值。
+TokenMonitor 的全部运行时配置位于 `config.json`，首次启动自动生成默认值。
 本文档说明配置文件定位、字段语义与命令行覆盖。界面化操作见设置页
 （概览侧导航「设置」），字段与本文一一对应。
 
@@ -13,8 +13,8 @@ LlamaMonitor 的全部运行时配置位于 `config.json`，首次启动自动�
 项目根目录的 `config.example.json` 只是**参考模板**（包含全部可配置项和默认值），
 运行时不会读取它。
 
-> **修改配置后需要重启 LlamaMonitor 才生效**（当前版本没有热重载）。
-> 设置页保存会提示 "Settings saved. Restart LlamaMonitor to apply changes."
+> **修改配置后需要重启 TokenMonitor 才生效**（当前版本没有热重载）。
+> 设置页保存会提示 "设置已保存，部分更改将在重启 TokenMonitor 后生效。"
 
 ## 命令行参数（优先级最高）
 

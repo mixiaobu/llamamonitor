@@ -183,7 +183,7 @@ class UiTerminologyTests(unittest.TestCase):
             "打开数据目录",
             "打开日志目录",
             "打开备份目录",
-            "退出 LlamaMonitor",
+            "退出 TokenMonitor",
             "软件更新",
             "自动检查更新",
             "检查间隔",
@@ -203,7 +203,7 @@ class UiTerminologyTests(unittest.TestCase):
             "llama.cpp 本地只读监控工具",
             # Round-5：事件标题从前端 EVENT_TYPE_LABELS 硬编码改为后端
             # server.EVENT_PRESENTATION 统一来源（display_title），前端不再硬编码
-            # "llama-server 已连接 / LlamaMonitor 启动 / 数据库备份完成 / 数据库迁移"，
+            # "llama-server 已连接 / TokenMonitor 启动 / 数据库备份完成 / 数据库迁移"，
             # 其规范名称改由 test_event_titles_canonical（后端）守护。
             "tok/s",
             # Round 5 推理性能页新术语（防误删）
@@ -230,8 +230,8 @@ class UiTerminologyTests(unittest.TestCase):
         for title in [
             "llama.cpp 服务已恢复",
             "llama.cpp 服务不可达",
-            "LlamaMonitor 已启动",
-            "LlamaMonitor 已停止",
+            "TokenMonitor 已启动",
+            "TokenMonitor 已停止",
             "数据库备份完成",
             "数据库结构已升级",
         ]:
@@ -316,18 +316,19 @@ class UiTerminologyTests(unittest.TestCase):
 
     def test_sidebar_nav_two_char_in_order(self):
         """§2/§95/§96：Desktop 主导航必须真正渲染两字标签，顺序
-        概览→用量→性能→系统→显卡→历史（1.1.4 Round 4：桌面侧栏 系统 先于 显卡；
+        概览→用量→性能→分析→系统→显卡→历史（1.4.0 新增 性能分析 页，
+        导航标签两字"分析"；1.1.4 Round 4：桌面侧栏 系统 先于 显卡；
         Mobile 底栏保持 显卡 先于 系统，见 test_mobile_nav_labels_in_order）。"""
         html = self.html
-        nav = ["overview", "usage", "performance", "system", "gpu", "history"]
+        nav = ["overview", "usage", "performance", "perf", "system", "gpu", "history"]
         # 只取 Desktop navview（mobile-nav 用 .mnav-item 另一套，单独断言）
         navview = html[:html.index('class="mobile-nav"')]
         seq = re.findall(r'data-page="(%s)"' % "|".join(nav), navview)
-        # 标签：主导航 nav-label（仅取上面 6 页；设置/关于在底部单独断言）
+        # 标签：主导航 nav-label（仅取上面 7 页；设置/关于在底部单独断言）
         labels = [l.strip() for l in re.findall(r'<span class="nav-label">([^<]+)</span>', navview)]
         labels = labels[:len(seq)]
-        self.assertEqual(seq, nav, "主导航顺序应为 概览/用量/性能/系统/显卡/历史")
-        self.assertEqual(labels, ["概览", "用量", "性能", "系统", "显卡", "历史"],
+        self.assertEqual(seq, nav, "主导航顺序应为 概览/用量/性能/分析/系统/显卡/历史")
+        self.assertEqual(labels, ["概览", "用量", "性能", "分析", "系统", "显卡", "历史"],
                          "主导航标签必须两字且与顺序一致")
         # 底部：设置 / 关于
         self.assertIn('data-page="settings"', html)

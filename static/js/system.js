@@ -1,5 +1,5 @@
 /* ============================================================
- LlamaMonitor — System（Round-3 产品化精修）
+ TokenMonitor — System（Round-3 产品化精修）
  系统页 + 概览主机状态 + 性能页模型/Slot 接线。
  职责：
  - refreshStatus：/api/system/status -> 系统概览 6 项 + CPU/内存/磁盘/网络/功耗 + 概览主机状态摘要

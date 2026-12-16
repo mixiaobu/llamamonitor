@@ -1,5 +1,5 @@
 /* ============================================================
- LlamaMonitor — Formatters, 
+ TokenMonitor — Formatters, 
  全应用唯一格式化入口。单位规范：
  Tokens: K/M/B（卡片）；tooltip 原始值带千分位
  Memory: MiB / GiB

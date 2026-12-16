@@ -1,5 +1,5 @@
 /* ============================================================
- LlamaMonitor — API wrapper, 
+ TokenMonitor — API wrapper, 
  全应用唯一 fetch 入口：api.get / api.post / api.put。
  - AbortController 超时（默认 30s；不能无限挂）
  - HTTP 非 2xx -> ApiError{status, body}

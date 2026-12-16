@@ -1,5 +1,5 @@
 /* ============================================================
- LlamaMonitor — Pages
+ TokenMonitor — Pages
  页面级布局细节：图表容器 / GPU 卡片 / 更新区 / 备份列表等。
  组件复用 components.css；颜色只走 tokens。
  ============================================================ */
@@ -646,6 +646,72 @@
 }
 .perf-history-link { margin-top: var(--spacing-sm); }
 .perf-history-link .link { font-size: var(--font-size-caption); }
+
+/* 1.4.0 性能分析页（page-perf：配置档案 / 对比 / 请求历史 / 报告） */
+.perf-config-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--spacing-md);
+}
+@media (max-width: 900px) {
+  .perf-config-list { grid-template-columns: 1fr; }
+}
+.perf-config-card {
+  display: flex;
+  gap: var(--spacing-md);
+  align-items: flex-start;
+}
+.perf-config-card.selected { border-color: var(--accent); }
+.perf-config-check {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--font-size-caption);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.perf-config-main { flex: 1; min-width: 0; }
+.perf-config-title { font-weight: 600; }
+.perf-config-fp {
+  font-family: var(--font-mono, monospace);
+  font-weight: 400;
+  font-size: var(--font-size-caption);
+  color: var(--text-disabled);
+}
+.perf-config-meta,
+.perf-config-window {
+  font-size: var(--font-size-caption);
+  color: var(--text-secondary);
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+.perf-config-window { color: var(--text-disabled); }
+.perf-config-edit {
+  display: flex;
+  gap: var(--spacing-sm);
+  align-items: center;
+}
+.perf-config-edit .input { flex: 1; min-width: 0; }
+.perf-config-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.perf-report {
+  font-size: var(--font-size-body);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.perf-report h3 { margin: var(--spacing-md) 0 var(--spacing-sm); }
+.perf-report h4 { margin: var(--spacing-sm) 0 4px; }
+.perf-report-li { padding-left: 1em; }
+.perf-report code {
+  font-family: var(--font-mono, monospace);
+  background: var(--bg-subtle, rgba(127, 127, 127, 0.12));
+  padding: 0 4px;
+  border-radius: 3px;
+}
 
 /* C. 运行时状态（5 项，与摘要同构；§74-§76） */
 .runtime-grid {

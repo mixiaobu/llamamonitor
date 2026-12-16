@@ -13,8 +13,8 @@ tray_manager.py — 系统托盘（pystray + Pillow，Phase 10）
     Start with Windows（checkable，状态来自真实 Registry 缓存）
     ----
     Exit
-- tooltip：状态变化时更新（LlamaMonitor / LlamaMonitor - Online /
-  LlamaMonitor - llama.cpp Offline），不每 5 秒重建；
+- tooltip：状态变化时更新（TokenMonitor / TokenMonitor - Online /
+  TokenMonitor - llama.cpp Offline），不每 5 秒重建；
 - 状态数据来自 desktop 注入的 status_provider（复用 collector/gpu/DB 的
   现有状态，托盘自身不额外高频查库）；内部 30s 慢刷新线程负责更新菜单
   （pystray MenuItem 不可变 -> 重建 menu 对象 + icon.menu setter 自动
@@ -60,7 +60,7 @@ class TrayManager:
         self._reason: str | None = None
         # 当前状态缓存（status_provider 结果）：供 checked 回调与 tooltip 比较用
         self._status: dict = {}
-        self._tooltip = "LlamaMonitor"
+        self._tooltip = "TokenMonitor"
 
     # ------------------------------------------------------------------ 状态
 
@@ -145,7 +145,7 @@ class TrayManager:
             self._status = self._status_provider()
             self._tooltip = _tooltip_for(self._status)
             self._icon = pystray.Icon(
-                "LlamaMonitor", image, self._tooltip, self._build_menu(pystray)
+                "TokenMonitor", image, self._tooltip, self._build_menu(pystray)
             )
         except Exception as exc:
             self._available = False
@@ -255,7 +255,7 @@ def _zh_state(value) -> str:
 def _tooltip_for(status: dict) -> str:
     llama = status.get("llama")
     if llama == "Online":
-        return "LlamaMonitor - 在线"
+        return "TokenMonitor - 在线"
     if llama == "Offline":
-        return "LlamaMonitor - llama.cpp 离线"
-    return "LlamaMonitor"
+        return "TokenMonitor - llama.cpp 离线"
+    return "TokenMonitor"

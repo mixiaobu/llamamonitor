@@ -1,5 +1,5 @@
 /* ============================================================
- LlamaMonitor — Mobile（≤760px 真 Mobile 模式，1.1.2 新增）
+ TokenMonitor — Mobile（≤760px 真 Mobile 模式，1.1.2 新增）
  职责：在 tokens/base/layout/components/pages 之上做手机端收敛。
  - 表格 → Card Rows（daily / gaps / events）：不横滚，每行一卡，
  列名由 JS 的 td[data-label] 驱动 CSS::before 显示；

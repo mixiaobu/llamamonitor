@@ -148,7 +148,7 @@ class DashboardApiTests(unittest.TestCase):
             # 关键结构都在（Phase 15.1：中文文案 + 模块化 JS；status/range 等由 JS 渲染，
             # 故只断言静态骨架里稳定存在的元素）
             for marker in (
-                "LlamaMonitor",
+                "TokenMonitor",
                 # Phase 16F 术语审计：旧标记（逻辑 Token/缓存率…）已按
                 # docs/UI_TERMINOLOGY.md 统一为 新术语
                 "Token 总量",

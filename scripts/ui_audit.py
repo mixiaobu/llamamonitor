@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""LlamaMonitor 统一 UI 巡检工具（Microsoft Edge CDP）— 1.3.7 起长期复用。
+"""TokenMonitor 统一 UI 巡检工具（Microsoft Edge CDP）— 1.3.7 起长期复用。
 
 取代历史 scripts/*_111/112/113.js（硬编码 Chrome 路径、版本复制）。
 单一入口、版本无关；所有页面/视口/断点集中在此配置。
@@ -14,7 +14,7 @@
 
 选项:
   --url URL        被测应用（默认 http://127.0.0.1:8790）
-  --out DIR        输出目录（默认 artifacts/ui-137）
+  --out DIR        输出目录（默认 artifacts/ui-140）
   --port PORT      Edge CDP 调试端口（默认 9333，仅绑定本机）
   --headed         有头模式运行 Edge（默认 headless=new）
   --pages a,b,c    限定页面（默认全部 8 页）
@@ -42,8 +42,8 @@ except ImportError:  # pragma: no cover
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
-PAGES = ["overview", "usage", "performance", "system", "gpu", "history", "settings", "about"]
-SHEET_PAGES = {"history", "settings", "about"}   # 移动端经 ••• Overflow Sheet 到达
+PAGES = ["overview", "usage", "performance", "perf", "system", "gpu", "history", "settings", "about"]
+SHEET_PAGES = {"perf", "history", "settings", "about"}   # 移动端经 ••• Overflow Sheet 到达
 MNAV_PAGES = {"overview", "usage", "performance", "gpu", "system"}
 
 # 视口预设（规格 §8-§11）
@@ -172,6 +172,7 @@ class Audit:
         self.user_data = None
         self.cdp = None
         self.mobile = False
+        self._vp = (1920, 1080)
         self.errors = []          # 累计非噪音控制台错误
         self.net_fail = []        # 累计 >=400 / loadingFailed
 
@@ -259,6 +260,7 @@ class Audit:
 
     def set_viewport(self, w, h, mobile, dpr=1):
         self.mobile = mobile
+        self._vp = (w, h)
         self.cdp.send("Emulation.setDeviceMetricsOverride", {
             "width": w, "height": h, "deviceScaleFactor": dpr, "mobile": mobile})
         try:
@@ -281,13 +283,19 @@ class Audit:
             "(()=>{const s=document.querySelector('section.page.active');"
             "return s?s.id.replace('page-',''):null;})()")
 
+    def _mobile_layout(self):
+        """真实布局判定（与 CSS 断点一致）：宽 ≤760，或横屏且高 ≤480。
+        平板竖屏（768×1024 / 820×1180）走桌面侧栏布局——不能只看 mobile 标志。"""
+        w, h = getattr(self, "_vp", (0, 0))
+        return w <= 760 or (w > h and h <= 480)
+
     def goto_page(self, key, real=True):
         """真实点击导航：桌面 .nav-item；移动 .mnav-item 或 ••• Sheet。real=False 时退回 LM.nav.showPage。"""
         if not real:
             self.cdp.evaluate(f"LM.nav.showPage({json.dumps(key)})")
             self.cdp.drain(1.2)
             return self.active_page() == key
-        if not self.mobile:
+        if not self._mobile_layout():
             ok = self._click(f'.nav-item[data-page="{key}"]')
         elif key in MNAV_PAGES:
             ok = self._click(f'.mnav-item[data-page="{key}"]')
@@ -761,7 +769,7 @@ def main():
     ap = argparse.ArgumentParser(description="LlamaMonitor Edge CDP UI 巡检")
     ap.add_argument("cmd", choices=["smoke", "baseline", "check", "interact", "stress", "version"])
     ap.add_argument("--url", default="http://127.0.0.1:8790")
-    ap.add_argument("--out", default=os.path.join(ROOT, "artifacts", "ui-137"))
+    ap.add_argument("--out", default=os.path.join(ROOT, "artifacts", "ui-140"))
     ap.add_argument("--port", type=int, default=9333)
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--pages", default="")

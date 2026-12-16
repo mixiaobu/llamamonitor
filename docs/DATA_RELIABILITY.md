@@ -1,6 +1,6 @@
 # 数据可靠性与数据管理（Data Reliability）
 
-LlamaMonitor 是只读 sidecar：Token 统计全部来自 llama-server 的**累计 Counter delta**，
+TokenMonitor 是只读 sidecar：Token 统计全部来自 llama-server 的**累计 Counter delta**，
 因此"server 重启 / 断网 / 程序重启 / 睡眠 / 时钟跳变"等事件下的正确性由以下规则保证。
 完整验证见 [`REAL_SOAK_TEST.md`](REAL_SOAK_TEST.md)（确定性 soak 模拟 + ground truth 恒等式）。
 
@@ -26,7 +26,7 @@ LlamaMonitor 是只读 sidecar：Token 统计全部来自 llama-server 的**累�
 |---|---|
 | server_offline | 期间有轮询轮次但 metrics 不可达（server 宕机/断网） |
 | invalid_metrics | 期间 metrics 可达但核心 Counter 缺失 |
-| monitor_restart | LlamaMonitor 自身重启（上一进程停止 → 本进程首个有效样本） |
+| monitor_restart | TokenMonitor 自身重启（上一进程停止 → 本进程首个有效样本） |
 | system_pause_or_sleep | 期间**没有任何轮询轮次**且 monotonic 跳变超阈值（系统睡眠/挂起） |
 | unknown | GPU 侧无法区分原因的短断档 |
 

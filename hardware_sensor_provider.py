@@ -12,7 +12,7 @@ HardwareSensorProvider 接口，默认实现为 **LibreHardwareMonitorBridge**�
 - 严格只读：Bridge 只调用 LibreHardwareMonitorLib 的 Read()，
   绝不 Set Fan / Set Clock / Set Voltage / Set Power（GPU Provider 禁用，
   GPU 由 nvidia-smi 侧负责，避免重复采集）；
-- 生命周期：LlamaMonitor 启动时 CREATE_NO_WINDOW 拉起；退出时优雅终止
+- 生命周期：TokenMonitor 启动时 CREATE_NO_WINDOW 拉起；退出时优雅终止
   （先关 stdin 再 Terminate，绝不留下孤儿 HardwareSensorBridge.exe）；
   崩溃自动有限重启（指数退避 2s/4s/8s/.../30s 上限）；
 - 状态机：available（有传感器数据）/ partial（Bridge 活但暂无数据）/
@@ -137,7 +137,7 @@ class HardwareSensorProvider:
         """启动 reader 线程（实际拉起 Bridge 在线程内进行，可退避重试）。
 
         AUDIT-1.1.1 BUG-1111-007：启动前先清理孤儿 HardwareSensorBridge 进程
-        （LlamaMonitor 崩溃/被任务管理器强杀时 stop() 没跑，子进程可能残留）。
+        （TokenMonitor 崩溃/被任务管理器强杀时 stop() 没跑，子进程可能残留）。
         """
         if self._reader_thread is not None or not self.enabled:
             return
@@ -152,7 +152,7 @@ class HardwareSensorProvider:
         """
         启动时清理孤儿 HardwareSensorBridge 进程（AUDIT-1.1.1 BUG-1111-007）。
 
-        LlamaMonitor 崩溃或被强杀时 stop() 没执行，Bridge 子进程可能残留
+        TokenMonitor 崩溃或被强杀时 stop() 没执行，Bridge 子进程可能残留
         （父进程没了但 Bridge 还活着，每 5s 空转）。这里按可执行文件名
         找同名的 HardwareSensorBridge.exe（排除本进程），逐个 Terminate。
         返回清理的进程数。任何失败都不抛（不影响启动）。

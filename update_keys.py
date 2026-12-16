@@ -1,5 +1,5 @@
 r"""
-update_keys.py — LlamaMonitor 更新签名**公钥**（Phase 13）
+update_keys.py — TokenMonitor 更新签名**公钥**（Phase 13）
 
 本文件只包含**公钥**（公钥可以公开；私钥绝不进入源码 / EXE / Repo / Release）。
 支持多把受信公钥（key 轮换，见 docs/UPDATE_SECURITY.md）：

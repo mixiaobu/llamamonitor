@@ -1,5 +1,5 @@
 ; ============================================================================
-; LlamaMonitor — Inno Setup 6 安装脚本（Phase 12）
+; TokenMonitor — Inno Setup 6 安装脚本（Phase 12）
 ;
 ; 构建方式（不要手工改 AppId）：
 ;     ISCC /DAppVersion=1.0.0 LlamaMonitor.iss     （由 scripts/build_release.py 调用）
@@ -9,7 +9,7 @@
 ; - 默认安装到 {localappdata}\Programs\LlamaMonitor（per-user，无需管理员/UAC）；
 ; - 用户数据永远在 %LOCALAPPDATA%\LlamaMonitor（安装目录外）：
 ;   升级/卸载绝不触碰；卸载默认保留数据，仅当用户显式勾选
-;   "Remove LlamaMonitor monitoring data..." 才删除该固定目录；
+;   "Remove TokenMonitor monitoring data..." 才删除该固定目录；
 ; - 自定义 database.path（如 D:\MyData\llama.db）卸载时**从不**自动删除
 ;   （卸载只删默认数据目录，不读 config 里的任意路径）；
 ; - 升级/卸载前：PrepareToInstall 先尝试 `LlamaMonitor.exe --shutdown-existing`
@@ -20,7 +20,7 @@
 ; - 升级后若 autostart（HKCU Run "LlamaMonitor"）已启用：把命令更新为新
 ;   {app}\LlamaMonitor.exe（不新启用、不碰其他 Run 值）；
 ; - 不自动开启 Start with Windows（默认 Disabled，用户自行在 Settings 开启）；
-; - Finish 页 "Launch LlamaMonitor" 默认勾选；/VERYSILENT 不启动（skipifsilent）；
+; - Finish 页 "Launch TokenMonitor" 默认勾选；/VERYSILENT 不启动（skipifsilent）；
 ; - 不安装 Python / NVIDIA 组件 / llama.cpp；不建防火墙规则；不注册文件关联；
 ; - 无 telemetry / analytics。
 ; ============================================================================
@@ -29,8 +29,8 @@
   #error "必须传入版本: ISCC /DAppVersion=x.y.z LlamaMonitor.iss（版本唯一来源: version.py）"
 #endif
 
-#define AppName "LlamaMonitor"
-#define AppPublisher "LlamaMonitor Project"
+#define AppName "TokenMonitor"
+#define AppPublisher "TokenMonitor Project"
 ; 固定 AppId（2026-09-18 生成，永久不变 —— 改它 Windows 就认为是另一个软件）。
 ; 这里存"纯 GUID"；[Setup] 里用 {#AppIdBraced} 注入（带花括号）。
 #define AppIdGuid "7E811DED-4947-495D-8F9C-1725CF459D43"
@@ -89,7 +89,7 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 ; 故该任务在安装向导与卸载向导都会出现、默认不勾选：
 ;   - 安装时勾它无副作用（只有卸载的 DeinitializeUninstall 会执行删除）；
 ;   - 卸载时用户可勾它删除固定数据目录；静默卸载用 /TASKS=removedata 选择。
-Name: "removedata"; Description: "删除 LlamaMonitor 的监控数据与设置（Token 历史、GPU 历史、配置、备份、日志）。此操作不可撤销。自定义数据库位置不受影响。"; GroupDescription: "用户数据:"; Flags: unchecked
+Name: "removedata"; Description: "删除 TokenMonitor 的监控数据与设置（Token 历史、GPU 历史、配置、备份、日志）。此操作不可撤销。自定义数据库位置不受影响。"; GroupDescription: "用户数据:"; Flags: unchecked
 
 [Files]
 ; dist\LlamaMonitor\* 完整安装（含 static / assets / PyInstaller 运行时依赖）。
@@ -98,7 +98,8 @@ Name: "removedata"; Description: "删除 LlamaMonitor 的监控数据与设置�
 Source: "..\dist\LlamaMonitor\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-; 开始菜单（固定组名 LlamaMonitor）+ 可选桌面快捷方式
+; 开始菜单（组名 = {#AppName}，1.4.0 起 TokenMonitor；升级后旧组 LlamaMonitor
+; 的残留快捷方式仍指向 {app}\LlamaMonitor.exe，依旧可用）+ 可选桌面快捷方式
 Name: "{group}\{#AppName}"; Filename: "{app}\LlamaMonitor.exe"; WorkingDir: "{app}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\LlamaMonitor.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
@@ -108,8 +109,8 @@ Filename: "{app}\LlamaMonitor.exe"; Description: "启动 {#AppName}"; Flags: now
 ; Phase 13：更新器触发的升级完成后自动启动新版（update_service 用 /SILENT /NORESTART
 ; /APPUPDATE[_BG] 启动安装器）。普通手工 /SILENT 安装不受影响（无 /APPUPDATE 参数，
 ; skipifsilent 条目照旧不启动；以下两条只在对应 Check 为真时出现在 Finish 页）。
-Filename: "{app}\LlamaMonitor.exe"; Description: "更新后启动 LlamaMonitor"; Flags: nowait postinstall; Check: IsAppUpdateInstall
-Filename: "{app}\LlamaMonitor.exe"; Parameters: "--background"; Description: "更新后启动 LlamaMonitor（后台）"; Flags: nowait postinstall; Check: IsAppUpdateBg
+Filename: "{app}\LlamaMonitor.exe"; Description: "更新后启动 TokenMonitor"; Flags: nowait postinstall; Check: IsAppUpdateInstall
+Filename: "{app}\LlamaMonitor.exe"; Parameters: "--background"; Description: "更新后启动 TokenMonitor（后台）"; Flags: nowait postinstall; Check: IsAppUpdateBg
 
 [Code]
 // 说明：本 [Code] 只用 Inno 内置函数（RegQueryStringValue / RegWriteStringValue /
@@ -288,7 +289,7 @@ begin
       Log('Downgrade blocked (silent): installed=' + InstalledVersion + ' > new={#AppVersion}. Aborting.');
     end
     else
-      MsgBox('已安装更新的 LlamaMonitor 版本（' + InstalledVersion + '）。' + #13#10 +
+      MsgBox('已安装更新的 TokenMonitor 版本（' + InstalledVersion + '）。' + #13#10 +
              '安装旧版本（' + '{#AppVersion}' + '）可能与新版本的数据库结构不兼容。' + #13#10#13#10 +
              '请优先使用升级（或等待更新的构建），或先卸载当前版本。',
              mbError, MB_OK);

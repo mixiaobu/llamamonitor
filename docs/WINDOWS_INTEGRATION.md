@@ -4,7 +4,7 @@
 
 - 关闭窗口（右上角 X）**只隐藏到托盘**：FastAPI、Collector、GPU 采集、SQLite、
   托盘图标全部继续运行，监控不中断；首次关闭时托盘气泡提示一次。
-- **真正退出**只有三种方式：托盘菜单 → Exit；设置 → 应用 → 退出 LlamaMonitor
+- **真正退出**只有三种方式：托盘菜单 → Exit；设置 → 应用 → 退出 TokenMonitor
   （需确认）；`POST /api/app/exit`。
 - 托盘菜单：Open Dashboard（左键单击托盘图标也是打开）、后端 / GPU / Today
   只读状态、Open Data/Log Folder、Start with Windows、Exit。

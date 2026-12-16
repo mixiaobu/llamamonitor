@@ -1,4 +1,4 @@
-# LlamaMonitor HTTP API（Phase 14，1.1 增补）
+# TokenMonitor HTTP API（Phase 14，1.1 增补；1.4.0 更名）
 
 > 监听地址：**127.0.0.1:8765**（仅回环；端口被占用时应用启动失败，不静默换端口）。
 > 无认证（回环隔离 + 本地单用户假设）；FastAPI `docs_url/redoc_url/openapi_url`
@@ -51,6 +51,15 @@
 | GET | `/api/strata/requests?limit=60` | 1.3.2：最近请求（≤20 复用轮询内存态；>20 触发 `/metrics?requests=all` 按需抓取，30s TTL + 上限 200） |
 | GET | `/api/strata/uptime` | 1.3.2：引擎 uptime + 并发（/v1/status，5 分钟低频；重启后归零） |
 | GET | `/api/strata/hardware-trend?minutes=60` | 1.3.2：Strata 主机硬件历史（strata_hardware 表，15s 采样；`server_local` 标注来源；>2000 点降采样） |
+
+### 性能分析（1.4.0+，只读；meta 修改仅回环）
+
+| 方法 | 路径 | L | 说明 |
+|---|---|---|---|
+| GET | `/api/perf/configs` | | 配置档案列表（first_seen 升序 = 变更历史顺序；`config` 已解析为对象；采样参数指纹去重） |
+| PUT | `/api/perf/configs/{profile_id}/meta` | ✓ | 编辑档案名称/备注（仅元数据；空字符串归一为 NULL；非字符串 400） |
+| GET | `/api/perf/requests` | | 请求级性能历史（start_ts 倒序；筛选 `server`/`start`/`end`/`profile_id`；分页 `limit`≤5000/`offset`；非法 `profile_id` → 422；返回 `total` 供分页） |
+| GET | `/api/perf/requests.csv` | | 1.4.0 §5：同筛选全量导出（不分页，防御性上限 50000 行；UTF-8 with BOM；时间列 ISO-8601 本地时间 + epoch 原始值；含档案名；绝不含请求正文） |
 
 ### 系统监控（1.1，只读）
 

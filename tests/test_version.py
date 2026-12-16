@@ -38,7 +38,7 @@ class VersionFormatTests(unittest.TestCase):
         mod = _load_version_module()
         self.assertRegex(mod.__version__, r"^\d+\.\d+\.\d+$")
         self.assertFalse(mod.__version__.startswith("v"), "内部 version 值不带 v 前缀")
-        self.assertEqual(mod.APP_NAME, "LlamaMonitor")
+        self.assertEqual(mod.APP_NAME, "TokenMonitor")
 
     def test_pe_file_version_conversion(self):
         """§9：SemVer x.y.z -> Windows FileVersion x.y.z.0（build_release 统一转换）。"""
@@ -56,9 +56,9 @@ class VersionFormatTests(unittest.TestCase):
             self.assertIn("prodvers=(9, 8, 7, 0)", text)
             self.assertIn("StringStruct('FileVersion', '9.8.7.0')", text)
             self.assertIn("StringStruct('ProductVersion', '9.8.7')", text)
-            self.assertIn("StringStruct('ProductName', 'LlamaMonitor')", text)
-            self.assertIn("StringStruct('FileDescription', 'LlamaMonitor')", text)
-            self.assertIn("StringStruct('CompanyName', 'LlamaMonitor Project')", text)
+            self.assertIn("StringStruct('ProductName', 'TokenMonitor')", text)
+            self.assertIn("StringStruct('FileDescription', 'TokenMonitor')", text)
+            self.assertIn("StringStruct('CompanyName', 'TokenMonitor Project')", text)
         finally:
             # 恢复真实版本对应的资源文件（避免残留 9.8.7）
             build_release.write_version_info(mod.__version__)
@@ -100,7 +100,7 @@ class ApiVersionTests(unittest.TestCase):
             r = client.get("/api/version")
             self.assertEqual(r.status_code, 200)
             data = r.json()
-            self.assertEqual(data["name"], "LlamaMonitor")
+            self.assertEqual(data["name"], "TokenMonitor")
             self.assertEqual(data["version"], mod.__version__)
             self.assertEqual(data["app_version"], mod.__version__)
             self.assertEqual(data["schema_version"], CURRENT_SCHEMA_VERSION)

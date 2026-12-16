@@ -1,5 +1,5 @@
 /* ============================================================
- LlamaMonitor — App bootstrap
+ TokenMonitor — App bootstrap
  应用启动 / 全局状态 / 页面数据接线 / 主题控制器 / 轮询注册。
  职责
  - loadConfig：/api/config（主题、刷新间隔、服务器地址）
@@ -659,13 +659,13 @@
 
   var GAP_REASON_LABELS = {
     server_offline: "llama.cpp 服务不可达",
-    monitor_restart: "LlamaMonitor 重启",
+    monitor_restart: "TokenMonitor 重启",
     system_pause_or_sleep: "系统休眠",
     invalid_metrics: "采集超时 / 异常",
     unknown: "原因未确定",
   };
-  // Round-5：来源 = 哪个数据源采样缺失（llama.cpp/Strata/GPU/系统/LlamaMonitor），弃"GPU 采集"式写法（§93-96）
-  var GAP_SOURCE_LABELS = { llama: "llama.cpp", strata: "Strata", gpu: "GPU", system: "系统", application: "LlamaMonitor" };
+  // Round-5：来源 = 哪个数据源采样缺失（llama.cpp/Strata/GPU/系统/TokenMonitor），弃"GPU 采集"式写法（§93-96）
+  var GAP_SOURCE_LABELS = { llama: "llama.cpp", strata: "Strata", gpu: "GPU", system: "系统", application: "TokenMonitor" };
   // AUDIT-1.1.1 UX-1111-007：数据库状态 raw 值（healthy/warning/unavailable…）
   // 中文化显示；未知值回退 raw，绝不显示空白。
   var DB_STATUS_LABELS = {
@@ -770,7 +770,7 @@
           var b = $("historySchemaBanner");
           if (b) {
             b.hidden = false; b.className = "schema-banner amber";
-            b.innerHTML = "<span class='sb-icon'></span><span>数据库由更新版本的 LlamaMonitor 创建。当前版本仅以只读方式打开，不会修改或降级数据库。（Schema v" +
+            b.innerHTML = "<span class='sb-icon'></span><span>数据库由更新版本的 TokenMonitor 创建。当前版本仅以只读方式打开，不会修改或降级数据库。（Schema v" +
               escText(h.db_schema_version) + " · 当前版本支持至 v" + escText(h.app_schema_version) + "）</span>";
             var ic = b.querySelector(".sb-icon"); if (ic && LM.icons) ic.innerHTML = LM.icons.get("warning");
           }
@@ -3801,6 +3801,10 @@
       refreshLlamaLora();
       // 模型与运行环境（静态；进页刷新即可，不高频轮询）
       if (LM.system) LM.system.refreshLlamaInfo();
+    });
+    // 1.4.0 性能分析页（配置档案 / 请求历史 / 对比 / 报告导出）
+    LM.nav.registerPage("perf", function () {
+      if (window.LM && LM.perf) LM.perf.show();
     });
     // 1.1 / Round-3 系统页（含新增 内存趋势 / 功耗趋势 图）
     LM.nav.registerPage("system", function () {

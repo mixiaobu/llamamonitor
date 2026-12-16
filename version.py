@@ -1,5 +1,5 @@
 r"""
-version.py — LlamaMonitor 唯一版本源（Phase 12）
+version.py — TokenMonitor 唯一版本源（Phase 12）
 
 整个项目只在这里维护版本号：
 - Python 代码（/api/version、/api/status、About）：from version import __version__
@@ -14,5 +14,5 @@ Windows PE FileVersion 由构建脚本统一转换为 x.y.z.0（如 1.0.0 -> 1.0
 不手工维护第二份版本。
 """
 
-__version__ = "1.3.10"
-APP_NAME = "LlamaMonitor"
+__version__ = "1.4.0"
+APP_NAME = "TokenMonitor"

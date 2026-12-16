@@ -1,5 +1,5 @@
 /* ============================================================
- LlamaMonitor — Components, 
+ TokenMonitor — Components, 
  统一组件：StatusBadge / InfoBar / Toast（去重）/
  Modal（focus trap + Escape）/ EmptyState/
  InfoTooltip/ Segmented。

@@ -1,5 +1,5 @@
 r"""
-build_release.py — LlamaMonitor Release 构建（Phase 12 + Phase 13 签名）。
+build_release.py — TokenMonitor Release 构建（Phase 12 + Phase 13 签名）。
 
 流程（§10/§94）：
 1. 读取 version.py（唯一版本源）并校验 ^\d+\.\d+\.\d+$（非法即失败）；
@@ -186,13 +186,13 @@ VSVersionInfo(
   kids=[
     StringFileInfo(
       [StringTable('040904B0',
-        [StringStruct('CompanyName', 'LlamaMonitor Project'),
-         StringStruct('FileDescription', 'LlamaMonitor'),
+        [StringStruct('CompanyName', 'TokenMonitor Project'),
+         StringStruct('FileDescription', 'TokenMonitor'),
          StringStruct('FileVersion', '{file_version}'),
-         StringStruct('InternalName', 'LlamaMonitor'),
-         StringStruct('LegalCopyright', '{year} LlamaMonitor Project'),
+         StringStruct('InternalName', 'TokenMonitor'),
+         StringStruct('LegalCopyright', '{year} TokenMonitor Project'),
          StringStruct('OriginalFilename', 'LlamaMonitor.exe'),
-         StringStruct('ProductName', 'LlamaMonitor'),
+         StringStruct('ProductName', 'TokenMonitor'),
          StringStruct('ProductVersion', '{version}')])
       ]
     ),
@@ -246,7 +246,7 @@ def run_pyinstaller(version_info: Path) -> Path:
 def smoke_test(exe: Path, version: str) -> None:
     """
     Release EXE smoke test（§52）：
-    `LlamaMonitor.exe --version` 输出 `LlamaMonitor <version>`、退出码 0、
+    `LlamaMonitor.exe --version` 输出 `TokenMonitor <version>`、退出码 0、
     不启动 Collector/FastAPI/Tray/数据库（临时 LOCALAPPDATA 隔离，不碰真实数据）。
     """
     log("smoke test: LlamaMonitor.exe --version（临时 LOCALAPPDATA 隔离）")
@@ -259,7 +259,7 @@ def smoke_test(exe: Path, version: str) -> None:
             capture_output=True, timeout=120, env=env,
             cwd=str(exe.parent),
         )
-    expected = f"LlamaMonitor {version}"
+    expected = f"TokenMonitor {version}"
     got = _decoded(proc.stdout).strip()
     if proc.returncode != 0 or expected not in got:
         fail(f"smoke test 失败: exit={proc.returncode} stdout={got!r} stderr={_decoded(proc.stderr)[:300]!r}")
