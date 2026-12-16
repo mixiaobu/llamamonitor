@@ -59,8 +59,14 @@ class CollectorPollerLoopTests(unittest.TestCase):
 
         async def _drive():
             task = asyncio.create_task(collector.run(out=outputs.append))
-            # 给 HOT 循环跑 ~5 轮（hot_interval=0.01s）
-            await asyncio.sleep(0.06)
+            # 条件驱动：等到 HOT 轮与输出各 >=3 次（hot_interval=0.01s 下正常
+            # 只需几十毫秒）。固定 sleep 在慢速/高负载 runner 上会饿死循环
+            # （CI 上 0.06s 窗口内 HOT 轮一次都没跑 -> 0 >= 3 失败）；最多等
+            # 5s，超时留给下方断言暴露。
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 5.0
+            while (calls["n"] < 3 or len(outputs) < 3) and loop.time() < deadline:
+                await asyncio.sleep(0.005)
             task.cancel()
             try:
                 await task
@@ -98,7 +104,11 @@ class CollectorPollerLoopTests(unittest.TestCase):
 
         async def _drive():
             task = asyncio.create_task(collector.run(out=_boom_out))
-            await asyncio.sleep(0.06)
+            # 条件驱动等待（同上：固定 sleep 在慢速 runner 上会饿死循环）
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 5.0
+            while (hot_calls["n"] < 3 or out_calls["n"] < 3) and loop.time() < deadline:
+                await asyncio.sleep(0.005)
             task.cancel()
             try:
                 await task
