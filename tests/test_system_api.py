@@ -57,7 +57,24 @@ class SystemApiTests(unittest.TestCase):
         # 本测试直接 _ingest 注入数据：禁用真实 Bridge 子进程（lifespan 的 start() 不起）
         self._sensors.enabled = False
 
-        # 预填一条最新采样（含缺失字段，验证 null 透传）
+        # 固定静态库存（避免 lifespan 的 read_inventory 跑真实 CIM/PowerShell —— 慢且值不确定）
+        self._fixed_inv = {"os": "Windows 11", "cpu_model": "Test CPU",
+                           "logical_cpus": 16, "installed_ram_bytes": 32 * 1024 ** 3}
+        self._system.inventory = self._fixed_inv
+        self._inv_patch = mock.patch.object(self._system, "read_inventory",
+                                            return_value=self._fixed_inv)
+        self._inv_patch.start()
+
+        self._app = build_app(self._db, self._collector, system=self._system, sensors=self._sensors)
+        self._client = TestClient(self._app)
+        self._client.__enter__()
+        # 1.5.0 A7：lifespan 启动即采（server.py `await _system_work()`）会用真实
+        # psutil 样本覆盖预填的 latest（poll_interval_seconds=3600 只挡周期轮，
+        # 挡不住启动轮）-> 启动完成后再注入假样本，测试语义依赖 42.0/24GiB 固定值。
+        self._prefill_latest()
+
+    def _prefill_latest(self):
+        """预填一条最新采样（含缺失字段，验证 null 透传）。"""
         self._system.latest = SystemSample(
             timestamp=NOW,
             cpu_usage_percent=42.0,
@@ -75,20 +92,7 @@ class SystemApiTests(unittest.TestCase):
         )
         self._system.available = True
         self._system.last_update = NOW
-        self._system.inventory = {"os": "Windows 11", "cpu_model": "Test CPU",
-                                  "logical_cpus": 16, "installed_ram_bytes": 32 * 1024 ** 3}
-
-        # 固定静态库存（避免 lifespan 的 read_inventory 跑真实 CIM/PowerShell —— 慢且值不确定）
-        self._fixed_inv = {"os": "Windows 11", "cpu_model": "Test CPU",
-                           "logical_cpus": 16, "installed_ram_bytes": 32 * 1024 ** 3}
         self._system.inventory = self._fixed_inv
-        self._inv_patch = mock.patch.object(self._system, "read_inventory",
-                                            return_value=self._fixed_inv)
-        self._inv_patch.start()
-
-        self._app = build_app(self._db, self._collector, system=self._system, sensors=self._sensors)
-        self._client = TestClient(self._app)
-        self._client.__enter__()
 
     def tearDown(self):
         self._client.__exit__(None, None, None)

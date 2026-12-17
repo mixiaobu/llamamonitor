@@ -584,6 +584,8 @@
             <span class="sh-title">MTP（Multi-Token Prediction） <span class="info-tip-slot" data-tip="Multi-Token Prediction：多 Token 预测。在当前 llama.cpp 中，MTP 可作为 Draft 来源用于推测解码，草稿 Token 由主模型批量验证。"></span></span>
             <span class="sh-actions">
               <div class="seg" id="perfMtpRange" role="group" aria-label="MTP 时间范围"></div>
+              <!-- 1.5.0 B10：趋势聚合粒度（日/周/月；纯前端对 /api/mtp/range 的逐日行分桶） -->
+              <div class="seg" id="perfMtpGran" role="group" aria-label="MTP 趋势粒度"></div>
             </span>
           </div>
           <div class="section-body mtp-group">
@@ -1295,6 +1297,12 @@
               <div class="chart" id="chartSysPower" data-chart="chartSysPower"></div>
               <div class="chart-empty-overlay"></div>
             </div>
+            <!-- 1.5.0 B8：多日能耗趋势（/api/system/daily?days=30 监测组件口径） -->
+            <div class="card chart-box" id="chartSysEnergyBox">
+              <div class="card-title">监测组件多日能耗趋势（近 30 日，估算）</div>
+              <div class="chart" id="chartSysEnergy" data-chart="chartSysEnergy"></div>
+              <div class="chart-empty-overlay"></div>
+            </div>
           </div>
         </div>
 
@@ -1433,6 +1441,12 @@
           <div class="section-body">
             <div class="card">
               <div id="gpuEnergy"></div>
+            </div>
+            <!-- 1.5.0 B8：多日能耗趋势（/api/gpu/daily?days=30 按日跨卡求和） -->
+            <div class="card chart-box" id="chartGpuEnergyBox">
+              <div class="card-title">多日能耗趋势（近 30 日，估算）</div>
+              <div class="chart" id="chartGpuEnergy" data-chart="chartGpuEnergy"></div>
+              <div class="chart-empty-overlay"></div>
             </div>
           </div>
         </div>

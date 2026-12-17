@@ -1230,17 +1230,32 @@ class Database:
         ).fetchone()
         return (first[0] if first else None, last[0] if last else None)
 
-    def get_mtp_position_daily(self, date: str) -> dict[str, int]:
+    def get_mtp_position_daily(self, date: str, days: int | None = None) -> dict[str, int]:
         """
-        指定日期的 per-position 接受数：{position: accepted_tokens}。
+        per-position 接受数：{position: accepted_tokens}。
 
-        服务器不提供 position 数据（或当天尚无增量）时返回空 dict。
+        不传 days 时查单日（date）；传 days=N 时对最近 N 个自然日
+        [date-(N-1)天, date] 求和（1.5.0 B6：MTP 范围控制整个 Section，
+        位置图与 summary 必须同窗——旧实现逐日循环求和，语义等价但 N 次
+        查询；这里一次 SQL 完成）。服务器不提供 position 数据（或窗口内
+        尚无增量）时返回空 dict。
         """
         conn = self._connect()
-        rows = conn.execute(
-            "SELECT position, accepted_tokens FROM mtp_position_daily WHERE date = ?",
-            (date,),
-        ).fetchall()
+        if days is None:
+            rows = conn.execute(
+                "SELECT position, accepted_tokens FROM mtp_position_daily WHERE date = ?",
+                (date,),
+            ).fetchall()
+        else:
+            n = max(1, int(days))
+            end = datetime.strptime(date, "%Y-%m-%d")
+            start = (end - timedelta(days=n - 1)).strftime("%Y-%m-%d")
+            rows = conn.execute(
+                "SELECT position, SUM(accepted_tokens) AS accepted_tokens "
+                "FROM mtp_position_daily WHERE date BETWEEN ? AND ? "
+                "GROUP BY position",
+                (start, date),
+            ).fetchall()
         return {row["position"]: row["accepted_tokens"] for row in rows}
 
     def get_latest_live_sample(self) -> dict | None:

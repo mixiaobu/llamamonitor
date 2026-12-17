@@ -760,7 +760,9 @@
     var p = pal(), col = colors();
     var pos = positions || [];
     setEmpty(containerId, pos.length === 0, "无位置数据",
-      "llama-server 在所选范围内尚未报告按 Draft 位置的接受数据。");
+      // B14（1.5.0 阶段四）：文案随后端中性化——位置数据由报告方后端写入
+      // （llama.cpp 与 Strata 均可能），且范围随 MTP 选择器（今日/7/30/全部）。
+      "监控后端在所选范围（MTP 范围）内尚未报告按 Draft 位置的接受数据。");
     if (!pos.length) return;
     // 只有 4 根柱左右：bar 宽度 40~56px（§249），label 全显（§107-§108 interval=0）。
     // tooltip 只展示**已接受 count**（§104-§106：无 per-position 分母，禁止算接受率）。
@@ -793,6 +795,50 @@
         name: "已接受 Draft Token", type: "bar", barMaxWidth: posBw,
         itemStyle: { color: col.mtp, borderRadius: [3, 3, 0, 0] },
         data: pos.map(function (x) { return x.accepted_tokens; }),
+      }],
+    }, true);
+  }
+
+  /* ================================================================
+   1.5.0 B8 图表：多日能耗趋势（daily energy_wh 柱状图；GPU 页与系统页共用）
+   points = [{date:'YYYY-MM-DD', wh:Number|null}]，按日期升序；wh=null 的
+   日子跳过（无功耗遥测不积分，不按 0 计——与 renderGpuEnergy 同口径）。 */
+  function renderEnergyTrendChart(containerId, id, points) {
+    var c = chart(id);
+    if (!c) return;
+    var p = pal(), col = colors();
+    var pts = (points || []).filter(function (x) { return x && x.wh != null; });
+    setEmpty(containerId, pts.length === 0, "无能耗数据",
+      "近 30 日没有可积分估算的功耗采样（或后端未报告功耗遥测）。");
+    if (!pts.length) return;
+    c.setOption({
+      animation: false,
+      tooltip: Object.assign(baseTooltip(), {
+        trigger: "axis",
+        axisPointer: { type: "shadow" },
+        formatter: function (params) {
+          var it = params[0];
+          return "<div style='font-weight:600;margin-bottom:4px'>" + it.name + "</div>" +
+            "能耗（估算）：<b>" + F.formatEnergy(it.value) + "</b>";
+        },
+      }),
+      grid: { left: 8, right: 8, top: 24, bottom: 4, containLabel: true },
+      xAxis: {
+        type: "category",
+        data: pts.map(function (x) { return x.date.slice(5); }),
+        axisLabel: Object.assign(baseAxisLabel(p), { interval: "auto" }),
+        axisLine: { lineStyle: { color: p.split } },
+        axisTick: { show: false },
+      },
+      yAxis: {
+        type: "value",
+        axisLabel: baseAxisLabel(p),
+        splitLine: { lineStyle: { color: p.split } },
+      },
+      series: [{
+        name: "能耗（估算）", type: "bar", barMaxWidth: 28,
+        itemStyle: { color: col.power, borderRadius: [3, 3, 0, 0] },
+        data: pts.map(function (x) { return x.wh; }),
       }],
     }, true);
   }
@@ -1570,6 +1616,7 @@
     renderTpsChart: renderTpsChart,
     renderMtpChart: renderMtpChart,
     renderMtpPosChart: renderMtpPosChart,
+    renderEnergyTrendChart: renderEnergyTrendChart,
     renderGpuUtilChart: renderGpuUtilChart,
     renderGpuPowerChart: renderGpuPowerChart,
     renderGpuTempChart: renderGpuTempChart,

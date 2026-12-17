@@ -5,7 +5,7 @@
  - refreshStatus：/api/system/status -> 系统概览 6 项 + CPU/内存/磁盘/网络/功耗 + 概览主机状态摘要
  - refreshLive：/api/system/live?minutes=N&max_points=N -> CPU/内存/磁盘/网络/功耗 图表 + chart header 摘要
  - refreshNetworkInterfaces：/api/system/network-interfaces -> 接口选择器（自动=默认路由主接口）
- - refreshDaily：/api/system/daily?days=1 -> 今日监测组件能耗（估算）
+ - refreshDaily：/api/system/daily?days=30 -> 今日监测组件能耗（估算）+ 多日能耗趋势（1.5.0 B8）
  - refreshSensors：/api/system/sensors -> 硬件传感器（温度/风扇/其它 结构化；Provider 状态）
  - refreshInventory：/api/system/inventory -> 硬件信息 + 卷容量 + 运行时长
  - refreshLlamaInfo/refreshLlamaSlots：/api/llama/info + /api/llama/slots -> 性能页
@@ -104,7 +104,7 @@
         var compW = componentPower(pw);
         setText("sysCompPower", compW == null ? F.NA : F.formatPower(compW));
         setSub("sysCompPowerSub", componentPowerSub(pw));
-        _uptime();
+        _uptime(d.uptime_seconds);
 
         /* --- CPU 区 Summary（§35：当前利用率 / 当前频率 / Package 温度 / Package 功耗） --- */
         setText("sysCpuPct", cpu.usage_percent == null ? F.NA : F.formatPercent(cpu.usage_percent, 0));
@@ -152,8 +152,12 @@
         }
       });
   }
-  function _uptime() {
+  /* 1.5.0 A10：uptime 不再单依赖启动期 inventory 的 boot_time 一次性读取——
+     /api/system/status 的 uptime_seconds（服务端已加 psutil.boot_time 实时兜底）
+     作为 fallback 传入。 */
+  function _uptime(fallbackSecs) {
     var up = uptimeSecs(lastInventory && lastInventory.boot_time);
+    if (up == null && fallbackSecs != null) up = fallbackSecs;
     setText("sysUptime", up == null ? F.NA : uptimeText(up));
   }
   /* 磁盘/网络双行（§26/§27）：↓ 读 / ↑ 写、↓ 收 / ↑ 发；单侧缺失该行 --（不清空整卡）。 */
@@ -199,14 +203,19 @@
       .catch(function (e) { console.warn("system live failed:", e.message || e); });
   }
 
-  /* ================= 今日监测组件能耗（估算，daily） ================= */
+  /* ================= 监测组件能耗（估算，daily；1.5.0 B8 起 days=30） ================= */
   function refreshDaily() {
-    return api.get("/api/system/daily?days=1")
+    return api.get("/api/system/daily?days=30")
       .then(function (d) {
         var days = (d && d.days) || [];
         var today = days.length ? days[days.length - 1] : null;
         var wh = today ? today.monitored_component_energy_wh : null;
         setText("sysEnergyToday", wh == null ? F.NA : F.formatEnergy(wh));
+        // 1.5.0 B8：多日能耗趋势（监测组件口径 = CPU + 被监控 GPU，后端已合成）
+        var points = days.map(function (r) {
+          return { date: r.date, wh: r.monitored_component_energy_wh };
+        });
+        charts.renderEnergyTrendChart("chartSysEnergyBox", "chartSysEnergy", points);
       })
       .catch(function (e) { console.warn("system daily failed:", e.message || e); });
   }
@@ -229,6 +238,11 @@
     var opt = document.createElement("option");
     opt.value = "auto"; opt.textContent = "自动" + (defaultName ? " · " + defaultName : "");
     sel.appendChild(opt);
+    // 1.5.0 A6：补「接口合计」选项——此前 _renderNetIface 有 sum 分支但下拉
+    // 从无该选项（不可达），server 端 network-interfaces docstring 却声称支持
+    var sumOpt = document.createElement("option");
+    sumOpt.value = "sum"; sumOpt.textContent = "接口合计（全部网卡）";
+    sel.appendChild(sumOpt);
     netIfaces.forEach(function (itf) {
       var o = document.createElement("option");
       o.value = itf.name;
@@ -254,9 +268,10 @@
         sel = $("sysNetIface");
     var chosen = (netIface && netIface !== "auto") ? netIface : (net.interface || null);
     var isAuto = (!netIface || netIface === "auto");
+    var isSum = netIface === "sum";
     var itf = null;
     netIfaces.forEach(function (x) { if (x.name === chosen) itf = x; });
-    var dispName = chosen ? chosen : (isAuto ? "接口合计" : "--");
+    var dispName = isSum ? "接口合计" : (chosen ? chosen : (isAuto ? "接口合计" : "--"));
     if (nameEl) nameEl.textContent = dispName;
     if (cardEl) { cardEl.textContent = dispName; cardEl.classList.toggle("dim", !chosen); }
     // 链路速度 / 类型
@@ -271,12 +286,25 @@
       if (txEl) { txEl.textContent = a.tx_bps == null ? F.NA : F.formatBytes(a.tx_bps) + "/s"; txEl.classList.toggle("dim", a.tx_bps == null); }
     } else if (isAuto && net.interface != null) {
       // auto 且默认接口 -> 后端 net.rx/tx 已是默认接口速率（refreshStatus 已填），不覆盖
-    } else if (netIface === "sum") {
-      if (rxEl) rxEl.textContent = net.rx_bps == null ? F.NA : F.formatBytes(net.rx_bps) + "/s";
+    } else if (isSum) {
+      // 1.5.0 A6：合计 = 全接口 adapters 求和（net.rx/tx 是默认接口口径，不能当合计）
+      var srx = 0, stx = 0, have = false;
+      Object.keys(adapters).forEach(function (k) {
+        var a = adapters[k] || {};
+        if (a.rx_bps != null) { srx += a.rx_bps; have = true; }
+        if (a.tx_bps != null) { stx += a.tx_bps; have = true; }
+      });
+      if (rxEl) { rxEl.textContent = have ? F.formatBytes(srx) + "/s" : F.NA; rxEl.classList.toggle("dim", !have); }
+      if (txEl) { txEl.textContent = have ? F.formatBytes(stx) + "/s" : F.NA; txEl.classList.toggle("dim", !have); }
     }
-    // 图表 note（§101：接口合计时提示可能含虚拟网卡）
+    // 图表 note（§101：接口合计时提示可能含虚拟网卡；1.5.0 A6：显性化
+    // 「历史曲线恒为全接口合计」——per-NIC 不落库，不随选择器变化）
     var note = $("sysNetChartNote");
-    if (note) note.textContent = isAuto ? (net.interface ? "" : "全接口合计（可能含虚拟网卡）") : "";
+    if (note) {
+      note.textContent = isAuto
+        ? (net.interface ? "" : "全接口合计（可能含虚拟网卡）")
+        : "历史曲线恒为全接口合计（不随接口选择变化；可能含虚拟网卡）";
+    }
   }
 
   /* ================= 硬件传感器（结构化 §134-§153） ================= */
@@ -307,7 +335,11 @@
           if (state === "available") { mon.classList.add("ok"); if (advEl) advEl.textContent = "可用"; }
           else if (state === "partial") { mon.classList.add("warn"); if (advEl) advEl.textContent = "部分可用"; }
           else { mon.classList.add("bad"); if (advEl) advEl.textContent = "不可用"; }
-          if (monSub) monSub.textContent = state === "unavailable" ? "硬件传感器提供程序不可用。基础系统监控（CPU/内存/磁盘/网络）继续正常。" : "";
+          if (monSub) monSub.textContent = state === "unavailable"
+            ? ((d && d.reason)
+                ? d.reason + " 基础系统监控（CPU/内存/磁盘/网络）继续正常。"
+                : "硬件传感器提供程序不可用。基础系统监控（CPU/内存/磁盘/网络）继续正常。")
+            : "";
         }
         var monList = $("sysMonSensorList");
         if (monList) _renderSettingsSensorList(monList, sensors, counts, state);
@@ -351,7 +383,10 @@
     box.innerHTML = "";
     if (state === "unavailable") {
       var n = document.createElement("div"); n.className = "stat-hint";
-      n.textContent = "硬件传感器不可用（基础系统监控继续）。";
+      // 1.5.0 A8：显性因果（bridge 缺失/启动失败时给出具体原因，而非笼统"不可用"）
+      n.textContent = (raw && raw.reason)
+        ? raw.reason + " 基础系统监控继续。"
+        : "硬件传感器不可用（基础系统监控继续）。";
       box.appendChild(n); return;
     }
     var groups = { fan: [], temp: [], power: [], other: [] };

@@ -129,6 +129,9 @@ class HardwareSensorProvider:
         self._stop = threading.Event()
         self._restart_index = 0
         self._bridge_missing_logged = False
+        # 1.5.0 A8：bridge 缺失/启动失败的因果文案（随 snapshot 暴露给前端，
+        # 系统/设置页显性提示"为什么传感器不可用"，不再只有一条服务端 WARNING）
+        self._bridge_reason: str | None = None
         self._lock = threading.Lock()  # 保护 _proc / _stop（优雅终止与重启竞态）
         self._runner: Callable[[], None] | None = None  # 测试注入：替代真实子进程
 
@@ -239,10 +242,13 @@ class HardwareSensorProvider:
                     logger.warning("HardwareSensorBridge 不可用（未找到可执行文件）：高级硬件传感器不可用，基础系统监控继续")
                     self._bridge_missing_logged = True
                     self._record_event("hardware_sensor_provider_unavailable", "warning")
+                self._bridge_reason = ("硬件传感器桥（HardwareSensorBridge.exe）缺失或启动失败——"
+                                       "CPU 温度/功耗与结构化传感器不可用，组件能耗合计仅含 GPU。")
                 self._set_state("unavailable")
                 self._stop.wait(_BACKOFF_STEPS[_MAX_BACKOFF_INDEX])
                 continue
             self._bridge_missing_logged = False
+            self._bridge_reason = None
             hung = self._pump_stdout(proc)
             if self._stop.is_set():
                 break
@@ -495,6 +501,7 @@ class HardwareSensorProvider:
                 "sensors": [],
                 "counts": {"cpu": 0, "motherboard": 0, "cooling": 0, "storage": 0},
                 "state": self.state,
+                "reason": self._bridge_reason,  # 1.5.0 A8：缺失因果（bridge 未拉起时非 None）
             }
         cpu_temp = self._find_first("cpu", "temperature")
         cpu_power = self._find_first("cpu", "power")
@@ -505,6 +512,7 @@ class HardwareSensorProvider:
             "sensors": [dict(v) for v in self.latest.values()],
             "counts": dict(self.counts),
             "state": self.state,
+            "reason": self._bridge_reason,
         }
 
     def _find_first(self, hardware_type: str, sensor_type: str) -> float | None:

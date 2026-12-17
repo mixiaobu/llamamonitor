@@ -623,5 +623,81 @@ class Phase4Batch1ContractTests(unittest.TestCase):
             self.settings)
 
 
+class Phase4Batch4ContractTests(unittest.TestCase):
+    """1.5.0 阶段四批4回归防护：B6 MTP 位置同窗 / B8 多日能耗趋势 /
+    B10 MTP 周月粒度 / B14 位置空态文案 / B16 导出入口存在性 /
+    A6 网络接口合计 / A8 bridge 缺失因果 / A10 uptime 兜底。
+    静态断言（与本文件既有风格一致）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = STATIC.parent
+        cls.server = (cls.root / "server.py").read_text(encoding="utf-8")
+        cls.db = (cls.root / "db.py").read_text(encoding="utf-8")
+        cls.hsp = (cls.root / "hardware_sensor_provider.py").read_text(encoding="utf-8")
+        cls.app = (STATIC / "js" / "app.js").read_text(encoding="utf-8")
+        cls.charts = (STATIC / "js" / "charts.js").read_text(encoding="utf-8")
+        cls.system = (STATIC / "js" / "system.js").read_text(encoding="utf-8")
+        cls.html = (STATIC / "index.html").read_text(encoding="utf-8")
+
+    def test_b6_mtp_position_same_window(self):
+        # B6：位置图与 summary 同窗（一次 SQL），响应带窗口天数
+        self.assertIn("def get_mtp_position_daily(self, date: str, days: int | None = None)", self.db)
+        self.assertIn("GROUP BY position", self.db)
+        self.assertIn("position_window_days", self.server)
+        self.assertNotIn("for pos, val in db.get_mtp_position_daily(date).items():", self.server)
+
+    def test_b8_multi_day_energy_trends(self):
+        # B8：GPU/系统页多日能耗趋势（days=30 + 图表盒 + 渲染函数）
+        self.assertIn("function renderEnergyTrendChart", self.charts)
+        self.assertIn("renderEnergyTrendChart: renderEnergyTrendChart", self.charts)
+        self.assertIn("chartGpuEnergyBox", self.html)
+        self.assertIn("chartSysEnergyBox", self.html)
+        self.assertIn("renderGpuEnergyTrend", self.app)
+        self.assertIn('/api/gpu/daily?days=30', self.app)
+        self.assertIn('/api/system/daily?days=30', self.system)
+
+    def test_b10_mtp_week_month_granularity(self):
+        # B10：MTP 趋势日/周/月分桶（纯前端，周=周一起始，月=YYYY-MM）
+        self.assertIn("function bucketMtpDays", self.app)
+        self.assertIn("function _mtpWeekStart", self.app)
+        self.assertIn('id="perfMtpGran"', self.html)
+        self.assertIn('value: "week", label: "按周"', self.app)
+        self.assertIn('value: "month", label: "按月"', self.app)
+
+    def test_b14_mtp_pos_empty_text_range_aware(self):
+        # B14：位置空态文案随范围（不再写死"今天"）
+        self.assertIn("监控后端在所选范围（MTP 范围）内尚未报告按 Draft 位置的接受数据。", self.charts)
+
+    def test_b16_export_entries_exist(self):
+        # B16：性能分析页（导出报告/CSV）与历史页（4 个 CSV）导出入口均在
+        self.assertIn('id="perfExportBtn"', self.html)
+        self.assertIn('id="perfCsvBtn"', self.html)
+        for bid in ("btnExportCsv", "btnExportGpuCsv", "btnExportGapsCsv", "btnExportEventsCsv"):
+            self.assertIn('id="%s"' % bid, self.html)
+
+    def test_a6_net_iface_sum_option(self):
+        # A6：下拉补「接口合计」选项（sum 分支不再不可达）+ 合计=adapters 求和
+        self.assertIn('sumOpt.value = "sum"', self.system)
+        self.assertIn("接口合计（全部网卡）", self.system)
+        self.assertIn("else if (isSum)", self.system)
+        # 历史曲线恒为合计的显性提示（per-NIC 不落库）
+        self.assertIn("历史曲线恒为全接口合计", self.system)
+
+    def test_a8_bridge_missing_reason(self):
+        # A8：bridge 缺失因果随 snapshot -> /api/system/sensors.reason -> UI
+        self.assertIn("self._bridge_reason", self.hsp)
+        self.assertIn('"reason": self._bridge_reason', self.hsp)
+        self.assertIn('"reason": snap.get("reason")', self.server)
+        self.assertIn("raw.reason", self.system)
+        self.assertIn("d.reason", self.system)
+
+    def test_a10_uptime_fallback(self):
+        # A10：boot_time 缺失时服务端 psutil 实时兜底；前端消费 uptime_seconds
+        self.assertIn("1.5.0 A10", self.server)
+        self.assertIn("psutil.boot_time()", self.server)
+        self.assertIn("_uptime(d.uptime_seconds)", self.system)
+
+
 if __name__ == "__main__":
     unittest.main()

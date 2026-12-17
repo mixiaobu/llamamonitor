@@ -48,6 +48,7 @@
     mtp: null,             // /api/mtp（今日；兼容保留）
     mtpPositions: [],
     mtpRange: "today",     // MTP 范围：today | 7 | 30 | all（控制整个 MTP Section）
+    mtpGran: "day",       // 1.5.0 B10：MTP 趋势粒度：day | week | month（纯前端分桶，不重取数）
     mtpData: null,         // /api/mtp/range 响应（summary + days + positions）
     throughputRangeMinutes: 60, // Token 吞吐率范围：15/60/360/1440
     throughputData: null,  // /api/throughput 响应（samples + window_avg）
@@ -1850,6 +1851,26 @@
     }
   }
 
+  /* 1.5.0 B8：GPU 多日能耗趋势（近 30 日，按日跨卡求和 energy_wh）。
+     无任何卡有功耗遥测（power_available 全 false）时传空 -> 空态覆盖层
+     （与今日能耗卡「不可估算」同口径，不把 0Wh 画成真实数据）。 */
+  function renderGpuEnergyTrend(d) {
+    var byDate = {};
+    var anyPower = false;
+    var gpus = (d && d.gpus) || [];
+    gpus.forEach(function (g) {
+      if (g.power_available) anyPower = true;
+      (g.days || []).forEach(function (day) {
+        if (day.energy_wh == null) return;
+        byDate[day.date] = (byDate[day.date] || 0) + day.energy_wh;
+      });
+    });
+    var points = Object.keys(byDate).sort().map(function (dt) {
+      return { date: dt, wh: Math.round(byDate[dt] * 1000) / 1000 };
+    });
+    charts.renderEnergyTrendChart("chartGpuEnergyBox", "chartGpuEnergy", anyPower ? points : []);
+  }
+
   /* ================= MTP（Performance 页；AUDIT-DATA-002 单一来源） ================= */
   /* Overview「Draft Token 接受率」三态（1.1.4 精修 §35，绝不恒 "--"）：
      MTP 启用 + 有样本 -> "78.5%"；MTP 未启用 -> "未启用"；启用但今日暂无样本 -> "暂无样本"。
@@ -2276,12 +2297,13 @@
     setStatValue("mtpSeqs", F.formatTokenCount(s.verification_steps || 0));
     setStatValue("mtpAvgDraft", s.avg_draft_length != null ? s.avg_draft_length.toFixed(2) + " Token/步" : F.NA);
     setStatValue("mtpAvgAccepted", s.avg_accepted_length != null ? s.avg_accepted_length.toFixed(2) + " Token/步" : F.NA);
-    // 趋势 + 位置（同范围）
-    charts.renderMtpChart("chartMtpBox", "chartMtp", d.days || []);
+    // 趋势 + 位置（同范围）。1.5.0 B10：趋势按粒度分桶（日/周/月），位置图
+    //   是整段求和、无粒度维度，直接用原始 positions。
+    charts.renderMtpChart("chartMtpBox", "chartMtp", bucketMtpDays(d.days || [], state.mtpGran));
     charts.renderMtpPosChart("chartMtpPosBox", "chartMtpPos", d.positions || []);
-    // 子标题随范围
+    // 子标题随范围 + 粒度
     var sub = $("mtpTrendSub");
-    if (sub) sub.textContent = rangeTrendLabel(d.range);
+    if (sub) sub.textContent = rangeTrendLabel(d.range) + granSuffix(state.mtpGran);
     var psub = $("mtpPosSub");
     if (psub) psub.textContent = rangeTrendLabel(d.range);
   }
@@ -2292,6 +2314,45 @@
     if (range === "30") return "近 30 天";
     if (range === "all") return "全部";
     return "按天";
+  }
+
+  /* 1.5.0 B10：MTP 趋势聚合粒度（日/周/月）。周=周一起始、标签取周首日
+     YYYY-MM-DD（与逐日轴同格式）；月=YYYY-MM。聚合口径与 /api/mtp/range
+     逐日行一致：draft/accepted 求和，accept_rate = accepted/draft*100
+     （draft=0 -> null，图上断线不插 0）。纯前端分桶——切换粒度不重新取数。 */
+  function _mtpWeekStart(dateStr) {
+    var dt = new Date(String(dateStr) + "T00:00:00");
+    if (isNaN(dt.getTime())) return String(dateStr).slice(0, 10);
+    var dow = (dt.getDay() + 6) % 7; // 周一=0
+    dt.setDate(dt.getDate() - dow);
+    return dt.getFullYear() + "-" + String(dt.getMonth() + 1).padStart(2, "0") + "-" + String(dt.getDate()).padStart(2, "0");
+  }
+
+  function bucketMtpDays(rows, gran) {
+    var g = gran || "day";
+    if (g === "day") return rows;
+    var buckets = {};
+    var order = [];
+    (rows || []).forEach(function (r) {
+      if (!r || !r.date) return;
+      var key = g === "month" ? String(r.date).slice(0, 7) : _mtpWeekStart(r.date);
+      if (!buckets[key]) { buckets[key] = { date: key, draft: 0, accepted: 0 }; order.push(key); }
+      buckets[key].draft += r.draft || 0;
+      buckets[key].accepted += r.accepted || 0;
+    });
+    return order.map(function (k) {
+      var b = buckets[k];
+      return {
+        date: b.date, draft: b.draft, accepted: b.accepted,
+        accept_rate: b.draft > 0 ? b.accepted / b.draft * 100.0 : null,
+      };
+    });
+  }
+
+  function granSuffix(gran) {
+    if (gran === "week") return " · 按周";
+    if (gran === "month") return " · 按月";
+    return "";
   }
 
   function refreshMtpRange() {
@@ -3570,7 +3631,13 @@
   }
 
   function refreshGpuDaily() {
-    return api.get("/api/gpu/daily?days=1").then(renderGpuEnergy)
+    // 1.5.0 B8：days=1 -> 30——renderGpuEnergy 仍按今日行取数（date 过滤），
+    // 同一响应多渲染一张近 30 日多日能耗趋势图（按日跨卡求和）。
+    return api.get("/api/gpu/daily?days=30").then(function (d) {
+      renderGpuEnergy(d);
+      renderGpuEnergyTrend(d);
+      return d;
+    })
       .catch(function (e) { console.warn("gpu daily failed:", e.message || e); });
   }
 
@@ -3729,6 +3796,18 @@
           ], state.mtpRange, function (v) {
             state.mtpRange = v;
             refreshMtpRange();
+          })
+        : null;
+      // 1.5.0 B10：MTP 趋势粒度（日/周/月；分桶纯前端，切粒度用缓存重绘不重取数）
+      var perfMtpGranEl = $("perfMtpGran");
+      perfMtpGranSeg = perfMtpGranEl
+        ? ui.segmented(perfMtpGranEl, [
+            { value: "day", label: "按日" },
+            { value: "week", label: "按周" },
+            { value: "month", label: "按月" },
+          ], state.mtpGran, function (v) {
+            state.mtpGran = v;
+            if (state.mtpData) applyMtpRange(state.mtpData);
           })
         : null;
       // 1.3.2：Strata 延迟分布范围（15分钟/1小时/6小时，默认 1 小时）
@@ -3915,11 +3994,11 @@
     });
     // 1.1 / Round-3 系统页（含新增 内存趋势 / 功耗趋势 图）
     LM.nav.registerPage("system", function () {
-      charts.ensurePageCharts(["chartSysCpu", "chartSysMem", "chartSysDisk", "chartSysNet", "chartSysPower"]);
+      charts.ensurePageCharts(["chartSysCpu", "chartSysMem", "chartSysDisk", "chartSysNet", "chartSysPower", "chartSysEnergy"]);
       if (LM.system) LM.system.init();
     });
     LM.nav.registerPage("gpu", function () {
-      charts.ensurePageCharts(["chartGpuUtil", "chartGpuPower", "chartGpuTemp", "chartGpuFan", "chartGpuClock"]);
+      charts.ensurePageCharts(["chartGpuUtil", "chartGpuPower", "chartGpuTemp", "chartGpuFan", "chartGpuClock", "chartGpuEnergy"]);
       refreshGpuStatus(); refreshGpuLive(); refreshGpuDaily();
     });
     LM.nav.registerPage("history", function () {

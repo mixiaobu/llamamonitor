@@ -37,7 +37,7 @@ import re
 import sys
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -2135,7 +2135,7 @@ def build_app(
         """
         if sensors is None:
             return {"available": False, "state": "unavailable", "sensors": [],
-                    "fans": [], "counts": {}, "last_update": None}
+                    "fans": [], "counts": {}, "last_update": None, "reason": None}
         snap = sensors.snapshot()
         # 传感器列表按 (hardware_type, sensor_type) 去重计数（Settings 分类列表用）
         grouped: dict[str, dict] = {}
@@ -2164,6 +2164,8 @@ def build_app(
             "cpu_temperature_c": snap["cpu_temperature_c"],
             "cpu_package_power_w": snap["cpu_package_power_w"],
             "last_update": sensors.last_bridge_update,
+            # 1.5.0 A8：不可用因果（bridge 缺失/启动失败时非 None；前端显性提示）
+            "reason": snap.get("reason"),
         }
 
     # ---------- Server Runtime（Phase 9） ----------
@@ -3332,6 +3334,14 @@ def build_app(
                     "gpu_available": system.gpu_power_total_w is not None,
                 }
             boot = (system.inventory or {}).get("boot_time")
+            if boot is None:
+                # 1.5.0 A10：启动时 inventory 读取失败不再恒 "--"——实时兜底
+                # psutil.boot_time()（Windows 内核级调用，非启动期一次性 CIM/WMI）
+                try:
+                    import psutil
+                    boot = psutil.boot_time()
+                except Exception:
+                    boot = None
             sys_payload["uptime_seconds"] = (
                 int(now - boot) if boot and now - boot > 0 else None
             )
@@ -5144,8 +5154,9 @@ def build_app(
             accept_rate = accepted/draft*100（draft<=0 -> None，§94-§95）
             avg_draft_length = draft_tokens/verification_steps（steps<=0 -> None，§87-§88）
             avg_accepted_length = accepted_tokens/verification_steps（§89）
-        - positions：区间内各 Draft 位置的已接受 Token 求和（§109）。**只有 count**，
-          无 per-position 分母 -> 前端禁止算分位置接受率（§104-§106）。
+        - positions：区间内各 Draft 位置的已接受 Token 求和（§109；1.5.0 B6：
+          与 summary 同窗一次 SQL，窗口天数见 position_window_days）。
+          **只有 count**，无 per-position 分母 -> 前端禁止算分位置接受率（§104-§106）。
         - days_out：逐日 {date, draft, accepted, accept_rate}（供趋势折线，缺失日为
           accept_rate=null -> 前端 null 断线/留日期位）。
         """
@@ -5177,11 +5188,17 @@ def build_app(
                 "accept_rate": acc / dd * 100.0 if dd > 0 else None,
             })
 
-        # 按位置求和（区间内出现过的所有 position；数值排序优先）
-        pos_sum: dict[str, int] = {}
-        for date in date_list:
-            for pos, val in db.get_mtp_position_daily(date).items():
-                pos_sum[pos] = pos_sum.get(pos, 0) + val
+        # 按位置求和（1.5.0 B6：与 summary 同窗一次 SQL——旧实现逐日循环
+        # N 次查询；窗口取 [date_list 首日, 末日] 含两端，覆盖全部区间日）。
+        window_days = 0
+        if date_list:
+            d0 = datetime.strptime(date_list[0], "%Y-%m-%d")
+            d1 = datetime.strptime(date_list[-1], "%Y-%m-%d")
+            window_days = (d1 - d0).days + 1
+        pos_sum: dict[str, int] = (
+            db.get_mtp_position_daily(date_list[-1], days=window_days)
+            if window_days else {}
+        )
         ordered = sorted(
             pos_sum.items(),
             key=lambda kv: (0, int(kv[0])) if kv[0].isdigit() else (1, kv[0]),
@@ -5203,6 +5220,7 @@ def build_app(
             },
             "days": days_out,
             "positions": positions,
+            "position_window_days": window_days,
         }
 
     return app
