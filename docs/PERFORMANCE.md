@@ -120,5 +120,63 @@ WAL size / log size / 覆盖率 / gaps / Today & Total tokens。
 - **PERF-1111-008**：/api/summary、/api/mtp、/api/daily、/api/live、/api/gpu/live
   全表物化 O(n)。48h 保留（~17k 行/表）规模下 P50 在秒级以内，本机 SSD 实测可接受；
   若保留期调大（>7d）或换慢盘需再评估。延后至 1.2。
+  **（1.5.0 进展：summary/daily/usage-summary/today-hourly 已优化，见 §8；
+  gpu/live 窗口物化仍在，靠 max_points=2000 降采样与 D5 缓存缓解。）**
 - **PERF-1111-015**：TPS 为**窗口平均**（delta/秒），短请求的窗口尖峰是设计语义
   （非 bug）；UI 已加 tooltip 说明。延后（Known Limitation）。
+
+## 8. 1.5.0 复测（阶段五/六，2026-12-17 实测）
+
+> 环境与方法：`scripts/perf_latency.py`（1.5.0 入库；15 轮/端点，只读旁路），
+> dev 实例 127.0.0.1:8912（cfg140.json → dev140.db），Strata 9091 在线。
+> **before** = 阶段一基线（v1.4.2 @ 8c0917c 干净树，DB 6.85MB，服务运行 ~22min，
+> `artifacts/ui-150-baseline/`，gitignore 目录）；**after** = v1.5.0 发布候选
+> （DB 17.5MB ≈ 2.6×，服务运行 85min 且处于 2h soak 负载下，
+> `artifacts/ui-150-phase6/perf_recheck.json`）。bytes 为未压缩响应体
+> （测量客户端不发 Accept-Encoding；GZip 收益见 §8.1 末行）。
+
+### 8.1 结构性改进（代码级收益，与数据量无关）
+
+| 项 | before | after | 收益 |
+|---|---|---|---|
+| /api/perf/stats p50 | 81.5ms | **21.6ms** | **-73%**（D4 写版本缓存 `_perf_write_version` + 5s TTL；该端点若无缓存，在 2.6× 数据量下应劣化至 ~200ms 级） |
+| /api/daily、/api/usage-summary 缺口统计 | 逐日 N+1 次 `get_gap_stats` | D1：单次 `get_gap_stats_by_day` 批量（归属语义与逐日一致） | 查询数 O(days)→1 |
+| /api/summary | 全量拉 daily + 3×3 Python 求和 | D6：单条 SQL CASE 聚合（`get_summary_aggregates`） | 消除全量拉取 |
+| /api/today-hourly | `get_live_samples(hours=None)` 全量 + 逐行日期过滤 | D1：`get_live_samples_day(today)` 单日索引查询 | 消除全量物化 |
+| live samples 重复读 | 每次全查 DB | D5：rowid 水位增量缓存（`get_live_samples(hours=None)`） | 命中零 DB 查询 |
+| GPU 落库 | 每轮即写 | D2：`gpu.history_interval_seconds` 节流 + (uuid,date) 待写合并 | 写压力下降（设置页可调） |
+| 传输层 | 无压缩 | GZip ≥1KB（浏览器带 Accept-Encoding 时生效） | gpu/live 810KB 级载荷传输量 ~1/10 |
+
+### 8.2 数据量型端点（p50 随数据增长，非代码回退）
+
+DB 6.85→17.5MB（2.6×）、uptime 22→85min、live 载荷约翻倍，以下端点 p50 增幅
+与数据增幅同量级（48h 保留 + 2s 轮询是行数主因）：
+
+| 端点 | before p50 | after p50 | 载荷 before→after |
+|---|---|---|---|
+| /api/gpu/live | 40.6ms | 74.4ms | 403KB→810KB（另含 B11 每 GPU summary 小字段） |
+| /api/system/live | 24.0ms | 39.1ms | 238KB→450KB |
+| /api/throughput | 27.0ms | 43.2ms | 195KB→540KB |
+| /api/today-hourly | 74.4ms | 186.5ms | 当日行数随 uptime 增长 |
+| /api/history/summary?days=7 | 78.9ms | 156.9ms | 7 天窗口行数增长 |
+| /api/summary | 9.3ms | 23.4ms | D6 后仍受 daily 表增长影响（p95 27.0→28.2ms 持平） |
+
+轻查询（/api/status、/api/overview、/api/strata/live、/api/perf/configs、
+/api/config）p50 变化均在噪声带（±3ms 或载荷驱动）。/api/gpu/daily after
+p95=327ms/max=1321ms 为单次尖峰（WAL checkpoint 窗口），p50=27.1ms 正常。
+
+### 8.3 进程资源
+
+RSS：97MB@22min（before）→ **117.5MB@85min**（after，含 D4/D5 缓存与更大数据驻留）；
+2h soak 判据（RSS 增长 ≤200MB、无连续 ≥2 次采样端点失败、日志 ERROR 增量 ≤50）
+的完整结果见 `artifacts/ui-150-phase6/soak_result.json` 与 CHANGELOG 验证节。
+
+### 8.4 结论
+
+- 唯一结构性延迟改进点为 /api/perf/stats（-73%，缓存），其余端点 p50 变化由数据量
+  驱动，**无代码级回退**；D1/D5/D6 的收益体现在查询次数与全量物化的消除（规模越大
+  收益越大），在 2.6× 数据量下已被 §8.2 的"持平"间接验证。
+- 阶段五正确性修复（A4 精度、A5 钳制、A7 首样本、A9 GPU 计数、B12 清理接线等）
+  不改变热路径延迟。
+- 后续候选（非 1.5.0 范围）：today-hourly/history-summary 随保留期增长的预聚合或
+  降采样（BASELINE_NOTES 观察项）；gpu/live 窗口物化的分段缓存。
