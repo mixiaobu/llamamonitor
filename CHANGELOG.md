@@ -11,6 +11,41 @@
 
 **功能完善、热配置与实时刷新改造**（进行中，分阶段提交）：
 
+### 新增（阶段三：页面级任务治理与统一新鲜度）
+- **polling.js v2 页面级调度**：任务注册支持 `pages` 页面白名单与
+  `visibleOnly`；离开页面/窗口隐藏时对应任务自动暂停、返回恢复
+  （`setPage` 幂等）；新增 `LM.poll.audit()` 运行时快照
+  （intervalMs/currentIntervalMs/pageActive/paused/runs/lastRunAt/
+  consecutiveFailures 等），`pages` 缺省=全局任务。
+- **统一任务注册表 `backend_scheduler.py`**：轮询任务（status/runtime/
+  gpuStatus 等）、Strata 组件（hot/cold/telemetry 等）、GPU/系统采集、
+  备份检查、更新检查统一注册调度；新增 `GET /api/scheduler/audit`
+  （每任务 interval/last_run_at/runs/last_error/staleness 五态）。
+- **`DeadlineScheduler.last_run_at`**：每轮记录轮初时间；provider 自跑
+  任务（不经注册表 work 包装器）的 staleness/runs 回退读组件自身
+  `last_run_at/round_count`，修复 Strata 组件任务恒 `unknown` 问题。
+- **统一新鲜度口径 `LM.fresh`**：3x/10x 间隔阈值（fresh/delayed/stale）；
+  GPU 卡徽标、系统页、新增用量页 `usageFreshness` 徽标
+  （实时/延迟/数据已过期/无数据/状态未知/服务器不可用）同口径；
+  `/api/gpu/live` 与 `/api/system/live` 响应附 `freshness` 字段。
+- **配置热生效联动**：设置页保存成功后 `LM.app.applyConfigHot()` 重读
+  `/api/config`，热应用 `ui.refresh_interval_seconds`（5 个 R 驱动任务）
+  与 `collector.poll_interval_seconds`（新鲜度阈值口径），免刷新页面。
+- **浏览器审计脚本 `scripts/ui_audit_150.py`**：阶段三契约审计
+  （调度器审计 API/新鲜度字段/页面级轮询停续/性能分析筛选保留/
+  usageFreshness 徽标），29/29 通过。
+- **概览页「监测提醒」区块（阶段四 B1）**：消费 `/api/overview.attention`
+  （severity 排序/前 3 条/total_count/remaining/hidden）；无 item 时
+  整块隐藏，remaining>0 卡内提示「还有 N 项提醒」，区块头入口
+  「查看监测历史 →」。
+
+### 修复（阶段三）
+- **perfAuto 页面注册错误**：性能分析自动刷新误注册到「性能」页
+  （TPS/MTP 图表页，`performance`），实际性能分析页为 `perf`——
+  修正后性能分析页自动刷新生效，且刷新保留筛选/分页/滚动（B4）。
+- **新鲜度判定收敛**：GPU 卡徽标与历史页改用 `LM.fresh` 统一阈值
+  （原为散落裸 3x 比较，三处口径不一致）。
+
 ### 新增（阶段二：事务化热配置）
 - **RuntimeConfigManager 事务化热更新**：`PUT /api/config` 改为
   校验→准备→应用→持久化→确认 的事务流程；校验失败或写盘失败时

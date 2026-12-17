@@ -267,6 +267,38 @@
     });
   }
 
+  /* 1.5.0 B4：自动刷新（app.js "perfAuto" poller，12s，仅性能页前台）——
+     与手动 refresh()（重置分页）不同：筛选/分页/对比/编辑状态全部保留。
+     请求列表按「已加载窗口」原位重载（[0, offset+limit) 全量替换，非清空
+     非追加）；行内编辑进行中（state.editing）跳过整轮，防止重渲染清掉
+     未保存输入；单域失败保留旧数据（stale 优于空白）。 */
+  function refreshAuto() {
+    if (state.loading || state.editing) return Promise.resolve();
+    state.loading = true;
+    return Promise.all([loadConfigs(), loadRequestsLoaded(), loadStats(), loadHardware(), loadEvents()]).then(function () {
+      state.loading = false;
+      renderAll();
+    }, function () {
+      state.loading = false;
+      renderAll();
+    });
+  }
+
+  /* 已加载窗口原位重载：limit = offset + 当前页长（load-more 不变量
+     len = offset + limit），offset=0 全量替换 state.requests；offset/total
+     语义不变（下一次 load-more 仍 offset += requests.length）。 */
+  function loadRequestsLoaded() {
+    var lim = state.offset + state.limit;
+    var qs = filterQuery();
+    var url = "/api/perf/requests?limit=" + lim + "&offset=0" + (qs ? "&" + qs : "");
+    return LM.api.get(url).then(function (data) {
+      state.total = (data && data.total) || 0;
+      state.requests = (data && data.requests) || [];
+    }).catch(function () {
+      /* 保留旧数据 */
+    });
+  }
+
   /* ---------- 渲染：配置档案 ---------- */
 
   function cfgSummary(cfg) {
@@ -1083,5 +1115,6 @@
   }
 
   window.LM = window.LM || {};
-  LM.perf = { show: show, refresh: refresh };
+  // 1.5.0 B4：refreshAuto 供 app.js "perfAuto" poller 调用（不重置分页/筛选）
+  LM.perf = { show: show, refresh: refresh, refreshAuto: refreshAuto };
 })();

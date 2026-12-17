@@ -51,6 +51,10 @@
     // 切走前记录当前页滚动位置（spec §101）
     if (currentPage && content) scrollMem[currentPage] = content.scrollTop;
     currentPage = name;
+    // 1.5.0 阶段三（C1/C3 修复）：页面作用域轮询——切页即停/续不属于新页面的
+    // 任务计时器（polling v2 setPage：停时清 timer、in-flight 轮自然收尾；
+    // 续时 started && 无 timer 的任务重新排程）。LM.poll 未就绪时静默跳过。
+    if (window.LM && LM.poll && LM.poll.setPage) LM.poll.setPage(name);
     document.querySelectorAll(".page").forEach(function (p) {
       p.classList.toggle("active", p.id === "page-" + name);
     });

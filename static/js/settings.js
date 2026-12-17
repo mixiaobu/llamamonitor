@@ -448,6 +448,10 @@
         if (hotCount > 0) msg += "，" + hotCount + " 项更改已即时生效";
         if (restartCount > 0) msg += "，" + restartCount + " 项更改将在重启 TokenMonitor 后生效";
         ui.toast(msg + "。", restartCount > 0 ? "warn" : "ok");
+        // 1.5.0 阶段三（配置热生效联动）：保存成功后重读 /api/config，把
+        // ui.refresh_interval_seconds / collector.poll_interval_seconds 热应用
+        // 到轮询器与新鲜度阈值（免刷新页面；失败静默保留旧值）。
+        if (LM.app && LM.app.applyConfigHot) LM.app.applyConfigHot();
       } else {
         ui.toast("保存失败：" + ((data && data.error && data.error.message) || "配置无效"), "err");
       }

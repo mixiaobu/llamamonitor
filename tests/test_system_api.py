@@ -221,6 +221,46 @@ class SystemApiTests(unittest.TestCase):
         self.assertIsNone(pt["cpu_temperature_c"])
         self.assertIsNone(pt["network_rx_bps"])
 
+    # ---------- 1.5.0 C8：/api/system/live 域级新鲜度 ----------
+    # 每个状态独立用例（setUp 每用例重建库）：source_timestamp = 窗口内最新
+    # 样本时间，累积写入会让旧用例的"新近样本"永远压住后续状态断言。
+
+    def _freshness_at(self, age_s: float, minutes: int = 1440) -> dict:
+        row = self._system.latest.to_row()
+        row["timestamp"] = time.time() - age_s
+        self._save_sample(row, {})
+        return self._client.get("/api/system/live",
+                                params={"minutes": minutes}).json()["freshness"]
+
+    def test_live_freshness_fresh(self):
+        # interval = cfg.system.poll_interval_seconds = 3600（setUp 设置）；
+        # 10 秒前 -> fresh；age_ms 表达数据年龄（非 HTTP 延迟）
+        fr = self._freshness_at(10, minutes=60)
+        self.assertEqual(fr["status"], "fresh")
+        self.assertAlmostEqual(fr["age_ms"], 10000, delta=5000)
+        for k in ("source_timestamp", "received_at", "last_success_at",
+                  "last_attempt_at", "age_ms", "sample_sequence",
+                  "consecutive_failures", "last_error", "status"):
+            self.assertIn(k, fr)
+
+    def test_live_freshness_delayed(self):
+        # 5 小时前 = 18000s（3x=10800 < 18000 <= 10x=36000）-> delayed
+        fr = self._freshness_at(5 * 3600)
+        self.assertEqual(fr["status"], "delayed")
+
+    def test_live_freshness_stale(self):
+        # 11 小时前 = 39600s > 36000 -> stale
+        fr = self._freshness_at(11 * 3600)
+        self.assertEqual(fr["status"], "stale")
+
+    def test_live_freshness_unavailable_when_no_samples(self):
+        # 窗口无样本 -> unavailable；HTTP 200 != 数据已更新（age 不用当前时间顶替）
+        fr = self._client.get("/api/system/live",
+                              params={"minutes": 1}).json()["freshness"]
+        self.assertEqual(fr["status"], "unavailable")
+        self.assertIsNone(fr["source_timestamp"])
+        self.assertIsNone(fr["age_ms"])
+
     def test_live_minutes_bounds(self):
         # minutes < 1 或 > 1440 -> 422
         self.assertEqual(self._client.get("/api/system/live", params={"minutes": 0}).status_code, 422)

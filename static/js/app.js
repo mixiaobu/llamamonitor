@@ -255,6 +255,9 @@
 
     // 记录最近采样时刻（lastSuccessTs 用）
     state.lastUpdateTs = data.last_update || null;
+    // 1.5.0 B13：使用页新鲜度 badge 随 /api/status 同步刷新（全局 status
+    // 轮询任何页都在跑 -> 使用页 badge 始终最新；数据源唯一，无新增请求）
+    renderUsageFreshness();
 
     // 服务器地址（§13 语义修复：统一显示 Server Base Address，不含 /metrics 路径。
     // 此前远程客户端读不到 /api/config（loopback-only），回退到 status.llama_server_url
@@ -740,7 +743,9 @@
     var age = (q && q.last_sample_seconds_ago != null) ? q.last_sample_seconds_ago : state._lastSampleAgo;
     var poll = state.pollIntervalSec || 5;
     if (age == null) { el.textContent = "--"; el.className = "stat-value small"; if (hint) hint.textContent = ""; return; }
-    var stale = age > poll * 3;
+    // 1.5.0 C8：阈值收敛 LM.fresh（delayed/stale == 原 age > poll*3，显示分档不变）
+    var freshSt = fresh.state(age * 1000, poll);
+    var stale = freshSt === "delayed" || freshSt === "stale";
     var nowTs = (q && q.server_now) ? q.server_now : (Date.now() / 1000);
     var abs = F.formatDateTime(nowTs - age);
     if (age < 5) { el.textContent = "刚刚"; el.className = "stat-value small ok"; }
@@ -1461,14 +1466,15 @@
     }
     gpus.forEach(function (g) {
       var card = _buildGpuCard(g);
-      // §13-14：数据已过期（stale > 3×poll_interval）时保 last-known 值 + Stale 徽标
-      var stale = d.stale_seconds != null && d.poll_interval_seconds != null &&
-        d.stale_seconds > 3 * d.poll_interval_seconds;
-      if (stale) {
+      // §13-14 + 1.5.0 C8：五态判定收敛 LM.fresh（统一 3x/10x 阈值）——
+      // fresh 不显示徽标；delayed/stale 保 last-known 值 + 标注状态与年龄。
+      var st = fresh.state(d.stale_seconds != null ? d.stale_seconds * 1000 : null,
+                           d.poll_interval_seconds);
+      if (st === "delayed" || st === "stale") {
         var badge = document.createElement("span");
         badge.className = "gpu-stale";
-        badge.textContent = "数据已过期";
-        badge.title = "最近一次成功采样在 " + Math.round(d.stale_seconds) + " 秒前（超过 3 个采样周期）。显示值为最后已知值。";
+        badge.textContent = st === "delayed" ? "数据延迟" : "数据已过期";
+        badge.title = "最近一次成功采样在 " + Math.round(d.stale_seconds) + " 秒前（" + fresh.label(st) + "）。显示值为最后已知值。";
         card.appendChild(badge);
         card.classList.add("is-stale");
       }
@@ -1898,6 +1904,10 @@
         if (gen !== ovGen) return; // 已有更新的请求
         ovData = d;
         ovLoaded = true;
+        // 1.5.0 C9：renderOvMtpRate 在 ovLoaded 后丢弃 /api/mtp 输出
+        // （Round-6 起概览 MTP 接受率由 /api/overview 驱动）——首载后停
+        // "mtp" 轮询，不再任意页每 2s 空转。
+        LM.poll.pause("mtp");
         renderOverview(d);
       })
       .catch(function (e) {
@@ -2192,6 +2202,45 @@
     renderOvSystem(d.system);
     renderOvGpu(d.gpus);
     renderOvIntegrity(d.integrity);
+    renderOvAttention(d.attention);
+  }
+
+  /* 1.5.0 阶段四（B1）：监测提醒——消费 /api/overview.attention
+     （build_attention_items：severity error>warning>info 排序、截断前 3、
+     total_count/remaining/hidden）。hidden 或无 item → 整块隐藏；
+     remaining>0 → 卡尾追加「还有 N 项」提示（历史入口在区块头链接）。 */
+  function renderOvAttention(att) {
+    var sec = $("ovAttentionSection");
+    var list = $("ovAttentionList");
+    if (!sec || !list) return;
+    var items = (att && att.items) || [];
+    if (!att || att.hidden || !items.length) { sec.hidden = true; return; }
+    sec.hidden = false;
+    list.innerHTML = "";
+    items.forEach(function (it) {
+      var sev = it.severity === "error" || it.severity === "warning" ? it.severity : "info";
+      var row = document.createElement("div");
+      row.className = "attention-item sev-" + sev;
+      var dot = document.createElement("span"); dot.className = "attention-dot";
+      var body = document.createElement("div"); body.className = "attention-body";
+      var title = document.createElement("div"); title.className = "attention-title";
+      title.textContent = it.title || "";
+      body.appendChild(title);
+      if (it.subtitle) {
+        var sub = document.createElement("div"); sub.className = "attention-sub";
+        sub.textContent = it.subtitle;
+        body.appendChild(sub);
+      }
+      row.appendChild(dot); row.appendChild(body);
+      list.appendChild(row);
+    });
+    var remaining = att.remaining || 0;
+    if (remaining > 0) {
+      var more = document.createElement("div");
+      more.className = "attention-more";
+      more.textContent = "还有 " + remaining + " 项提醒，详见监测历史。";
+      list.appendChild(more);
+    }
   }
 
   /* MTP 范围视图（Round 5 §84：范围控制整个 Section——Summary + 趋势 + 位置同源）。
@@ -2466,6 +2515,56 @@
       badge.className = "freshness-badge live";
       text.textContent = "实时 · " + F.formatAgo(age);
     }
+  }
+
+  /* ================= 1.5.0 C8：统一新鲜度五态（规格 §218-4） =================
+     所有域消费同一判定：fresh（age <= 3x interval）/ delayed（<= 10x）/
+     stale（> 10x）/ unavailable（无数据）/ unknown（字段缺失）。
+     数据陈旧时保留最后有效值并标注年龄与状态；HTTP 成功 != 数据已更新
+     （age 来自后端 source_timestamp/last_update，绝不用当前时间覆盖采样时间）。
+     性能页 realtime badge（renderFreshnessBadge）保留其 1s 域四态文案契约
+     （实时/轻微延迟/数据延迟/状态未知，固定 2s/10s/30s 阈值）；GPU/历史/
+     使用页 badge 收敛到本助手默认 3x/10x 阈值。 */
+  var fresh = {
+    state: function (ageMs, intervalS) {
+      if (ageMs == null || isNaN(ageMs)) return "unavailable";
+      if (intervalS == null || !(intervalS > 0)) return "unknown";
+      var iv = Math.max(1, intervalS) * 1000;
+      if (ageMs <= iv * 3) return "fresh";
+      if (ageMs <= iv * 10) return "delayed";
+      return "stale";
+    },
+    label: function (st) {
+      return { fresh: "实时", delayed: "延迟", stale: "数据已过期",
+               unavailable: "无数据", unknown: "状态未知" }[st] || "状态未知";
+    },
+    css: function (st) {
+      return { fresh: "live", delayed: "slow", stale: "stale",
+               unavailable: "offline", unknown: "unknown" }[st] || "unknown";
+    },
+  };
+  LM.fresh = fresh;
+
+  /* 1.5.0 B13：使用页新鲜度 badge（Page Header 右侧）。数据源 /api/status
+     last_update（state.lastUpdateTs，全局 status 轮询维护）——图表数据来自
+     同一采集器，last_update 陈旧即图表数据陈旧；离线 -> 保留历史值 + 标注。 */
+  function renderUsageFreshness() {
+    var badge = $("usageFreshness");
+    if (!badge) return;
+    var text = badge.querySelector(".fb-text");
+    if (!text) return;
+    if (state.online === false) {
+      badge.hidden = false;
+      badge.className = "freshness-badge offline";
+      text.textContent = "服务器不可用 · 历史值";
+      return;
+    }
+    if (state.lastUpdateTs == null) { badge.hidden = true; return; }
+    var ageS = Math.max(0, Date.now() / 1000 - state.lastUpdateTs);
+    var st = fresh.state(ageS * 1000, state.pollIntervalSec || 5);
+    badge.hidden = false;
+    badge.className = "freshness-badge " + fresh.css(st);
+    text.textContent = fresh.label(st) + " · " + F.formatAgo(ageS);
   }
 
   /* ================= Usage 页：图表 + 每日表 ================= */
@@ -3831,43 +3930,49 @@
 
     // 轮询任务注册（页面作用域——1.2 起统一 2s 节奏：
     // 所有页面数据更新与后端采集（2s）对齐；可见性策略保留：hidden 页跳过）
+    // 1.5.0 阶段三（C1/C3 修复）：页面专属任务声明 pages 白名单——
+    // LM.nav 切页时 LM.poll.setPage 停/续计时器，不再 28 个任务全局常跑；
+    // 状态栏依赖（status/runtime/updates）保持全局。
     var R = Math.max(1, cfgUi.refreshIntervalSeconds) * 1000;
     // 状态类（全局：状态条/离线横幅依赖，任何页可见时都跑）
     LM.poll.register("status", { intervalMs: R, visibleOnly: true, run: refreshStatus });
     LM.poll.register("runtime", { intervalMs: R, visibleOnly: true, run: refreshRuntime });
-    LM.poll.register("gpuStatus", { intervalMs: R, visibleOnly: true, run: refreshGpuStatus });
+    // 1.5.0 C10 修复：/api/gpu/status 只渲染 GPU 页元素（gpuCards/gpuPageState/
+    // gpuDriverVer 等），原全局 2s 轮询在其它页白拉数据 -> 页面作用域
+    LM.poll.register("gpuStatus", { intervalMs: R, visibleOnly: true, pages: ["gpu"], run: refreshGpuStatus });
     // Round-6 概览页：/api/overview 只读聚合端点（前台 ~5s，hidden 页不跑；
     // 各域在端点内已有自身新鲜度，前端单节奏取齐）。竞态由 refreshOverview 的 gen 守卫。
     LM.poll.register("overview", {
-      intervalMs: R, visibleIntervalMs: R, visibleOnly: true,
+      intervalMs: R, visibleIntervalMs: R, visibleOnly: true, pages: ["overview"],
       run: function () { if (LM.nav.currentPage() === "overview") return refreshOverview(); },
     });
-    // 摘要/质量（Overview + Usage/History 共用，1.2 起 2s 统一节奏）
-    LM.poll.register("summary", { intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: false, run: refreshSummary });
-    LM.poll.register("dataQuality", { intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: false, run: refreshDataQuality });
+    // 摘要/质量（Overview bootstrap + Usage/History 共用；1.5.0 C9 修复：
+    // visibleOnly:false 每 2s 全局空转 -> 收敛到消费页面 + 隐藏跳过）
+    LM.poll.register("summary", { intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["overview", "usage"], run: refreshSummary });
+    LM.poll.register("dataQuality", { intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["overview", "usage", "history"], run: refreshDataQuality });
     // Round-5 History 页：页面作用域轮询（hidden 页不跑，§296-304）。
     // 前台 20s / 后台 60s；soft 刷新（hard=false，不清屏，慢 API 下不闪烁）。
     // 进页 + 切 Range/Filter 时立即硬刷新（applyHistoryRange(true)）。
     LM.poll.register("history", {
-      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true,
+      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["history"],
       run: function () { if (LM.nav.currentPage() === "history") return refreshHistoryNow(false); },
     });
     // 页面专属（hidden page 不轮询，避免跨页重复请求）
     // Round 5 推理性能页：吞吐率图（前台 ~5s，后台 30s；§215）
     LM.poll.register("throughput", {
-      intervalMs: 2000, visibleIntervalMs: R, visibleOnly: true,
+      intervalMs: 2000, visibleIntervalMs: R, visibleOnly: true, pages: ["performance"],
       run: function () { if (LM.nav.currentPage() === "performance") return refreshThroughput(); },
     });
     // Slot 监控（§217 前台 2~5s；拉取 /api/llama/slots 一次，驱动顶部活跃 Slot +
     // 运行时「活跃/总 Slot」+「当前序列长度」+ 下方 Slot 表/卡，避免多处重复请求）
     LM.poll.register("perfSlots", {
-      intervalMs: 2000, visibleIntervalMs: R, visibleOnly: true,
+      intervalMs: 2000, visibleIntervalMs: R, visibleOnly: true, pages: ["performance"],
       run: function () { if (LM.nav.currentPage() === "performance") return refreshSlots(); },
     });
     // 模型与运行环境（§216 静态：进页刷新 + 低频轮询兜底 server 重启/换模型；
     // 1.3.0：Strata 后端由 strataLive 驱动 F 段，这里跳过避免互相覆盖）
     LM.poll.register("perfModel", {
-      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true,
+      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["performance"],
       run: function () {
         if (LM.nav.currentPage() === "performance" && LM.system && state.provider !== "strata") {
           return LM.system.refreshLlamaInfo();
@@ -3876,7 +3981,7 @@
     });
     // 1.3.0：Strata 实时监控（性能页专属段 G-J + Slot + 模型环境；仅 strata 后端）
     LM.poll.register("strataLive", {
-      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true,
+      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["performance"],
       run: function () {
         if (LM.nav.currentPage() === "performance" && state.provider === "strata") {
           return refreshStrataLive();
@@ -3887,7 +3992,7 @@
     // "当前状态"区块（strata G 段 / llama 活跃 Slot）+ 新鲜度 badge 的单一
     // 驱动任务。仅性能页前台运行（hidden 页不轮询，避免跨页重复请求）。
     LM.poll.register("realtime", {
-      intervalMs: 1000, visibleIntervalMs: 1000, visibleOnly: true,
+      intervalMs: 1000, visibleIntervalMs: 1000, visibleOnly: true, pages: ["performance"],
       run: function () {
         if (LM.nav.currentPage() === "performance") {
           return refreshRealtime();
@@ -3896,7 +4001,7 @@
     });
     // 1.3.2：Strata 延迟分布（histogram 聚合；30s 慢节奏，仅性能页前台 + strata）
     LM.poll.register("strataLatency", {
-      intervalMs: 2000, visibleIntervalMs: 30000, visibleOnly: true,
+      intervalMs: 2000, visibleIntervalMs: 30000, visibleOnly: true, pages: ["performance"],
       run: function () {
         if (LM.nav.currentPage() === "performance" && state.provider === "strata") {
           return refreshStrataLatency();
@@ -3905,7 +4010,7 @@
     });
     // 1.3.2：Strata PCIe 吞吐趋势（15s 采样落库；30s 慢节奏，仅性能页前台 + strata）
     LM.poll.register("strataHwTrend", {
-      intervalMs: 2000, visibleIntervalMs: 30000, visibleOnly: true,
+      intervalMs: 2000, visibleIntervalMs: 30000, visibleOnly: true, pages: ["performance"],
       run: function () {
         if (LM.nav.currentPage() === "performance" && state.provider === "strata") {
           return refreshStrataHwTrend();
@@ -3914,7 +4019,7 @@
     });
     // 1.3.2：llama.cpp Router 实例 + SSE 事件（30s 慢节奏，仅性能页前台 + llama）
     LM.poll.register("llamaRouter", {
-      intervalMs: 2000, visibleIntervalMs: 30000, visibleOnly: true,
+      intervalMs: 2000, visibleIntervalMs: 30000, visibleOnly: true, pages: ["performance"],
       run: function () {
         if (LM.nav.currentPage() === "performance" && state.provider === "llamacpp") {
           return refreshLlamaRouter();
@@ -3923,7 +4028,7 @@
     });
     // 1.3.2：llama.cpp LoRA（5 分钟后端节流；前端 30s 慢节奏兜底，仅性能页前台 + llama）
     LM.poll.register("llamaLora", {
-      intervalMs: 2000, visibleIntervalMs: 30000, visibleOnly: true,
+      intervalMs: 2000, visibleIntervalMs: 30000, visibleOnly: true, pages: ["performance"],
       run: function () {
         if (LM.nav.currentPage() === "performance" && state.provider === "llamacpp") {
           return refreshLlamaLora();
@@ -3931,46 +4036,66 @@
       },
     });
     // MTP 区间（§218-§220：today 快更，历史 60s；仅性能页前台；1.3.0：Strata 无 MTP 段）
-    LM.poll.register("mtpRange", {
-      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true,
+    // 1.5.0 A12 修复：原两分支相同（死分支），「历史 60s」从未实现——
+    // 现按 state.mtpRange 动态切换间隔（poll.update 即时生效，无需刷新页面）。
+    var mtpRangeTask = LM.poll.register("mtpRange", {
+      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["performance"],
       run: function () {
         if (LM.nav.currentPage() !== "performance" || state.provider === "strata") return;
-        // today 范围：MTP 数据随推理累积变化快，前台 30s
-        if (state.mtpRange === "today") return refreshMtpRange();
+        var wantMs = state.mtpRange === "today" ? 2000 : 60000;
+        if (mtpRangeTask && mtpRangeTask.intervalMs !== wantMs) {
+          LM.poll.update("mtpRange", { intervalMs: wantMs, visibleIntervalMs: wantMs });
+        }
         return refreshMtpRange();
       },
     });
-    // Overview 摘要的「Draft Token 接受率」三态（/api/mtp 今天；任意页后台低频）
-    LM.poll.register("mtp", {
-      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: false, run: refreshMtp,
+    // 1.5.0 B4：性能分析页（perf）自动刷新（12s，规格 10~15s）——LM.perf.refreshAuto：
+    // 筛选/分页/对比/滚动保留；隐藏页不跑（visibleOnly + 页面作用域双保险）。
+    // 注意页面名是 "perf"（性能分析，#page-perf，perf.js 请求历史/对比/报告），
+    // 不是 "performance"（性能，#page-performance，TPS/MTP/PCIe 图表页）。
+    LM.poll.register("perfAuto", {
+      intervalMs: 12000, visibleIntervalMs: 12000, visibleOnly: true, pages: ["perf"],
+      run: function () {
+        if (LM.nav.currentPage() === "perf" && LM.perf && LM.perf.refreshAuto) {
+          return LM.perf.refreshAuto();
+        }
+      },
     });
+    // Overview 摘要的「Draft Token 接受率」三态（/api/mtp 今天）。
+    // 1.5.0 C9 修复：renderOvMtpRate 在 ovLoaded 后丢弃输出（bootstrap-only），
+    // 原任意页 2s 空转 -> 收敛 overview 页 + 首载后暂停（refreshOverview 内）。
+    LM.poll.register("mtp", {
+      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["overview"], run: refreshMtp,
+    });
+    // 1.5.0 A1 修复：daily poller 原 `return refreshDaily()` 先行，下方 usage
+    // 附加刷新（usage-summary/today-hourly）是永不可达死代码 -> 合并 Promise.all。
     LM.poll.register("daily", {
-      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true,
+      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["usage", "history"],
       run: function () {
         var p = LM.nav.currentPage();
         // Round 5：performance 页的吞吐/MTP 改由 /api/throughput + /api/mtp/range
         // 独立驱动（throughput / mtpRange poller），不再依赖 /api/daily——
         // 去掉 performance，避免该页停留时多余的全量 daily 请求（Network 门 §276）。
-        if (p === "usage" || p === "history") return refreshDaily();
+        if (p === "history") return refreshDaily();
         // 用量页：使用汇总卡 + 今天逐小时 随 daily 轮询一起刷新（保持前台新鲜）
         if (p === "usage") {
           var extra = [refreshUsageSummary()];
           if (state.dailyRangeMode === "today" && state.trendGran === "hour") extra.push(refreshTodayHourly());
-          Promise.all(extra);
+          return Promise.all([refreshDaily()].concat(extra));
         }
       },
     });
     LM.poll.register("gpuLive", {
-      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true,
+      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["gpu"],
       run: function () { if (LM.nav.currentPage() === "gpu") return refreshGpuLive(); },
     });
     LM.poll.register("gpuDaily", {
-      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true,
+      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["gpu"],
       run: function () { if (LM.nav.currentPage() === "gpu") return refreshGpuDaily(); },
     });
     // 1.1 系统监控（页面作用域；四个域各自独立轮询、各自 catch）
     LM.poll.register("sysStatus", {
-      intervalMs: R, visibleIntervalMs: R, visibleOnly: true,
+      intervalMs: R, visibleIntervalMs: R, visibleOnly: true, pages: ["system", "overview"],
       run: function () {
         if (!LM.system) return;
         var p = LM.nav.currentPage();
@@ -3983,7 +4108,7 @@
       },
     });
     LM.poll.register("sysLive", {
-      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true,
+      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["system"],
       run: function () {
         if (!LM.system) return;
         if (LM.nav.currentPage() === "system") return LM.system.refreshLive();
@@ -3991,14 +4116,14 @@
     });
     // Round-3：网络接口列表（低频刷新，保持"自动=默认路由主接口"与选择器同步）
     LM.poll.register("sysNetIface", {
-      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true,
+      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["system"],
       run: function () {
         if (!LM.system) return;
         if (LM.nav.currentPage() === "system") return LM.system.refreshNetworkInterfaces();
       },
     });
     LM.poll.register("sysSensors", {
-      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true,
+      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["system", "settings"],
       run: function () {
         if (!LM.system) return;
         var p = LM.nav.currentPage();
@@ -4008,7 +4133,7 @@
       },
     });
     LM.poll.register("sysInventory", {
-      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true,
+      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["system"],
       run: function () {
         if (!LM.system) return;
         if (LM.nav.currentPage() === "system") return LM.system.refreshInventory(false);
@@ -4022,7 +4147,7 @@
     // loadUpdateStatus 内部已 catch 并区分 403（静默），这里不变。
     LM.poll.register("updates", { intervalMs: 30000, visibleOnly: false, run: LM.settings.loadUpdateStatus });
     LM.poll.register("updatesProgress", {
-      intervalMs: 1000, visibleOnly: true,
+      intervalMs: 1000, visibleOnly: true, pages: ["settings"],
       run: function () {
         if (LM.nav.currentPage() === "settings" && LM.settings.activeSection() === "updates") {
           return LM.settings.loadUpdateStatus();
@@ -4030,8 +4155,48 @@
       },
     });
 
+    // 1.5.0 A2：R 驱动任务（status/runtime/gpuStatus/overview/sysStatus）的
+    // 间隔与当前 cfgUi.refreshIntervalSeconds 同步。注册时 R 已按默认值求值，
+    // loadConfig 之后（及设置保存后）调用本函数热应用新间隔——无需刷新页面。
+    function applyRefreshInterval() {
+      var R2 = Math.max(1, cfgUi.refreshIntervalSeconds) * 1000;
+      ["status", "runtime", "gpuStatus"].forEach(function (n) {
+        LM.poll.update(n, { intervalMs: R2 });
+      });
+      LM.poll.update("overview", { intervalMs: R2, visibleIntervalMs: R2 });
+      LM.poll.update("sysStatus", { intervalMs: R2, visibleIntervalMs: R2 });
+    }
+
+    // 1.5.0 阶段三（配置热生效联动）：设置保存成功（PUT /api/config，阶段二
+    // RuntimeConfigManager）后由 settings.js 调用——重读 /api/config，把前端
+    // 消费的两个间隔字段热应用到轮询器：ui.refresh_interval_seconds（5 个
+    // R 驱动任务经 applyRefreshInterval）与 collector.poll_interval_seconds
+    // （state.pollIntervalSec，新鲜度 3x/10x 阈值口径）。免刷新页面；失败
+    // 保留旧间隔（下轮保存/加载再试）。
+    async function applyConfigHot() {
+      try {
+        var c = LM.api.isLocal() ? await api.get("/api/config") : null;
+        if (!c) return;
+        if (c.ui && c.ui.refresh_interval_seconds) {
+          cfgUi.refreshIntervalSeconds = c.ui.refresh_interval_seconds;
+        }
+        if (c.collector && c.collector.poll_interval_seconds) {
+          state.pollIntervalSec = c.collector.poll_interval_seconds;
+        } else {
+          state.pollIntervalSec = cfgUi.refreshIntervalSeconds;
+        }
+        applyRefreshInterval();
+      } catch (e) {
+        console.warn("config hot-apply failed (keeping old intervals):", e.message || e);
+      }
+    }
+
     (async function () {
       await loadConfig();
+      // 1.5.0 A2 修复：ui.refresh_interval_seconds 热应用——原 R 在
+      // await loadConfig() 之前求值（恒为默认 2000ms），改配置无效。
+      // 配置加载后经 LM.poll.update 同步 5 个 R 驱动任务（要求 2：免刷新页面）。
+      applyRefreshInterval();
       LM.poll.bindBrowserVisibility();
       // 初始加载：Overview 是默认页——其数据刷新由 showPage 的 onShow 钩子统一触发
       // （避免双重 fetch）；这里只预热 Usage 图表数据与更新状态横幅。
@@ -4046,6 +4211,7 @@
   LM.app = {
     init: init,
     applyTheme: function (mode) { setThemeMode(mode); },
+    applyConfigHot: applyConfigHot,
     refreshLiveNow: function () { return refreshThroughput(); },
     refreshThroughputNow: function () { return refreshThroughput(); },
     refreshSummaryNow: function () { refreshSummary(); },

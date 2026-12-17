@@ -1,0 +1,272 @@
+# -*- coding: utf-8 -*-
+"""TokenMonitor 1.5.0 阶段三巡检 — 页面级任务治理 + 统一新鲜度（C3/C8/C9/B4/B13）。
+
+复用 scripts/ui_audit.py 的 Edge CDP 底座（Audit/CDP 类、独立临时 profile、
+headless 焦点修复），只做阶段三行为断言：
+
+  A. 后端审计面：/api/scheduler/audit 每任务带 staleness{age_ms,status}；
+     kind=deadline 且 runs>0 的任务不得为 unknown（provider 回退修复回归）。
+  B. 后端域级新鲜度：/api/gpu/live、/api/system/live 返回统一 freshness 字段。
+  C. 页面作用域治理（C3/C9）：LM.poll.audit() 的 pageActive/paused/pages——
+     mtp 仅 overview（首载后 paused）；perfAuto 仅 performance；daily 含 usage。
+  D. B4 自动刷新保留：性能分析页（perf）设筛选 -> 等 13s（>12s 周期）->
+     perfAuto.runs 增长、筛选/范围控件 DOM 保留、/api/perf/requests 查询串
+     仍带筛选参数（state 未被 auto-refresh 重置）。
+  E. B13 使用页新鲜度 badge：#usageFreshness 可见 + 文案为五态之一。
+  F. 巡检期间无新增非噪音控制台错误 / 无 >=400 网络失败。
+
+用法:
+  python scripts/ui_audit_150.py --url http://127.0.0.1:8912 --port 9335
+退出码: 0=全部通过; 1=有失败; 2=环境错误（Edge/服务不可达）。
+"""
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+from ui_audit import Audit, http_json, noise  # noqa: E402  （同目录复用）
+
+FRESH_KEYS = ("source_timestamp", "received_at", "last_success_at",
+              "last_attempt_at", "age_ms", "sample_sequence",
+              "consecutive_failures", "last_error", "status")
+FRESH_STATES = ("fresh", "delayed", "stale", "unavailable", "unknown")
+BADGE_LABELS = ("实时", "延迟", "数据已过期", "无数据", "状态未知", "服务器不可用")
+
+
+class Audit150:
+    def __init__(self, base, out):
+        self.base = base.rstrip("/")
+        self.out = out
+        self.results = []   # (name, ok, detail)
+
+    def check(self, name, ok, detail=""):
+        self.results.append((name, bool(ok), str(detail)))
+        mark = "PASS" if ok else "FAIL"
+        print(f"[{mark}] {name}" + (f" — {detail}" if detail and not ok else ""))
+        return ok
+
+    # ---------- A/B：后端断言（HTTP） ----------
+    def backend_checks(self):
+        audit = http_json(self.base + "/api/scheduler/audit")
+        tasks = audit.get("tasks") or []
+        self.check("A1 audit 任务注册", len(tasks) >= 8, f"task_count={audit.get('task_count')}")
+        bad_shape, bad_state, ran_unknown = [], [], []
+        for t in tasks:
+            st = t.get("staleness")
+            if not isinstance(st, dict) or "age_ms" not in st or "status" not in st:
+                bad_shape.append(t.get("name"))
+                continue
+            if st["status"] not in FRESH_STATES:
+                bad_state.append(f"{t.get('name')}:{st['status']}")
+            if t.get("kind") == "deadline" and (t.get("runs") or 0) > 0 \
+                    and st["status"] == "unknown":
+                ran_unknown.append(t.get("name"))
+        self.check("A2 staleness 字段形状", not bad_shape, f"缺字段: {bad_shape}")
+        self.check("A3 staleness 状态合法", not bad_state, f"非法: {bad_state}")
+        self.check("A4 已运行任务非 unknown（provider 回退）", not ran_unknown,
+                   f"runs>0 仍 unknown: {ran_unknown}")
+        # provider 任务（strata-*）必须有真实 runs（sched 回退生效）；
+        # 长周期任务（>=60s）首轮未到属正常，只要求短周期任务已运行
+        strata = [t for t in tasks if str(t.get("name", "")).startswith("strata-")]
+        short_zero = [t["name"] for t in strata
+                      if (t.get("interval_ms") or 0) and t["interval_ms"] < 60000
+                      and (t.get("runs") or 0) == 0]
+        self.check("A5 短周期 strata 任务已运行", not short_zero,
+                   f"runs=0: {short_zero}")
+
+        for path in ("/api/gpu/live?minutes=5", "/api/system/live?minutes=5"):
+            try:
+                d = http_json(self.base + path)
+            except Exception as exc:  # noqa: BLE001
+                self.check(f"B {path}", False, f"请求失败: {exc}")
+                continue
+            fr = d.get("freshness")
+            ok = isinstance(fr, dict) and all(k in fr for k in FRESH_KEYS) \
+                and fr.get("status") in FRESH_STATES
+            self.check(f"B {path} freshness", ok,
+                       f"keys={sorted(fr) if isinstance(fr, dict) else fr}")
+
+    # ---------- C/D/E：浏览器断言 ----------
+    def poll_audit(self, au):
+        return au.cdp.eval_json("JSON.stringify(LM.poll.audit())")
+
+    def browser_checks(self, au):
+        # 等待 bootstrap 完成（LM.poll + 任务注册）
+        end = time.time() + 15
+        n_tasks = 0
+        while time.time() < end:
+            n_tasks = len(self.poll_audit(au) or {})
+            if n_tasks >= 10:
+                break
+            au.cdp.drain(0.5)
+        self.check("C0 任务已注册", n_tasks >= 10, f"audit 任务数={n_tasks}")
+
+        # 初始页 = overview
+        page = au.active_page()
+        self.check("C1 初始页为 overview", page == "overview", f"active={page}")
+        au.cdp.drain(3.0)   # 等 refreshOverview 首载完成（pause mtp）
+        a = self.poll_audit(au)
+
+        # --- C3：mtp 注册契约 + overview 页激活 + C9 首载后暂停 ---
+        mtp = a.get("mtp") or {}
+        self.check("C2 mtp pages=overview", mtp.get("pages") == ["overview"],
+                   f"pages={mtp.get('pages')}")
+        self.check("C3 mtp overview 页激活", mtp.get("pageActive") is True,
+                   f"pageActive={mtp.get('pageActive')}")
+        self.check("C4 mtp 首载后 paused（C9）", mtp.get("paused") is True,
+                   f"paused={mtp.get('paused')} runs={mtp.get('runs')}")
+
+        # --- perfAuto 注册契约（非 perf 页不激活） ---
+        pa = a.get("perfAuto") or {}
+        self.check("C5 perfAuto pages=perf", pa.get("pages") == ["perf"],
+                   f"pages={pa.get('pages')}")
+        self.check("C6 perfAuto 非性能分析页不激活", pa.get("pageActive") is False,
+                   f"pageActive={pa.get('pageActive')}")
+
+        # --- 切页治理：gpu 页 -> mtp/daily 停；回 overview -> 恢复 ---
+        self.check("N1 切到 gpu 页", au.goto_page("gpu"), f"active={au.active_page()}")
+        a = self.poll_audit(au)
+        self.check("C7 离开 overview 后 mtp 不激活",
+                   (a.get("mtp") or {}).get("pageActive") is False,
+                   f"pageActive={(a.get('mtp') or {}).get('pageActive')}")
+        runs_mtp_gpu = (a.get("mtp") or {}).get("runs")
+        au.cdp.drain(3.0)   # 跨一个 mtp 周期（2s）：不得再增长
+        a2 = self.poll_audit(au)
+        self.check("C8 mtp 离开页面后停止计时",
+                   (a2.get("mtp") or {}).get("runs") == runs_mtp_gpu,
+                   f"runs {runs_mtp_gpu} -> {(a2.get('mtp') or {}).get('runs')}")
+        self.check("N2 切回 overview", au.goto_page("overview"), f"active={au.active_page()}")
+        au.cdp.drain(2.5)
+        a = self.poll_audit(au)
+        self.check("C9 回到 overview mtp 恢复", (a.get("mtp") or {}).get("pageActive") is True,
+                   f"pageActive={(a.get('mtp') or {}).get('pageActive')}")
+
+        # --- D：B4 性能分析页（perf）自动刷新保留筛选/范围 ---
+        self.check("N3 切到 perf（性能分析）", au.goto_page("perf"),
+                   f"active={au.active_page()}")
+        au.cdp.drain(2.5)
+        a = self.poll_audit(au)
+        self.check("C10 perfAuto perf 页激活",
+                   (a.get("perfAuto") or {}).get("pageActive") is True,
+                   f"pageActive={(a.get('perfAuto') or {}).get('pageActive')}")
+        runs0 = (a.get("perfAuto") or {}).get("runs") or 0
+        # 设筛选（instance id）并派发 input+change（绑定监听两种都发）
+        au.cdp.evaluate(
+            "(()=>{var el=document.getElementById('perfInstanceFilter');"
+            "el.value='audit150xyz';"
+            "el.dispatchEvent(new Event('input',{bubbles:true}));"
+            "el.dispatchEvent(new Event('change',{bubbles:true}));return el.value;})()")
+        snap0 = au.cdp.evaluate(
+            "JSON.stringify({range:document.getElementById('perfRange').innerHTML,"
+            "inst:document.getElementById('perfInstanceFilter').value,"
+            "finish:document.getElementById('perfFinishFilter').value,"
+            "reuse:document.getElementById('perfReuseFilter').value})")
+        au.cdp.clear_events()
+        au.cdp.drain(13.5)   # > 12s 周期：至少 1 轮 auto-refresh
+        runs1 = (self.poll_audit(au).get("perfAuto") or {}).get("runs") or 0
+        self.check("D1 perfAuto 12s 周期执行", runs1 > runs0, f"runs {runs0} -> {runs1}")
+        snap1 = au.cdp.evaluate(
+            "JSON.stringify({range:document.getElementById('perfRange').innerHTML,"
+            "inst:document.getElementById('perfInstanceFilter').value,"
+            "finish:document.getElementById('perfFinishFilter').value,"
+            "reuse:document.getElementById('perfReuseFilter').value})")
+        self.check("D2 筛选/范围控件保留（B4）", snap0 == snap1,
+                   f"before={snap0} after={snap1}")
+        # auto-refresh 的请求必须仍带筛选参数（state.filters 未被重置）
+        urls = [e.get("params", {}).get("request", {}).get("url", "")
+                for e in au.cdp.events_of("Network.requestWillBeSent")]
+        perf_urls = [u for u in urls if "/api/perf/requests" in u]
+        carried = [u for u in perf_urls if "instance_id=audit150xyz" in u]
+        self.check("D3 auto-refresh 请求携带保留筛选", bool(carried) and bool(perf_urls),
+                   f"perf 请求={len(perf_urls)} 带筛选={len(carried)}")
+        # 清理筛选，避免影响后续巡检
+        au.cdp.evaluate(
+            "(()=>{var el=document.getElementById('perfInstanceFilter');"
+            "el.value='';el.dispatchEvent(new Event('input',{bubbles:true}));"
+            "el.dispatchEvent(new Event('change',{bubbles:true}));})()")
+
+        # --- E：B13 使用页新鲜度 badge ---
+        self.check("N4 切到 usage", au.goto_page("usage"), f"active={au.active_page()}")
+        au.cdp.drain(3.0)
+        badge = au.cdp.eval_json(
+            "(()=>{var b=document.getElementById('usageFreshness');"
+            "if(!b) return JSON.stringify({missing:true});"
+            "var t=b.querySelector('.fb-text');"
+            "return JSON.stringify({hidden:b.hidden,cls:b.className,"
+            "text:t?t.textContent:''});})()")
+        ok = (not badge.get("missing")) and badge.get("hidden") is False \
+            and any(badge.get("text", "").startswith(x) for x in BADGE_LABELS)
+        self.check("E1 usageFreshness badge 可见+文案", ok, f"badge={badge}")
+        # daily 任务在 usage 页激活
+        a = self.poll_audit(au)
+        self.check("E2 daily 在 usage 页激活",
+                   (a.get("daily") or {}).get("pageActive") is True,
+                   f"pageActive={(a.get('daily') or {}).get('pageActive')}")
+        au.shot(os.path.join(self.out, "usage_freshness.png"))
+
+    # ---------- F：控制台/网络 ----------
+    def hygiene_checks(self, au):
+        errs = [e for e in au.errors if not noise(e)]
+        self.check("F1 无控制台错误", not errs, f"errors={errs[:5]}")
+        self.check("F2 无 >=400 网络失败", not au.net_fail, f"fail={au.net_fail[:5]}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="1.5.0 阶段三 UI/后端巡检")
+    ap.add_argument("--url", default="http://127.0.0.1:8912")
+    ap.add_argument("--port", type=int, default=9335, help="Edge CDP 调试端口")
+    ap.add_argument("--out", default=os.path.join(ROOT, "artifacts", "ui-150-phase3"))
+    ap.add_argument("--headed", action="store_true")
+    ap.add_argument("--no-browser", action="store_true", help="只跑后端断言 A/B")
+    a = ap.parse_args()
+
+    os.makedirs(a.out, exist_ok=True)
+    au150 = Audit150(a.url, a.out)
+    try:
+        au150.backend_checks()
+    except Exception as exc:  # noqa: BLE001
+        au150.check("A0 后端可达", False, f"{exc}")
+        _finish(au150, None)
+        return
+
+    if not a.no_browser:
+        edge = Audit(a.url, a.port, a.out, headed=a.headed)
+        try:
+            edge.start()
+        except Exception as exc:  # noqa: BLE001
+            au150.check("N0 Edge 启动", False, f"{exc}")
+            _finish(au150, None)
+            return
+        try:
+            edge.set_viewport(1600, 900, False)
+            edge.navigate(settle=4.0)
+            au150.browser_checks(edge)
+            au150.hygiene_checks(edge)
+        finally:
+            edge.stop()
+    _finish(au150, a.out)
+
+
+def _finish(au150, out):
+    n_fail = sum(1 for _, ok, _ in au150.results if not ok)
+    payload = {"total": len(au150.results), "failed": n_fail,
+               "results": [{"name": n, "ok": ok, "detail": d}
+                           for n, ok, d in au150.results]}
+    if out:
+        path = os.path.join(out, "phase3_result.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        print(f"结果已写入 {path}")
+    print(f"== 阶段三巡检：{len(au150.results) - n_fail}/{len(au150.results)} 通过 ==")
+    sys.exit(1 if n_fail else 0)
+
+
+if __name__ == "__main__":
+    main()

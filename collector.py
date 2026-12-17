@@ -246,6 +246,7 @@ class MetricsCollector:
         # + WARM 调度器引用（poll_interval 热更经 apply_config_update 改 sched.interval）
         self.api_key = getattr(config.llama_server, "api_key", "") or ""
         self._warm_sched = None
+        self._hot_sched = None  # 1.5.0 阶段三：BackendScheduler 审计/运行时控制引用
         self.db = db
         self.clock = clock or default_clock
         self.last_db_error: Exception | None = None
@@ -1007,6 +1008,7 @@ class MetricsCollector:
         本轮仍用最近快照输出（每轮都有输出，循环不空转）。
         """
         sched = DeadlineScheduler(self.hot_interval, self.clock, name="llama-hot")
+        self._hot_sched = sched  # 1.5.0 阶段三：注册表 provider 引用（public_scheds）
 
         async def _work() -> None:
             try:
@@ -1077,6 +1079,20 @@ class MetricsCollector:
         if self._warm_sched is not None:
             # DeadlineScheduler.run 每轮读 self.interval -> 改属性即热生效
             self._warm_sched.interval = self.interval
+
+    def public_scheds(self) -> dict:
+        """
+        1.5.0 阶段三：BackendScheduler provider（server lifespan 注册）。
+
+        返回 {name: (category, sched, task)}——调度器在循环协程首步创建，
+        注册表惰性解析（未创建时缺席，创建后自动出现）。
+        """
+        out: dict = {}
+        if self._hot_sched is not None:
+            out["llama-hot"] = ("collector", self._hot_sched, self._hot_task)
+        if self._warm_sched is not None:
+            out["llama-warm"] = ("collector", self._warm_sched, self._warm_task)
+        return out
 
     def _is_usable_number(self, value) -> bool:
         """Counter 值是否可用：非 None、非 NaN/Inf、非负（负值视为不可解析）。"""

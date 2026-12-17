@@ -32,6 +32,7 @@
 | GET | `/api/runtime` | 运行时信息（启动时间、轮询间隔、保留期等）。**1.3.6 扩展（只增不改）**：Strata 后端增 `telemetry`（Native Telemetry 采集状态/实例身份）、`activity`（统一九态活动状态机）、`request_lifecycle`（请求事件去重与生命周期） |
 | GET | `/api/data/info` | 数据目录大小 / 各表行数 |
 | GET | `/api/events` | 监控事件（counter reset / 缺口 / 状态翻转等，倒序；History 页） |
+| GET | `/api/scheduler/audit` | 1.5.0 阶段三：统一任务注册表运行时审计——每任务 `name/category/kind/interval_ms/last_run_at/runs/last_error/staleness`；`staleness` 五态 `fresh/delayed/stale/unknown/never-run`（阈值：age ≤3x interval=fresh，≤10x=delayed，更旧=stale；无周期或从未运行=unknown/never-run）；provider 自跑任务（Strata HOT/COLD 等）回退读组件自身 `last_run_at/round_count` |
 
 ### llama.cpp Runtime 遥测（1.1，只读）
 
@@ -68,7 +69,7 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/system/status` | 系统基础状态（CPU/内存/磁盘/网络速率/组件功耗/uptime） |
-| GET | `/api/system/live` | 最近 N 小时 system_samples 序列 |
+| GET | `/api/system/live` | 最近 N 小时 system_samples 序列。**1.5.0 阶段三**：响应附 `freshness`（`status/state/stale_seconds/poll_interval_seconds/source_timestamp/...`，与前端 LM.fresh 同口径：3x/10x 间隔阈值） |
 | GET | `/api/system/daily` | 每日系统能耗（CPU / 已监测组件合计） |
 | GET | `/api/system/inventory` | 静态硬件库存（OS/CPU/主板/BIOS/RAM/磁盘/BootTime）；`?manual=true` 手动刷新 |
 | GET | `/api/system/sensors` | 高级硬件传感器（CPU 温度/功耗、主板、风扇；LibreHardwareMonitor 桥，不可用时 state=unavailable） |
@@ -92,7 +93,7 @@ GET `/api/config` 响应含 `perf` 段（`{"retention_days": int}`，1.4.0 引�
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/gpu/status` | GPU 采集可用性 / 最近快照 |
-| GET | `/api/gpu/live` | 最近 N 小时 gpu_samples |
+| GET | `/api/gpu/live` | 最近 N 小时 gpu_samples。**1.5.0 阶段三**：响应附 `freshness`（同 `/api/system/live`；采集器未启动时 `status=unknown`） |
 | GET | `/api/gpu/daily` | 每日 GPU 聚合（利用率/显存/温度/功耗/能耗） |
 
 ### 数据管理

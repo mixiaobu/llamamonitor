@@ -285,16 +285,25 @@ class UiTerminologyTests(unittest.TestCase):
         self.assertIn("escAttr(rawDetail || detail)", app_js, "事件表 title 未过 escAttr")
 
     def test_mtp_poller_updates_performance_trend(self):
-        """AUDIT-1.1.1 BUG-1111-003：Performance 页 MTP 趋势图必须随轮询更新。
-        修复 = 注册独立 mtp poller（run: refreshMtp）且 visibleOnly:false
-        ——这样 performance 页停留期间（即使切到别的页）MTP 数据仍周期刷新，
-        不再"停留期间/跨天不更新"。"""
+        """AUDIT-1.1.1 BUG-1111-003：MTP 数据必须随轮询更新（不回退）。
+        1.5.0 C9 契约变更：/api/mtp 的唯一消费者 renderOvMtpRate 在 ovLoaded
+        后丢弃输出（Round-6 起概览 MTP 接受率改由 /api/overview 驱动），故
+        "mtp" poller 收敛为 overview 页 bootstrap（visibleOnly:true +
+        pages:["overview"]），首载 overview 后 LM.poll.pause("mtp") 停轮询；
+        Performance 页 MTP 趋势图由独立的 "mtpRange" poller（refreshMtpRange）
+        驱动，1.5.0 A12 起按 state.mtpRange 动态切换间隔（today 2s / 历史 60s）。"""
         app_js = (STATIC / "js" / "app.js").read_text(encoding="utf-8")
         self.assertIn('LM.poll.register("mtp"', app_js, "缺少 mtp 轮询注册（BUG-003 回退）")
         self.assertIn("run: refreshMtp", app_js, "mtp poller 未绑定 refreshMtp")
-        # visibleOnly:false = 后台也轮询（趋势图跨页/停留期间持续更新）
-        self.assertIn("visibleOnly: false, run: refreshMtp", app_js,
-                      "mtp poller 必须 visibleOnly:false（否则停留页不刷新）")
+        # 1.5.0 C9：bootstrap-only -> 收敛 overview 页 + 隐藏跳过（不再全局空转）
+        self.assertIn('visibleOnly: true, pages: ["overview"], run: refreshMtp', app_js,
+                      "mtp poller 必须收敛 overview 页且 visibleOnly:true（C9 回退）")
+        # 首载 overview 后暂停（renderOvMtpRate 此后丢弃输出，轮询无意义）
+        self.assertIn('LM.poll.pause("mtp")', app_js,
+                      "refreshOverview 首载后必须 LM.poll.pause(\"mtp\")（C9 回退）")
+        # A12：mtpRange 动态间隔（today 2s / 历史 60s）必须存在
+        self.assertIn('LM.poll.update("mtpRange"', app_js,
+                      "mtpRange 必须按 state.mtpRange 动态切换间隔（A12 回退）")
         # refreshMtp 自身从 /api/mtp 拉数据
         self.assertIn('return api.get("/api/mtp")', app_js, "refreshMtp 未拉 /api/mtp")
 
@@ -499,6 +508,73 @@ class UiTerminologyTests(unittest.TestCase):
         # 固定 index 顺序：for i in perCore 顺序渲染（不 sort）
         self.assertIn("for (var i = 0; i < perCore.length; i++)", system_js,
                       "Heat Grid 必须按固定 index 顺序渲染（不重排）")
+
+
+class PollingV2Phase3ContractTests(unittest.TestCase):
+    """1.5.0 阶段三回归防护：页面级任务治理（C3/C9/A12/B4/B13）+ 统一新鲜度
+    （C8）的前端契约。静态断言（与本文件既有风格一致）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.js = (STATIC / "js" / "app.js").read_text(encoding="utf-8")
+        cls.nav = (STATIC / "js" / "navigation.js").read_text(encoding="utf-8")
+        cls.settings = (STATIC / "js" / "settings.js").read_text(encoding="utf-8")
+        cls.html = (STATIC / "index.html").read_text(encoding="utf-8")
+
+    def test_freshness_helper_contract(self):
+        # C8：LM.fresh 五态助手（统一 3x/10x 阈值；所有域消费同一判定）
+        self.assertIn("LM.fresh = fresh;", self.js)
+        self.assertIn('if (ageMs <= iv * 3) return "fresh";', self.js)
+        self.assertIn('if (ageMs <= iv * 10) return "delayed";', self.js)
+        self.assertIn('return "stale";', self.js)
+        self.assertIn('return "unavailable";', self.js)
+
+    def test_gpu_badge_uses_fresh_helper(self):
+        # C8：GPU 卡过期徽标收敛 fresh.state（不再有裸 3x 比较）
+        self.assertIn("fresh.state(d.stale_seconds", self.js)
+        self.assertNotIn("d.stale_seconds > 3 * d.poll_interval_seconds", self.js)
+
+    def test_perf_auto_registration(self):
+        # B4：perfAuto = 性能分析页（perf）专属自动刷新（12s；筛选/分页/对比/滚动保留）。
+        # 页面名必须是 "perf"（#page-perf，perf.js 数据所在页），不是 "performance"。
+        self.assertIn('LM.poll.register("perfAuto", {', self.js)
+        self.assertIn('intervalMs: 12000, visibleIntervalMs: 12000, '
+                      'visibleOnly: true, pages: ["perf"],', self.js)
+        self.assertIn('LM.nav.currentPage() === "perf"', self.js)
+        self.assertIn("LM.perf.refreshAuto()", self.js)
+
+    def test_daily_registration_pages(self):
+        # A1：daily poller 双页作用域（usage + history），run 内按页分派
+        self.assertIn('intervalMs: 2000, visibleIntervalMs: 2000, '
+                      'visibleOnly: true, pages: ["usage", "history"],', self.js)
+
+    def test_config_hot_interval_link(self):
+        # 阶段三（配置热生效联动）：设置保存成功后重读 /api/config 并热应用
+        # 轮询间隔（ui.refresh_interval_seconds -> 5 个 R 驱动任务；
+        # collector.poll_interval_seconds -> state.pollIntervalSec），免刷新页面。
+        self.assertIn("async function applyConfigHot()", self.js)
+        self.assertIn("applyConfigHot: applyConfigHot", self.js)
+        self.assertIn("LM.app.applyConfigHot", self.settings)
+
+    def test_attention_block_wired(self):
+        # 阶段四 B1：/api/overview.attention 前端消费——总览页「监测提醒」
+        # 区块（默认 hidden）+ renderOvAttention（hidden/无 item 整块隐藏，
+        # severity 三档圆点，remaining>0 卡尾提示）+ renderOverview 调用。
+        self.assertIn('id="ovAttentionSection" hidden', self.html)
+        self.assertIn('id="ovAttentionList"', self.html)
+        self.assertIn("function renderOvAttention(att)", self.js)
+        self.assertIn("renderOvAttention(d.attention);", self.js)
+        self.assertIn('row.className = "attention-item sev-" + sev', self.js)
+        self.assertIn("还有 \" + remaining + \" 项提醒", self.js)
+
+    def test_usage_freshness_badge(self):
+        # B13：使用页页头新鲜度 badge + 随 /api/status 同步刷新（无新增请求）
+        self.assertIn('id="usageFreshness"', self.html)
+        self.assertIn("renderUsageFreshness();", self.js)
+
+    def test_navigation_switches_page(self):
+        # C3：showPage -> LM.poll.setPage（页面作用域治理的入口）
+        self.assertIn("LM.poll.setPage(name);", self.nav)
 
 
 if __name__ == "__main__":

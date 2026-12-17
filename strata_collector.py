@@ -243,6 +243,9 @@ class StrataCollector:
         self._warm_task: asyncio.Task | None = None
         self._cold_tasks: list[asyncio.Task] = []
         self._cold_inflight: set[str] = set()
+        # 1.5.0 阶段三：注册表 provider 缓存（__init__ 初始化——循环协程可能
+        # 在 start() 之外被直接驱动（测试），首行写 _scheds 不得 AttributeError）
+        self._scheds: dict = {}
         # 每 HOT 轮完成后的回调（server 层刷新 app_state / runtime 同步）
         self.on_hot_round = None
         # HOT 预校验通过的待落库样本 (normalized, metrics, now_wall, now_mono)；
@@ -1342,6 +1345,7 @@ class StrataCollector:
             return
         self._started = True
         loop = asyncio.get_running_loop()
+        self._scheds = {}  # 1.5.0 阶段三：注册表 provider（各循环首步填充）
         # 1.3.6：HOT A（/v1/telemetry）与 HOT B（/metrics）各自独立 1s
         # deadline 任务——独立超时/错误状态/Last Good Snapshot，互不阻塞，
         # 不等待对方完成才发布（spec §23）
@@ -1369,6 +1373,15 @@ class StrataCollector:
         loop.create_task(
             self._run_perf_backfill("startup"), name="strata-perf-backfill-startup")
 
+    def public_scheds(self) -> dict:
+        """
+        1.5.0 阶段三：BackendScheduler provider（server lifespan 注册）。
+
+        返回 {name: (category, sched, task)}——各循环协程首步创建调度器后出现。
+        """
+        return {n: ("strata", s, t)
+                for n, (s, t) in getattr(self, "_scheds", {}).items()}
+
     async def _hot_loop(self) -> None:
         """HOT 循环：monotonic deadline 调度（不漂移/不重叠/不追赶）。
 
@@ -1376,6 +1389,7 @@ class StrataCollector:
         本轮仍用最近快照输出（每轮都有输出，循环不空转）。
         """
         sched = DeadlineScheduler(self.hot_interval, self.clock, name="strata-hot")
+        self._scheds["strata-hot"] = (sched, asyncio.current_task())  # 1.5.0 阶段三
 
         async def _work() -> None:
             try:
@@ -1405,6 +1419,7 @@ class StrataCollector:
         """
         sched = DeadlineScheduler(TELEMETRY_INTERVAL, self.clock,
                                   name="strata-telemetry")
+        self._scheds["strata-telemetry"] = (sched, asyncio.current_task())  # 1.5.0 阶段三
 
         async def _work() -> None:
             try:
@@ -1420,6 +1435,7 @@ class StrataCollector:
     async def _warm_loop(self) -> None:
         """WARM 循环：DB 落库 + 辅助端点（各自节流、故障隔离）。"""
         sched = DeadlineScheduler(self.interval, self.clock, name="strata-warm")
+        self._scheds["strata-warm"] = (sched, asyncio.current_task())  # 1.5.0 阶段三
 
         async def _work() -> None:
             try:
@@ -1448,6 +1464,7 @@ class StrataCollector:
         绝不影响 HOT PATH。
         """
         sched = DeadlineScheduler(interval, self.clock, name=f"strata-{name}")
+        self._scheds[f"strata-{name}"] = (sched, asyncio.current_task())  # 1.5.0 阶段三
 
         async def _guarded() -> None:
             if name in self._cold_inflight:

@@ -224,6 +224,59 @@ class GpuApiTests(unittest.TestCase):
         d = client.get("/api/gpu/live?minutes=5").json()
         self.assertEqual(len(d["gpus"][0]["points"]), 3)
 
+    # ---------- 1.5.0 C8：/api/gpu/live 域级新鲜度（8 字段 + 五态） ----------
+
+    def test_live_freshness_fields_and_states(self):
+        # gpu="auto" -> interval = cfg.gpu.poll_interval_seconds = 3600（_start 设置）；
+        # row="" -> 启动轮解析不到快照（gpu_collector "returned no GPU data"），
+        # 库内只有本测试写入的样本（否则启动样本会污染 source_timestamp）
+        client, _, db, _ = self._start(gpu="auto", row="")
+        now = time.time()
+        # 10 秒前 -> fresh（age <= 3x interval）；source_timestamp 必须是真实采样时间
+        client.portal.call(db.save_gpu_samples, [_gpu_snap(now - 10)])
+        d = client.get("/api/gpu/live?minutes=5").json()
+        fr = d["freshness"]
+        self.assertEqual(fr["status"], "fresh")
+        self.assertAlmostEqual(fr["source_timestamp"], now - 10, delta=5)
+        self.assertAlmostEqual(fr["age_ms"], 10000, delta=5000)
+        # 统一 8 字段 + status 全在（规格 §218-4）
+        for k in ("source_timestamp", "received_at", "last_success_at",
+                  "last_attempt_at", "age_ms", "sample_sequence",
+                  "consecutive_failures", "last_error", "status"):
+            self.assertIn(k, fr)
+        self.assertEqual(fr["sample_sequence"], 1)
+        self.assertEqual(fr["consecutive_failures"], 0)
+        self.assertIsNone(fr["last_error"])
+
+    def test_live_freshness_delayed_and_stale(self):
+        client, _, db, _ = self._start(gpu="auto", row="")
+        now = time.time()
+        # 11 小时前 = 39600s > 10x interval（36000）-> stale
+        client.portal.call(db.save_gpu_samples, [_gpu_snap(now - 11 * 3600)])
+        d = client.get("/api/gpu/live?minutes=1440").json()
+        self.assertEqual(d["freshness"]["status"], "stale")
+        # 新样本 5 小时前 = 18000s（3x=10800 < 18000 <= 10x=36000）-> delayed
+        client.portal.call(db.save_gpu_samples, [_gpu_snap(now - 5 * 3600)])
+        d = client.get("/api/gpu/live?minutes=1440").json()
+        self.assertEqual(d["freshness"]["status"], "delayed")
+
+    def test_live_freshness_unavailable(self):
+        # 窗口无样本 -> unavailable；source_timestamp/age_ms 不得用当前时间顶替
+        # （row="" -> 启动轮不落盘，库内无样本）
+        client, _, _, _ = self._start(gpu="auto", row="")
+        fr = client.get("/api/gpu/live?minutes=5").json()["freshness"]
+        self.assertEqual(fr["status"], "unavailable")
+        self.assertIsNone(fr["source_timestamp"])
+        self.assertIsNone(fr["age_ms"])
+
+    def test_live_freshness_unknown_without_collector(self):
+        # gpu=None（无采集器 -> interval 未知）但有样本 -> unknown
+        client, _, db, _ = self._start(gpu=None)
+        client.portal.call(db.save_gpu_samples, [_gpu_snap(time.time() - 10)])
+        fr = client.get("/api/gpu/live?minutes=5").json()["freshness"]
+        self.assertEqual(fr["status"], "unknown")
+        self.assertIsNotNone(fr["source_timestamp"])
+
     # ---------- /api/gpu/daily ----------
 
     def test_daily_avg_and_none(self):

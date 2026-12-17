@@ -59,6 +59,7 @@ from runtime_provider import (
     verify_manual_provider,
 )
 from strata_collector import StrataCollector, strata_state_label
+from backend_scheduler import BackendScheduler  # 1.5.0 阶段三：任务注册表
 import strata_perf
 from system_collector import SystemCollector
 from windows_integration import FOLDER_TARGETS, is_frozen, open_folder
@@ -854,6 +855,18 @@ def build_app(
         #   llama /health /props /models /lora /router /SSE 由 runtime 子任务承担）。
         collector.start()
 
+        # 1.5.0 阶段三：后端任务统一注册表（审计 + 运行时控制；
+        # AUDIT_1.5.0 §3.4 C3/C4）。注册表纯记账——任何注册失败都不影响
+        # 采集主路径（全部 try/except 包裹）。
+        scheduler_registry = BackendScheduler()
+        app.state.scheduler = scheduler_registry
+        try:
+            # collector（llama 或 strata 后端）内部调度器惰性注册
+            scheduler_registry.add_provider(collector.public_scheds)
+        except Exception:
+            logger.warning("注册 collector 调度器 provider 失败（审计不完整）",
+                           exc_info=True)
+
         # on_hot_round：每 HOT 轮完成后同步 online 状态给 runtime + 刷新 app_state
         #（app_state 含一次轻量 DB 读，节流到 2s——1s HOT 循环不逐秒查库 §33）
         _app_state_throttle = {"mono": 0.0}
@@ -895,34 +908,45 @@ def build_app(
                 await t
 
         app.state.collector_task = asyncio.create_task(_collector_supervisor())
+        scheduler_registry.register_oneshot(
+            "collector-supervisor", "collector", app.state.collector_task)
 
         # 1.1：System 采集任务（独立循环，每 poll_interval_seconds 一轮；故障隔离）
+        # 1.5.0 阶段三：裸 while+sleep 转 DeadlineScheduler + 注册表
+        # （deadline 锚定/single-flight/overrun 诊断；异常由注册表双保险
+        # 包装记录 last_error/consecutive_failures，循环不退出）。
         system_task = None
         if system is not None and system.enabled:
-            async def _system_periodic() -> None:
-                while True:
-                    await asyncio.sleep(system.config.system.poll_interval_seconds)
-                    try:
-                        # 同步 GPU 功耗（组件功耗合计 = CPU + 全部 GPU；GPU 无数据 -> None）
-                        if gpu is not None:
-                            powers = [s.power_draw_w for s in gpu.latest if s.power_draw_w is not None]
-                            system.set_gpu_power_total(sum(powers) if powers else None)
-                        # 同步高级传感器（provider 不可用时字段保持 None -> UI 显示 --）
-                        if sensors is not None:
-                            snap = sensors.snapshot()
-                            system.set_advanced_sensor_values(
-                                {"cpu_temperature_c": snap["cpu_temperature_c"],
-                                 "cpu_package_power_w": snap["cpu_package_power_w"]},
-                                fans=snap["fans"], all_sensors=snap["sensors"],
-                                available=(snap["state"] == "available"),
-                            )
-                        # AUDIT-1.1.1 REL-1111-001：阻塞的 psutil 采样在 to_thread，
-                        # 事件循环不再被每 2s 的 10~50ms WMI 调用周期性卡住
-                        await system.poll_once_async()
-                    except Exception:
-                        logger.debug("System 周期采集异常（内部应已处理，双保险）", exc_info=True)
+            sys_entry = None
 
-            system_task = asyncio.create_task(_system_periodic())
+            async def _system_work() -> None:
+                # 配置热更保真：原裸循环每轮活读 poll_interval_seconds——
+                # 这里每轮开始同步调度器间隔（set_interval 下轮生效）。
+                if sys_entry is not None and sys_entry.sched is not None:
+                    want = float(system.config.system.poll_interval_seconds)
+                    if want != sys_entry.sched.interval:
+                        sys_entry.sched.set_interval(want)
+                # 同步 GPU 功耗（组件功耗合计 = CPU + 全部 GPU；GPU 无数据 -> None）
+                if gpu is not None:
+                    powers = [s.power_draw_w for s in gpu.latest if s.power_draw_w is not None]
+                    system.set_gpu_power_total(sum(powers) if powers else None)
+                # 同步高级传感器（provider 不可用时字段保持 None -> UI 显示 --）
+                if sensors is not None:
+                    snap = sensors.snapshot()
+                    system.set_advanced_sensor_values(
+                        {"cpu_temperature_c": snap["cpu_temperature_c"],
+                         "cpu_package_power_w": snap["cpu_package_power_w"]},
+                        fans=snap["fans"], all_sensors=snap["sensors"],
+                        available=(snap["state"] == "available"),
+                    )
+                # AUDIT-1.1.1 REL-1111-001：阻塞的 psutil 采样在 to_thread，
+                # 事件循环不再被每 2s 的 10~50ms WMI 调用周期性卡住
+                await system.poll_once_async()
+
+            sys_entry = scheduler_registry.start_loop(
+                "system-poll", "system",
+                float(system.config.system.poll_interval_seconds), _system_work)
+            system_task = sys_entry.task
 
         # 1.1：llama Runtime 采集任务（1.3.3：/health /props /v1/models /lora /router
         # /SSE 独立子任务；/slots 由主采集器 HOT PATH 1s 提供，runtime 镜像）
@@ -942,63 +966,82 @@ def build_app(
             except Exception:
                 pass
             runtime_task = asyncio.create_task(runtime.run())
+            # 1.5.0 阶段三：runtime 子任务调度器（health/slots/props/router/lora）
+            try:
+                scheduler_registry.add_provider(runtime.public_scheds)
+            except Exception:
+                logger.warning("注册 runtime 调度器 provider 失败（审计不完整）",
+                               exc_info=True)
 
         gpu_task = None
         if gpu is not None and gpu.config.gpu.enabled:
-            async def _gpu_periodic() -> None:
-                # GPU 独立循环：周期与 llama.cpp metrics 分别配置（config.gpu）
-                while True:
-                    await asyncio.sleep(gpu.config.gpu.poll_interval_seconds)
-                    try:
-                        await gpu.poll_once()
-                    except Exception:
-                        # AUDIT-ASYNC-002：同 _periodic，双保险留日志不静默
-                        logger.debug("GPU 周期轮询异常（内部应已处理，双保险）", exc_info=True)
+            # 1.5.0 阶段三：裸 while+sleep 转 DeadlineScheduler + 注册表
+            gpu_entry = None
 
-            gpu_task = asyncio.create_task(_gpu_periodic())
+            async def _gpu_work() -> None:
+                # GPU 独立循环：周期与 llama.cpp metrics 分别配置（config.gpu）；
+                # 每轮活读配置同步间隔（热更保真，原裸循环语义）
+                if gpu_entry is not None and gpu_entry.sched is not None:
+                    want = float(gpu.config.gpu.poll_interval_seconds)
+                    if want != gpu_entry.sched.interval:
+                        gpu_entry.sched.set_interval(want)
+                await gpu.poll_once()
+
+            gpu_entry = scheduler_registry.start_loop(
+                "gpu-poll", "gpu",
+                float(gpu.config.gpu.poll_interval_seconds), _gpu_work)
+            gpu_task = gpu_entry.task
 
         # 4) 自动备份后台任务：每 CHECK_INTERVAL 秒检查一次是否到期（只 stat 文件，
         #    开销可忽略）；到期才真正备份（to_thread 不阻塞事件循环）。
         #    1.5.0 阶段二：任务恒创建，automatic/interval_hours 循环内活读
         #    （启用/停用自动备份与改间隔即时生效，无需重启）。
-        async def _backup_periodic() -> None:
-            # AUDIT-DB-002：连续失败后退避到 1h（原实现每 60s 重试，备份盘长期
-            # 不可写时 backup_history 每天 1440 行 + 1440 条 error 事件无界累积）
-            consecutive_failures = 0
-            while True:
-                sleep_s = CHECK_INTERVAL_SECONDS if consecutive_failures == 0 else 3600
-                await asyncio.sleep(sleep_s)
-                cfg_b = loaded.config.backup if loaded is not None else None
-                if cfg_b is not None and not cfg_b.automatic:
-                    continue  # 1.5.0 阶段二：自动备份已停用（热生效）
-                interval_h = cfg_b.interval_hours if cfg_b is not None else auto_backup_interval_h
-                try:
-                    if await asyncio.to_thread(backup_mgr.is_due, interval_h):
-                        result = await asyncio.to_thread(backup_mgr.create_backup, "automatic")
-                        if result.success:
-                            if consecutive_failures > 0:
-                                logger.info("自动备份恢复（此前连续失败 %d 次）", consecutive_failures)
-                            consecutive_failures = 0
-                            db.record_backup("automatic", result.path, result.size,
-                                             result.verified, success=True,
-                                             now=default_clock.now())
-                            db.record_event("backup_created", "info", "backup",
-                                            {"path": result.path, "type": "automatic",
-                                             "rotated": result.rotated},
-                                            now=default_clock.now())
-                        else:
-                            consecutive_failures += 1
-                            db.record_backup("automatic", result.path, None, False,
-                                             success=False, now=default_clock.now())
-                            db.record_event("backup_created", "error", "backup",
-                                            {"path": result.path, "type": "automatic",
-                                             "error": result.error},
-                                            now=default_clock.now())
-                except Exception:
-                    consecutive_failures += 1
-                    logger.warning("自动备份任务异常（不影响采集）", exc_info=True)
+        #    1.5.0 阶段三：裸 while+sleep 转 DeadlineScheduler + 注册表；
+        #    AUDIT-DB-002 退避改为 set_interval 热切换（语义等价：失败后
+        #    下一轮等 1h，恢复后回 CHECK_INTERVAL_SECONDS）。
+        consecutive_failures = 0
+        backup_entry = None
 
-        backup_task = asyncio.create_task(_backup_periodic())
+        async def _backup_work() -> None:
+            nonlocal consecutive_failures
+            cfg_b = loaded.config.backup if loaded is not None else None
+            if cfg_b is not None and not cfg_b.automatic:
+                return  # 1.5.0 阶段二：自动备份已停用（热生效）
+            interval_h = cfg_b.interval_hours if cfg_b is not None else auto_backup_interval_h
+            try:
+                if await asyncio.to_thread(backup_mgr.is_due, interval_h):
+                    result = await asyncio.to_thread(backup_mgr.create_backup, "automatic")
+                    if result.success:
+                        if consecutive_failures > 0:
+                            logger.info("自动备份恢复（此前连续失败 %d 次）", consecutive_failures)
+                        consecutive_failures = 0
+                        db.record_backup("automatic", result.path, result.size,
+                                         result.verified, success=True,
+                                         now=default_clock.now())
+                        db.record_event("backup_created", "info", "backup",
+                                        {"path": result.path, "type": "automatic",
+                                         "rotated": result.rotated},
+                                        now=default_clock.now())
+                    else:
+                        consecutive_failures += 1
+                        db.record_backup("automatic", result.path, None, False,
+                                         success=False, now=default_clock.now())
+                        db.record_event("backup_created", "error", "backup",
+                                        {"path": result.path, "type": "automatic",
+                                         "error": result.error},
+                                        now=default_clock.now())
+            except Exception:
+                consecutive_failures += 1
+                logger.warning("自动备份任务异常（不影响采集）", exc_info=True)
+            # 间隔热切换（AUDIT-DB-002）：失败状态变化 -> set_interval 下轮生效
+            want = CHECK_INTERVAL_SECONDS if consecutive_failures == 0 else 3600
+            if backup_entry is not None and backup_entry.sched is not None \
+                    and backup_entry.sched.interval != want:
+                backup_entry.sched.set_interval(want)
+
+        backup_entry = scheduler_registry.start_loop(
+            "backup-check", "backup", CHECK_INTERVAL_SECONDS, _backup_work)
+        backup_task = backup_entry.task
 
         # 5) Phase 13：启动后一次性自动更新检查（§69）——只在 check_enabled 且距上次
         #    检查 >= check_interval_hours 时访问 GitHub；网络错误绝不影响监控。
@@ -1013,6 +1056,8 @@ def build_app(
                 logger.warning("自动更新检查失败（不影响监控）", exc_info=True)
 
         update_task = asyncio.create_task(_update_auto_check())
+        scheduler_registry.register_oneshot(
+            "update-auto-check", "update", update_task)
 
         if runtime is not None:
             app.state.runtime = runtime
@@ -1123,6 +1168,56 @@ def build_app(
 
             raise HTTPException(status_code=404, detail="static/index.html 不存在")
         return FileResponse(index_file, media_type="text/html")
+
+    # ---- 1.5.0 阶段三：后端任务调度器审计/运行时控制（AUDIT_1.5.0 §3.4） ----
+
+    @app.get("/api/scheduler/audit")
+    async def api_scheduler_audit() -> dict:
+        """
+        后端任务审计快照（spec §四 阶段三 要求 8）。
+
+        每任务：name/category/kind/interval_ms/paused/runs/last_run_at/
+        last_error/consecutive_failures/task_state + diagnostics
+        （round_count/last_duration_s/overrun/overrun_count/interval_changes）。
+        """
+        registry = getattr(app.state, "scheduler", None)
+        if registry is None:
+            return {"generated_at": None, "task_count": 0,
+                    "paused_count": 0, "tasks": []}
+        return registry.audit()
+
+    @app.post("/api/scheduler/tasks/{name}/interval")
+    async def api_scheduler_set_interval(name: str, payload: dict) -> dict:
+        """热改任务间隔（下轮生效）。非法值 -> 400；未知/不可控任务 -> 404。"""
+        from fastapi import HTTPException
+
+        registry = getattr(app.state, "scheduler", None)
+        seconds = payload.get("interval_s")
+        if not isinstance(seconds, (int, float)) or isinstance(seconds, bool) or seconds <= 0:
+            raise HTTPException(status_code=400, detail="interval_s 必须为正数")
+        if registry is None or not registry.set_interval(name, float(seconds)):
+            raise HTTPException(status_code=404, detail=f"任务不存在或不可控: {name}")
+        return {"ok": True, "name": name, "interval_s": float(seconds)}
+
+    @app.post("/api/scheduler/tasks/{name}/pause")
+    async def api_scheduler_pause(name: str) -> dict:
+        """暂停任务调度（in-flight 轮正常结束；恢复前不执行后续轮）。"""
+        from fastapi import HTTPException
+
+        registry = getattr(app.state, "scheduler", None)
+        if registry is None or not registry.pause(name):
+            raise HTTPException(status_code=404, detail=f"任务不存在或不可控: {name}")
+        return {"ok": True, "name": name, "paused": True}
+
+    @app.post("/api/scheduler/tasks/{name}/resume")
+    async def api_scheduler_resume(name: str) -> dict:
+        """恢复任务调度（以 now+interval 重锚，暂停期不计入追赶）。"""
+        from fastapi import HTTPException
+
+        registry = getattr(app.state, "scheduler", None)
+        if registry is None or not registry.resume(name):
+            raise HTTPException(status_code=404, detail=f"任务不存在或不可控: {name}")
+        return {"ok": True, "name": name, "paused": False}
 
     @app.get("/api/realtime")
     async def api_realtime() -> dict:
@@ -1592,6 +1687,40 @@ def build_app(
         """
         return _gpu_status_payload()
 
+    def _domain_freshness(rows: list, now_ts: float, interval_s) -> dict:
+        """1.5.0 C8：域级新鲜度（规格 §218-4 统一 8 字段）。
+        source_timestamp = 最近一次真实样本时间——不得用当前时间覆盖采样时间；
+        HTTP 成功 != 数据已更新（窗口无新样本时 age_ms 仍表达数据年龄）。
+        status 五态：fresh(<=3x interval) / delayed(<=10x) / stale(>10x) /
+        unavailable(无样本) / unknown(interval 未知)。"""
+        last_ts = None
+        for r in rows:
+            try:
+                t = r.get("timestamp")
+            except AttributeError:
+                t = None
+            if t is not None and (last_ts is None or t > last_ts):
+                last_ts = t
+        if last_ts is None:
+            status = "unavailable"
+        elif not interval_s or interval_s <= 0:
+            status = "unknown"
+        else:
+            age = now_ts - last_ts
+            status = ("fresh" if age <= interval_s * 3
+                      else "delayed" if age <= interval_s * 10 else "stale")
+        return {
+            "source_timestamp": last_ts,
+            "received_at": now_ts,
+            "last_success_at": now_ts if rows else None,
+            "last_attempt_at": now_ts,
+            "age_ms": round((now_ts - last_ts) * 1000, 1) if last_ts else None,
+            "sample_sequence": len(rows),
+            "consecutive_failures": 0,
+            "last_error": None,
+            "status": status,
+        }
+
     @app.get("/api/gpu/live")
     async def api_gpu_live(
         minutes: int = Query(60, ge=1, le=2880),
@@ -1629,7 +1758,13 @@ def build_app(
                 "index": points[-1]["gpu_index"],
                 "points": down,
             })
-        return {"gpus": gpus}
+        # 1.5.0 C8：域级新鲜度（统一 8 字段；阈值 = GPU 采集周期 3x/10x）
+        return {
+            "gpus": gpus,
+            "freshness": _domain_freshness(
+                rows, time.time(),
+                gpu.config.gpu.poll_interval_seconds if gpu is not None else None),
+        }
 
     @app.get("/api/gpu/daily")
     async def api_gpu_daily(days: int = Query(30, ge=1, le=365)) -> dict:
@@ -1855,7 +1990,8 @@ def build_app(
         - 降采样按 _SYS_LIVE_FIELDS 聚合（曾漏字段导致 24h 全 None 的 bug 已修）。
         """
         if system is None:
-            return {"points": [], "summary": {}}
+            return {"points": [], "summary": {},
+                    "freshness": _domain_freshness([], time.time(), None)}
         since = time.time() - minutes * 60
         rows = db.get_system_samples_since(since)
         points = [
@@ -1869,7 +2005,10 @@ def build_app(
             for r in rows
         ]
         return {"points": _downsample(points, max_points, _SYS_LIVE_FIELDS),
-                "summary": _system_live_summary(points)}
+                "summary": _system_live_summary(points),
+                # 1.5.0 C8：域级新鲜度（阈值 = 系统采集周期 3x/10x）
+                "freshness": _domain_freshness(
+                    rows, time.time(), system.config.system.poll_interval_seconds)}
 
     @app.get("/api/system/network-interfaces")
     async def api_system_network_interfaces() -> dict:

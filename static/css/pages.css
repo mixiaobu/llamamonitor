@@ -2459,6 +2459,39 @@ details.core-heat[open] summary::before { content: "▾ "; }
 }
 .ov-gpu-unavailable[hidden] { display: none; }
 
+/* ---- 1.5.0 阶段四（B1）：监测提醒区块（概览页；无 item 时整块 hidden） ---- */
+.attention-card { display: flex; flex-direction: column; }
+.attention-item {
+  display: flex; gap: 10px; align-items: flex-start;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.attention-item:last-of-type { border-bottom: none; }
+.attention-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  flex: none; margin-top: 6px;
+}
+.attention-item.sev-error .attention-dot { background: var(--error); }
+.attention-item.sev-warning .attention-dot { background: var(--warning); }
+.attention-item.sev-info .attention-dot { background: var(--info); }
+.attention-body { min-width: 0; }
+.attention-title {
+  font-size: var(--font-size-body);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.attention-sub {
+  font-size: var(--font-size-caption);
+  color: var(--text-secondary);
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+.attention-more {
+  font-size: var(--font-size-caption);
+  color: var(--text-secondary);
+  padding-top: 8px;
+}
+
 /* ---- 监测完整性（5 指标）：Wide 5 列 / 988 3+2 / Mobile 2 列（末项跨 2） ---- */
 .stat-grid.ov-integrity-grid {
   grid-template-columns: repeat(5, minmax(0, 1fr));

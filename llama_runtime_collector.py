@@ -825,6 +825,7 @@ class LlamaRuntimeCollector:
         """
         await self._reconnect_cycle()
         loop = asyncio.get_running_loop()
+        self._rt_scheds = {}  # 1.5.0 阶段三：注册表 provider（各子循环首步填充）
         self._subtasks = [
             loop.create_task(self._health_loop(), name="llama-rt-health"),
             loop.create_task(self._slots_loop(), name="llama-rt-slots"),
@@ -844,21 +845,25 @@ class LlamaRuntimeCollector:
         """health 10s（§19 WARM 超时；失败不影响其它子任务）。"""
         async def _work() -> None:
             await self.fetch_health()
-        await DeadlineScheduler(HEALTH_INTERVAL, self.clock,
-                                name="rt-health").run(_work)
+        sched = DeadlineScheduler(HEALTH_INTERVAL, self.clock, name="rt-health")
+        self._rt_scheds["rt-health"] = (sched, asyncio.current_task())  # 1.5.0 阶段三
+        await sched.run(_work)
 
     async def _slots_loop(self) -> None:
         """slots 1s（1.3.3：优先镜像主采集器 HOT 数据；无后端请求的镜像轮）。"""
         async def _work() -> None:
             await self.fetch_slots()
-        await DeadlineScheduler(1.0, self.clock, name="rt-slots").run(_work)
+        sched = DeadlineScheduler(1.0, self.clock, name="rt-slots")
+        self._rt_scheds["rt-slots"] = (sched, asyncio.current_task())  # 1.5.0 阶段三
+        await sched.run(_work)
 
     async def _props_loop(self) -> None:
         """props/models 600s（COLD；方法内部还有 PROPS_INTERVAL 节流）。"""
         async def _work() -> None:
             await self.fetch_props_and_models(force=False)
-        await DeadlineScheduler(PROPS_INTERVAL, self.clock,
-                                name="rt-props").run(_work)
+        sched = DeadlineScheduler(PROPS_INTERVAL, self.clock, name="rt-props")
+        self._rt_scheds["rt-props"] = (sched, asyncio.current_task())  # 1.5.0 阶段三
+        await sched.run(_work)
 
     async def _router_loop(self) -> None:
         """router 列表 30s（WARM）+ SSE 连接维持（Router 模式）。"""
@@ -872,15 +877,18 @@ class LlamaRuntimeCollector:
                 self._start_sse()
             elif self._sse_task is not None:
                 self._stop_sse()
-        await DeadlineScheduler(ROUTER_MODELS_INTERVAL, self.clock,
-                                name="rt-router").run(_work)
+        sched = DeadlineScheduler(ROUTER_MODELS_INTERVAL, self.clock,
+                                  name="rt-router")
+        self._rt_scheds["rt-router"] = (sched, asyncio.current_task())  # 1.5.0 阶段三
+        await sched.run(_work)
 
     async def _lora_loop(self) -> None:
         """LoRA 只读快照 5min（COLD）。"""
         async def _work() -> None:
             await self.fetch_lora(force=False)
-        await DeadlineScheduler(LORA_INTERVAL, self.clock,
-                                name="rt-lora").run(_work)
+        sched = DeadlineScheduler(LORA_INTERVAL, self.clock, name="rt-lora")
+        self._rt_scheds["rt-lora"] = (sched, asyncio.current_task())  # 1.5.0 阶段三
+        await sched.run(_work)
 
     async def _stop_subtasks(self) -> None:
         """取消全部低频次子任务（shutdown；幂等；CancelledError 不外泄）。"""
@@ -894,6 +902,15 @@ class LlamaRuntimeCollector:
                 await t
             except (asyncio.CancelledError, Exception):
                 pass
+
+    def public_scheds(self) -> dict:
+        """
+        1.5.0 阶段三：BackendScheduler provider（server lifespan 注册）。
+
+        返回 {name: (category, sched, task)}——子循环首步创建调度器后出现。
+        """
+        return {name: ("runtime", sched, task)
+                for name, (sched, task) in getattr(self, "_rt_scheds", {}).items()}
 
 
     async def _reconnect_cycle(self) -> None:

@@ -155,6 +155,20 @@
           </div>
         </div>
 
+        <!-- 1.5.0 阶段四（B1）：监测提醒——消费 /api/overview.attention
+             （server.py build_attention_items：severity 排序/前 3 条/total_count/
+             remaining/hidden）。默认 hidden，renderOvAttention 按数据显隐；
+             remaining>0 时卡内提示「还有 N 项」，历史入口在区块头。 -->
+        <div class="section" id="ovAttentionSection" hidden>
+          <div class="section-header">
+            <span class="sh-title">监测提醒</span>
+            <span class="sh-actions"><a class="link" href="#" data-goto="history">查看监测历史 <span class="arr">→</span></a></span>
+          </div>
+          <div class="section-body">
+            <div class="card attention-card" id="ovAttentionList"></div>
+          </div>
+        </div>
+
 
         <!-- 3. 今日用量（6 指标：总量/实际计算 大数字 + 输入/缓存复用/输出/缓存复用率） -->
         <div class="section">
@@ -334,6 +348,11 @@
 
           </div>
           <div class="ph-actions range-actions">
+            <!-- 1.5.0 B13：数据新鲜度 badge（数据源 /api/status last_update，
+                 全局状态轮询驱动；离线 -> 保留历史值 + 标注） -->
+            <span class="freshness-badge" id="usageFreshness" hidden>
+              <span class="fb-dot"></span><span class="fb-text">实时</span>
+            </span>
             <div class="seg" id="usageRange" role="group" aria-label="时间范围"></div>
             <!-- 自定义范围：日历图标按钮（不是第 6 段），点开起止日期弹层 -->
             <button class="btn range-custom" id="usageRangeCustom" type="button"
