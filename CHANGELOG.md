@@ -169,7 +169,8 @@
   **page-fails 0 / console-errors 0**，与 v1.4.2 基线零回归
   （artifacts/ui-150-phase6/diagnostics/check-report.json）。
 - 性能：阶段一基线脚本同口径重测（16 端点 × 15 轮）——
-  /api/perf/stats p50 81.5→27.2ms（D4 短 TTL 缓存 + 写版本号失效）；
+  /api/perf/stats p50 81.5→21.6ms（-73%；D4 短 TTL 缓存 + 写版本号失效，
+  证据 artifacts/ui-150-phase6/perf_recheck.json）；
   其余端点耗时差异由 DB 数据量增长主导（运行时长大于基线时点），
   无代码级劣化；GZip 中间件（minimum_size=1024）对 >1KB 响应生效。
 

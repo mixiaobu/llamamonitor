@@ -267,6 +267,11 @@ predicted_seconds / n_decode / draft_tokens / accepted_tokens / draft_sequences`
 
 ### 10.3 新鲜度（freshness）与四态
 
+> **1.5.0 注**：本节四态（固定 2s/10s/30s）现仅对性能页 realtime badge
+> 继续有效；GPU/历史/使用页徽标与后端域级/调度器新鲜度已收敛到统一五态
+> 动态模型（3×/10× poll_interval），见 **§12**。HOT/COLD 口径与竞态防护
+> 不变。
+
 - `sample_timestamp` / `live_last_update` = **最近一次 HOT PATH 成功**
   取得实时数据的时刻（Strata=/metrics 成功；llama=/metrics 或 /slots
   任一成功）；COLD 任务（histogram/v1status/metadata）不推进它——
@@ -476,3 +481,49 @@ UI 统一按「存在才显示 / NULL 显 --」消费；此处显性化差异，
   侧为 /props n_ctx），是上下文窗口上限而非运行时占用值；运行时占用由
   /api/realtime 的 `current_context` 另算（Strata = live prompt+generated
   / 窗口，1.3.4 起）。
+
+## 12. v1.5.0 统一数据新鲜度（域级 freshness / 调度器 staleness / LM.fresh）
+
+1.5.0 把此前碎片化的新鲜度判定（§10.3 前端四态、GPU 卡 3x 硬编码、历史页
+独立阈值）收敛为**一套五态模型 + 三处消费端**。判定规则全端一致：
+
+| status | 判定 | 语义 |
+|---|---|---|
+| `fresh` | age <= 3 × poll_interval | 实时 |
+| `delayed` | 3× < age <= 10× | 延迟（保留最后有效值 + 标注年龄） |
+| `stale` | age > 10× | 数据已过期（Last Known Values） |
+| `unavailable` | 无样本 / age 缺失 | 无数据（离线时 UI 标「服务器不可用 · 历史值」） |
+| `unknown` | poll_interval 未知（<=0/缺失）或从未运行 | 状态未知 |
+
+核心语义（`server.py:_domain_freshness`，:1728）：**HTTP 成功 != 数据已更新**
+——`source_timestamp` 取窗口内最近真实样本时间，绝不用当前时间覆盖采样时间；
+`age_ms` 始终表达数据年龄。
+
+### 12.1 域级 freshness 对象（9 字段）
+
+`/api/gpu/live` 与 `/api/system/live` 响应附 `freshness`：
+`source_timestamp` / `received_at` / `last_success_at` / `last_attempt_at` /
+`age_ms` / `sample_sequence` / `consecutive_failures` / `last_error` /
+`status`。采集器停用（gpu/system enabled=false）时返回空 rows →
+`status="unavailable"`。字段形状由 `scripts/ui_audit_150.py` B 组断言。
+
+### 12.2 调度器任务 staleness（/api/scheduler/audit）
+
+每任务 `staleness` 复用同一五态（按 `last_run_at` 与该任务 interval）。
+注册表自管任务（gpu-poll/system-poll 等）读 entry 自身 `last_run_at`；
+provider 组件任务（strata-*）不经注册表 work 包装器，回退读
+`DeadlineScheduler.last_run_at`（1.5.0 起每轮记录），`runs` 同步回退
+`round_count`。oneshot 任务与从未运行的任务 → `unknown`（预期，非故障）。
+
+### 12.3 前端 LM.fresh（app.js，统一助手）
+
+`LM.fresh.state(ageMs, intervalS)` 与后端同规则（unavailable/unknown 前置
+判定，iv=max(1,interval)）；`label`：实时/延迟/数据已过期/无数据/状态未知；
+`css`：live/slow/stale/offline/unknown。消费端：GPU 卡徽标、历史页、
+使用页 `#usageFreshness`（renderUsageFreshness：实时 · X / 数据延迟 · X，
+离线 → 「服务器不可用 · 历史值」）。
+
+**例外（有意保留）**：性能页 realtime badge（renderFreshnessBadge）维持
+§10.3 的 1s 域四态文案契约（实时/轻微延迟/数据延迟/状态未知，固定
+2s/10s/30s 阈值）——该 badge 面向 1s 高频域，固定阈值更直观；§10.3 仅对
+它继续有效，其余页面一律走 LM.fresh 动态阈值。
