@@ -176,3 +176,32 @@ LM.poll 统一任务注册表（约 28 个注册点），间隔统一为 `R = ui
   Ed25519、SHA-256、Release、CSV、UUID、PCIe、SM 时钟、GitHub、Windows、TokenMonitor。
 - 动态文案来源：formatters（相对时间）/ components（状态词 + modal）/ charts（空态 + 图例）/
   app（离线 InfoBar + 数据质量 + 缺口 + GPU kv + 能耗 + 范围）/ settings（toast + kv + modal）。
+
+## 14. v1.5.0 UI 自动巡检（scripts/ui_audit_150.py）
+
+阶段六新增（2026-12-17 实测）。复用 `scripts/ui_audit.py` 的 Audit/CDP 底座
+（独立 profile Edge headless、`_fix_visibility` 焦点/生命周期模拟、INIT_SCRIPT interval
+跟踪、noise 过滤），在其上追加 1.5.0 专项断言，共 **40 项，40/40 PASS**
+（证据 `artifacts/ui-150-phase6/audit150_result.json` + `usage_freshness.png`；
+运行 `python scripts/ui_audit_150.py --url http://127.0.0.1:8912`，结果 JSON 落
+`--out` 目录，exit 0/1/2）。与 `ui_audit.py` 的 smoke/baseline/check 模式互补：
+后者做九页面全视口通用巡检（1.5.0 发布验证同为 0 page-fail / 0 console-error，
+与 1.4.2 基线零回归），本脚本专测 1.5.0 新机制。
+
+| 组 | 项数 | 覆盖 |
+|---|---|---|
+| A 后端契约 | 7 | A1-A5 `/api/scheduler/audit` 任务注册/staleness 字段形状/五态合法/provider 回退（sched.last_run_at→round_count）/短周期 strata 已运行；A6 app.js IIFE 完整（LM.app/applyConfigHot/poll/charts 均挂载，防 IIFE 中断静默回归）；A8 performance 页三图表 canvas 已创建 |
+| B 新鲜度字段 | 2 | `/api/gpu/live?minutes=5` 与 `/api/system/live?minutes=5` 的 `freshness` 含 9 字段（source_timestamp/received_at/last_success_at/last_attempt_at/age_ms/sample_sequence/consecutive_failures/last_error/status）且 status ∈ 五态 |
+| C 页面作用域调度 | 11 | C0-C10：mtp `pages=["overview"]`/perfAuto `pages=["performance"]` 注册正确；首载后 paused；切页即停（gpu 页 mtp runs 3s 不增长）、回页即续；perfAuto 12s 周期执行 |
+| D 自动刷新状态保留 | 3 | D1 周期执行；D2 筛选/范围控件 DOM 不被重置（B4）；D3 auto-refresh 请求 URL 携带保留筛选（Network 事件断言） |
+| E 新鲜度徽标 | 2 | E1 `#usageFreshness` 可见 + `.fb-text` ∈ 六文案（实时/延迟/数据已过期/无数据/状态未知/服务器不可用）；E2 daily 任务在 usage 页激活 |
+| F 控制台/网络 | 2 | F1 无 console error（noise 过滤）；F2 无 >=400 网络失败 |
+| G attention 区块 | 3 | G1-G3 B1 提醒区块显隐/行数/「还有 N 项」与 API 一致 |
+| H 能耗趋势图 | 2 | H1/H2 system、gpu 页能耗趋势 canvas 已创建（B3 系列） |
+| I 分区一致性 | 1 | I1 每任务 `pageActive == started && !paused && inPages` |
+| N 切页导航步骤 | 7 | N1-N7 作为 C/D/E/H/A8 的载体（overview→gpu→overview→perf→usage→performance→system→gpu） |
+
+教训（脚本维护注记）：①`perf`（性能分析）与 `performance`（推理性能）是**不同页键**，
+页面作用域断言放错页会全 False；②headless 下 `visibleOnly` 任务依赖
+`Emulation.setFocusEmulationEnabled` + `Page.setWebLifecycleState("active")` 才不休眠；
+③dev server 刚启动 ~12s 内 strata 任务 runs=0，A4/A5 须待首轮完成后再探测。
