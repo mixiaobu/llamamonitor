@@ -173,6 +173,16 @@
   证据 artifacts/ui-150-phase6/perf_recheck.json）；
   其余端点耗时差异由 DB 数据量增长主导（运行时长大于基线时点），
   无代码级劣化；GZip 中间件（minimum_size=1024）对 >1KB 响应生效。
+- 2 小时稳定性 soak：**PASS**——120×60s 采样全部成功，RSS 112.3→121.0MB
+  （增量 +8.7MB，判据 ≤200MB），日志 ERROR 增量 0（判据 ≤50），无连续 ≥2 次
+  端点失败，30 分钟检查点 PASS；调度器累计 31854 轮（12 任务：fresh 10 +
+  oneshot unknown 2）（证据 artifacts/ui-150-phase6/soak_result.json）。
+- 安装版 + 便携版本地验证：SHA256SUMS.txt 双产物 OK；便携版解压即运行——
+  /api/status version=1.5.0、Strata 真实连接、UI 200、关闭事件优雅退出；
+  安装器 /VERYSILENT exit 0，注册表 DisplayVersion/InstallLocation/Run 键
+  正确，单实例 Named Event 优雅关闭全链路 0.7s（uvicorn→collector→SQLite→
+  托盘→互斥体）；用户真实 1.4.2 数据库（26.9MB）直启升级无迁移错误，
+  19 表 / 18843 live_samples 完好。
 
 ## [1.4.2] - 2026-12-16
 

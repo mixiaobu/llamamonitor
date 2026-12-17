@@ -168,8 +168,9 @@ p95=327ms/max=1321ms 为单次尖峰（WAL checkpoint 窗口），p50=27.1ms 正
 ### 8.3 进程资源
 
 RSS：97MB@22min（before）→ **117.5MB@85min**（after，含 D4/D5 缓存与更大数据驻留）；
-2h soak 判据（RSS 增长 ≤200MB、无连续 ≥2 次采样端点失败、日志 ERROR 增量 ≤50）
-的完整结果见 `artifacts/ui-150-phase6/soak_result.json` 与 CHANGELOG 验证节。
+2h soak（120×60s）：**PASS**——RSS 112.3→121.0MB（增量 +8.7MB，判据 ≤200MB）、
+日志 ERROR 增量 0、无连续 ≥2 次端点失败、30 分钟检查点 PASS；
+完整结果见 `artifacts/ui-150-phase6/soak_result.json` 与 CHANGELOG 验证节。
 
 ### 8.4 结论
 
