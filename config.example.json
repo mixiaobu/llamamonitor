@@ -16,6 +16,7 @@
   "gpu": {
     "enabled": true,
     "poll_interval_seconds": 5,
+    "history_interval_seconds": 5,
     "history_retention_hours": 48,
     "device_uuids": []
   },

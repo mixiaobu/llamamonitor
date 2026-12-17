@@ -57,7 +57,7 @@ TokenMonitor 的全部运行时配置位于 `config.json`，首次启动自动�
 | `collector` | `poll_interval_seconds`、`live_retention_hours`（实时采样保留） |
 | `perf` | `retention_days`（性能请求保留天数，默认 180，1.5.0 起设置页可改） |
 | `ui` | `theme`（system / light / dark，即时生效）、刷新间隔、默认统计范围 |
-| `gpu` | 启用开关、轮询间隔、历史保留时长、勾选监控的 GPU |
+| `gpu` | 启用开关、轮询间隔、历史落库间隔、历史保留时长、勾选监控的 GPU |
 | `system` | 启用开关、基础遥测 / 历史落库间隔、高级传感器开关 |
 | `backup` | 自动备份开关 / 间隔 / 保留份数 |
 | `logging` | 级别 / 滚动大小 / 保留份数 |
