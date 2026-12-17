@@ -56,3 +56,6 @@ keys/private*
 update-keys/
 *.pem
 !assets/*.pem
+
+# 1.5.0：阶段一审计基线数据（测试/UI 巡检/API 延迟 JSON 输出，汇总已并入 docs/AUDIT_1.5.0.md）
+artifacts/ui-150-baseline/
