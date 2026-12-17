@@ -167,6 +167,14 @@ predicted_seconds / n_decode / draft_tokens / accepted_tokens / draft_sequences`
   **平均 token 间隙**（`decode_s / (output_tokens - 1)`），不是逐 token 采样——
   UI 必须标注"估计"（API 字段 `itl_is_estimate=true`）。
 - **count = 0 的窗口 P50/P95 = null**（不是 0ms）。
+- **时间桶时序（1.5.0 B3）**：`GET /api/strata/latency?series=true` 另返回
+  `series`——`bucket_s = max(15, minutes)`（任意窗口恒 ~60 点），每桶
+  `{t, p50, p95, count}`；无样本桶 `count=0`、p50/p95=null（前端断线，
+  绝不插 0）。默认（不带参数）`series=null`，兼容旧响应形状。
+- **llama.cpp 口径（B2）**：只有 Strata 写 `latency_histogram`（llama.cpp
+  无 histogram 导出）；llama.cpp 的逐请求延迟只能用 `/api/throughput`
+  样本的 `prompt_seconds` / `predicted_seconds` 近似（slot 侧口径，
+  不是真正的 TTFT/ITL 分位数）。
 
 ### 9.2 Strata 主机硬件趋势（PCIe RX/TX / GPU / CPU / 内存）
 

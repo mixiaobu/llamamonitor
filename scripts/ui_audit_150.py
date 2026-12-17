@@ -103,10 +103,20 @@ class Audit150:
         n_tasks = 0
         while time.time() < end:
             n_tasks = len(self.poll_audit(au) or {})
-            if n_tasks >= 10:
+            if n_tasks >= 20:
                 break
             au.cdp.drain(0.5)
-        self.check("C0 任务已注册", n_tasks >= 10, f"audit 任务数={n_tasks}")
+        # A6：IIFE 完整性——LM.app 导出字面量在 IIFE 执行期求值，若 init 内
+        # 声明的函数被导出引用（如 applyConfigHot），作用域错误会让整个 IIFE
+        # 中断：0 任务、0 钩子、0 图表且无可见报错。此断言专防该类回归。
+        hot = au.cdp.eval_json(
+            "JSON.stringify({app: typeof LM.app === 'object',"
+            "hot: typeof (LM.app || {}).applyConfigHot === 'function',"
+            "poll: typeof LM.poll === 'object', charts: typeof LM.charts === 'object'})")
+        self.check("A6 app.js IIFE 完整（LM.app/applyConfigHot/poll/charts）",
+                   hot.get("app") and hot.get("hot") and hot.get("poll")
+                   and hot.get("charts"), f"typeof={hot}")
+        self.check("C0 任务已注册", n_tasks >= 20, f"audit 任务数={n_tasks}")
 
         # 初始页 = overview
         page = au.active_page()
@@ -156,6 +166,8 @@ class Audit150:
         self.check("C10 perfAuto perf 页激活",
                    (a.get("perfAuto") or {}).get("pageActive") is True,
                    f"pageActive={(a.get('perfAuto') or {}).get('pageActive')}")
+        # A8 移至 browser_checks 末尾：TPS/PCIe/延迟趋势 canvas 在
+        # "performance"（推理性能）页，与 "perf"（性能分析）是不同页键。
         runs0 = (a.get("perfAuto") or {}).get("runs") or 0
         # 设筛选（instance id）并派发 input+change（绑定监听两种都发）
         au.cdp.evaluate(
@@ -210,6 +222,19 @@ class Audit150:
                    (a.get("daily") or {}).get("pageActive") is True,
                    f"pageActive={(a.get('daily') or {}).get('pageActive')}")
         au.shot(os.path.join(self.out, "usage_freshness.png"))
+
+        # --- A8：推理性能页（performance）图表 canvas ---
+        # IIFE 死亡/钩子不触发 → 0 canvas。钩子 ensurePageCharts 与 onShow
+        # 同帧（navigation.js:72），onShow 时容器已布局，canvas 应在。
+        self.check("N5 切到 performance（推理性能）",
+                   au.goto_page("performance"), f"active={au.active_page()}")
+        au.cdp.drain(2.0)
+        canv = au.cdp.eval_json(
+            "JSON.stringify(['chartTps','chartPcie','chartLatTrend'].map(function(id){"
+            "var el=document.getElementById(id);"
+            "return el ? !!el.querySelector('canvas') : null;}))")
+        self.check("A8 performance 页三图表 canvas 已创建",
+                   canv == [True, True, True], f"canvases={canv}")
 
     # ---------- F：控制台/网络 ----------
     def hygiene_checks(self, au):

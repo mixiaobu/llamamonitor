@@ -51,6 +51,7 @@
     mtpData: null,         // /api/mtp/range 响应（summary + days + positions）
     throughputRangeMinutes: 60, // Token 吞吐率范围：15/60/360/1440
     throughputData: null,  // /api/throughput 响应（samples + window_avg）
+    strataLatency: null,       // 1.5.0 B3：/api/strata/latency?series=true 时序缓存（retheme 重绘用）
     strataLive: null,          // 1.3.0：/api/strata/live 最近响应（性能页 Strata 段数据源）
     strataReqsExpanded: null,  // 1.3.2："查看更多"全量请求列表（null=用轮询缓存）
     realtime: null,            // 1.3.3：/api/realtime 最近响应（1s 前台轮询；
@@ -137,6 +138,9 @@
       },
       chartMtpPos: function () {
         if (state.mtpData) charts.renderMtpPosChart("chartMtpPosBox", "chartMtpPos", state.mtpData.positions || []);
+      },
+      chartLatTrend: function () {
+        charts.renderLatencyTrendChart("chartLatTrendBox", "chartLatTrend", state.strataLatency);
       },
       chartGpuUtil: function () { charts.renderGpuUtilChart("chartGpuUtilBox", "chartGpuUtil", state.gpuLive, state.gpuVisible); },
       chartGpuPower: function () { charts.renderGpuPowerChart("chartGpuPowerBox", "chartGpuPower", state.gpuLive, state.gpuVisible); },
@@ -3269,7 +3273,7 @@
 
   function refreshStrataLatency() {
     if (state.provider !== "strata") return Promise.resolve();
-    return api.get("/api/strata/latency?minutes=" + strataLatencyMinutes)
+    return api.get("/api/strata/latency?minutes=" + strataLatencyMinutes + "&series=true")
       .then(function (d) {
         if (state.provider !== "strata") return;
         var m = d.metrics || {};
@@ -3299,6 +3303,9 @@
             ? "窗口样本：" + parts.join(" / ") + (d.itl_is_estimate ? "（ITL 为每请求平均间隙估计）" : "")
             : "窗口内暂无延迟样本（-- 表示无数据，不是 0ms）";
         }
+        // 1.5.0 B3：延迟趋势时序缓存 + 图表渲染（与分位数统计同卡片，chartLatTrendBox）
+        state.strataLatency = d.series || null;
+        if (LM.charts) LM.charts.renderLatencyTrendChart("chartLatTrendBox", "chartLatTrend", state.strataLatency);
       })
       .catch(function (e) { console.warn("strata latency failed:", e.message || e); });
   }
@@ -3882,7 +3889,7 @@
       if (state.dailyRangeMode === "today" && state.trendGran === "hour") refreshTodayHourly();
     });
     LM.nav.registerPage("performance", function () {
-      charts.ensurePageCharts(["chartTps", "chartMtp", "chartMtpPos", "chartPcie"]);
+      charts.ensurePageCharts(["chartTps", "chartMtp", "chartMtpPos", "chartPcie", "chartLatTrend"]);
       // Round 5 推理性能页：实时摘要 + 运行时 + 活跃Slot（status/runtime/slots 同源刷新）
       refreshStatus(); refreshRuntime();
       // Slot 监控（一次 /api/llama/slots 驱动：顶部活跃 Slot + 运行时活跃/总 Slot +
@@ -4155,42 +4162,6 @@
       },
     });
 
-    // 1.5.0 A2：R 驱动任务（status/runtime/gpuStatus/overview/sysStatus）的
-    // 间隔与当前 cfgUi.refreshIntervalSeconds 同步。注册时 R 已按默认值求值，
-    // loadConfig 之后（及设置保存后）调用本函数热应用新间隔——无需刷新页面。
-    function applyRefreshInterval() {
-      var R2 = Math.max(1, cfgUi.refreshIntervalSeconds) * 1000;
-      ["status", "runtime", "gpuStatus"].forEach(function (n) {
-        LM.poll.update(n, { intervalMs: R2 });
-      });
-      LM.poll.update("overview", { intervalMs: R2, visibleIntervalMs: R2 });
-      LM.poll.update("sysStatus", { intervalMs: R2, visibleIntervalMs: R2 });
-    }
-
-    // 1.5.0 阶段三（配置热生效联动）：设置保存成功（PUT /api/config，阶段二
-    // RuntimeConfigManager）后由 settings.js 调用——重读 /api/config，把前端
-    // 消费的两个间隔字段热应用到轮询器：ui.refresh_interval_seconds（5 个
-    // R 驱动任务经 applyRefreshInterval）与 collector.poll_interval_seconds
-    // （state.pollIntervalSec，新鲜度 3x/10x 阈值口径）。免刷新页面；失败
-    // 保留旧间隔（下轮保存/加载再试）。
-    async function applyConfigHot() {
-      try {
-        var c = LM.api.isLocal() ? await api.get("/api/config") : null;
-        if (!c) return;
-        if (c.ui && c.ui.refresh_interval_seconds) {
-          cfgUi.refreshIntervalSeconds = c.ui.refresh_interval_seconds;
-        }
-        if (c.collector && c.collector.poll_interval_seconds) {
-          state.pollIntervalSec = c.collector.poll_interval_seconds;
-        } else {
-          state.pollIntervalSec = cfgUi.refreshIntervalSeconds;
-        }
-        applyRefreshInterval();
-      } catch (e) {
-        console.warn("config hot-apply failed (keeping old intervals):", e.message || e);
-      }
-    }
-
     (async function () {
       await loadConfig();
       // 1.5.0 A2 修复：ui.refresh_interval_seconds 热应用——原 R 在
@@ -4205,6 +4176,45 @@
       LM.nav.showPage("overview");
       LM.poll.startAll();
     })();
+  }
+
+  // 1.5.0 A2：R 驱动任务（status/runtime/gpuStatus/overview/sysStatus）的
+  // 间隔与当前 cfgUi.refreshIntervalSeconds 同步。注册时 R 已按默认值求值，
+  // loadConfig 之后（及设置保存后）调用本函数热应用新间隔——无需刷新页面。
+  // 注意：两函数必须位于 IIFE 顶层（init 之外）——下方 LM.app 导出字面量在
+  // IIFE 执行期（init 调用前）求值并引用 applyConfigHot；函数声明若留在
+  // init 内会 ReferenceError，整个 IIFE 中断、init 永不执行（1.5.0 修复）。
+  function applyRefreshInterval() {
+    var R2 = Math.max(1, cfgUi.refreshIntervalSeconds) * 1000;
+    ["status", "runtime", "gpuStatus"].forEach(function (n) {
+      LM.poll.update(n, { intervalMs: R2 });
+    });
+    LM.poll.update("overview", { intervalMs: R2, visibleIntervalMs: R2 });
+    LM.poll.update("sysStatus", { intervalMs: R2, visibleIntervalMs: R2 });
+  }
+
+  // 1.5.0 阶段三（配置热生效联动）：设置保存成功（PUT /api/config，阶段二
+  // RuntimeConfigManager）后由 settings.js 调用——重读 /api/config，把前端
+  // 消费的两个间隔字段热应用到轮询器：ui.refresh_interval_seconds（5 个
+  // R 驱动任务经 applyRefreshInterval）与 collector.poll_interval_seconds
+  // （state.pollIntervalSec，新鲜度 3x/10x 阈值口径）。免刷新页面；失败
+  // 保留旧间隔（下轮保存/加载再试）。同样必须位于 IIFE 顶层（见上注）。
+  async function applyConfigHot() {
+    try {
+      var c = LM.api.isLocal() ? await api.get("/api/config") : null;
+      if (!c) return;
+      if (c.ui && c.ui.refresh_interval_seconds) {
+        cfgUi.refreshIntervalSeconds = c.ui.refresh_interval_seconds;
+      }
+      if (c.collector && c.collector.poll_interval_seconds) {
+        state.pollIntervalSec = c.collector.poll_interval_seconds;
+      } else {
+        state.pollIntervalSec = cfgUi.refreshIntervalSeconds;
+      }
+      applyRefreshInterval();
+    } catch (e) {
+      console.warn("config hot-apply failed (keeping old intervals):", e.message || e);
+    }
   }
 
   window.LM = window.LM || {};

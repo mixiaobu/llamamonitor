@@ -2465,7 +2465,7 @@ def build_app(
     # ---------- 1.3.2：Strata 延迟直方图 / 按需请求 / uptime / 硬件趋势 ----------
 
     @app.get("/api/strata/latency")
-    async def api_strata_latency(request: Request, minutes: int = 60) -> dict:
+    async def api_strata_latency(request: Request, minutes: int = 60, series: bool = False) -> dict:
         """
         请求延迟分位数（1.3.2；TTFT / ITL / E2E 的 P50/P95）。
 
@@ -2475,6 +2475,9 @@ def build_app(
           不是逐 token 采样——UI 必须标注；
         - count=0 的窗口 p50/p95=null（不是 0ms）；
         - minutes 上限 24h（防大查询）；非 Strata 后端 404。
+        - series=true（1.5.0 B3）：另返回按时间桶聚合的分位数时序——
+          bucket_s=max(15,minutes) 使任意窗口恒 ~60 点；无样本桶
+          count=0 → p50/p95=null（前端断线，不插 0）。默认 false 不返回。
         """
         provider = getattr(collector, "provider_id", "llamacpp")
         if provider != "strata":
@@ -2502,10 +2505,39 @@ def build_app(
                 "p95": histogram_quantile(0.95, bucket_totals, total_count=total),
                 "count": int(total) if total else 0,
             }
+        out_series = None
+        if series:
+            # 1.5.0 B3：时间桶分位数时序。bucket_s 取整秒（15min→15s 桶 …
+            # 1440min→1440s 桶，恒 ~60 点）；纯整数运算避免引入 math。
+            bucket_s = max(15, int(minutes))
+            n_buckets = (int(minutes) * 60 + bucket_s - 1) // bucket_s
+            out_series = {"bucket_s": bucket_s, "metrics": {}}
+            for mkey in ("ttft", "itl", "e2e"):
+                bucketed = db.get_latency_histogram_series(mkey, start, end, bucket_s)
+                axis = le_axes.get(mkey) or []
+                points = []
+                for i in range(n_buckets):
+                    t = start + i * bucket_s
+                    totals = bucketed.get(i)
+                    if totals is None:
+                        points.append({"t": t, "p50": None, "p95": None, "count": 0})
+                        continue
+                    b_totals = dict(totals)
+                    for le_raw in axis:
+                        b_totals.setdefault(le_raw, 0.0)
+                    b_total = sum(v for k, v in b_totals.items() if k != "+Inf")
+                    points.append({
+                        "t": t,
+                        "p50": histogram_quantile(0.50, b_totals, total_count=b_total),
+                        "p95": histogram_quantile(0.95, b_totals, total_count=b_total),
+                        "count": int(b_total) if b_total else 0,
+                    })
+                out_series["metrics"][mkey] = points
         return {
             "provider": "strata",
             "minutes": minutes,
             "metrics": out,
+            "series": out_series,
             "itl_is_estimate": True,
             "server_id": collector.server_id,
         }

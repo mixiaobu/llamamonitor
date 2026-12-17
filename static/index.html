@@ -488,7 +488,7 @@
       <section class="page" id="page-performance">
         <div class="page-header">
           <div class="ph-head">
-            <h1 class="page-title">推理性能</h1>
+            <h1 class="page-title">推理性能 <span class="info-tip-slot" data-tip="延迟分位数分布（TTFT / ITL / E2E）仅 Strata 后端提供（Prometheus histogram，见本页「延迟分布」段）；llama.cpp 无 histogram 导出，逐请求延迟只能用吞吐样本中的 prompt/predicted 处理时长近似（slot 侧口径）。"></span></h1>
 
           </div>
           <div class="ph-actions">
@@ -513,7 +513,7 @@
             <div class="ps-value" id="perfProcessing">--</div>
           </div>
           <div class="ps-item">
-            <div class="ps-key">等待中请求 <span class="info-tip-slot" data-tip="llama.cpp 当前延后/等待调度的请求数量（Deferred requests）。"></span></div>
+            <div class="ps-key">等待中请求 <span class="info-tip-slot" data-tip="当前延后/等待调度的请求数量。llama.cpp：Deferred requests；Strata：排队中请求数（waiting）。"></span></div>
             <div class="ps-value" id="perfQueued">--</div>
           </div>
           <div class="ps-item">
@@ -741,6 +741,11 @@
                   </div>
                 </div>
                 <div class="stat-hint" id="stLatSampleHint"></div>
+                <!-- 1.5.0 B3：延迟趋势（TTFT/ITL/E2E P50 时序；对数 Y 轴；无样本桶断线） -->
+                <div class="chart-box" id="chartLatTrendBox" style="margin-top:12px">
+                  <div class="chart" id="chartLatTrend" data-chart="chartLatTrend" style="height:220px"></div>
+                  <div class="chart-empty-overlay"></div>
+                </div>
               </div>
             </div>
           </div>

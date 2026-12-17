@@ -263,6 +263,55 @@ class StrataHistogramTests(_StrataBase):
         finally:
             client.__exit__(None, None, None)
 
+    def test_endpoint_series_buckets(self):
+        """1.5.0 B3：?series=true 返回按时间桶聚合的分位数时序。
+
+        单样本落 (1, 2.5] 桶：恒 ~60 点（bucket_s=max(15,minutes)）；
+        恰 1 桶有样本（补零口径 p50=1.75）；空桶 p50/p95=null（不插 0）；
+        不带 series 参数时 series=null（兼容旧响应形状）。"""
+        from configutil import loopback_app, make_loaded
+        app = build_app(db=self.db, collector=self.collector,
+                        loaded=make_loaded(make_config(url=self.srv.url),
+                                           Path(self._td.name)))
+        client = TestClient(loopback_app(app), raise_server_exceptions=False)
+        client.__enter__()
+        try:
+            self.srv.state.advance_histogram(
+                "vllm:e2e_request_latency_seconds",
+                [0] * 12 + [1] + [0] * 9)
+            self.clock.advance(20)
+            client.portal.call(self.collector._poll_histogram_and_hardware)
+            # 再推进 5s：否则样本时间戳恰落窗口右缘外（桶序数 60 >= n_buckets）
+            self.clock.advance(5)
+            d = client.get("/api/strata/latency?minutes=15&series=true").json()
+            s = d["series"]
+            self.assertIsNotNone(s)
+            self.assertEqual(s["bucket_s"], 15)
+            e2e_pts = s["metrics"]["e2e"]
+            self.assertEqual(len(e2e_pts), 60)  # (15*60 + 14) // 15
+            # 桶时间戳等距
+            self.assertAlmostEqual(e2e_pts[1]["t"] - e2e_pts[0]["t"], 15, places=6)
+            # 恰 1 桶有样本；p50/p95 与补零口径一致（1.75 / 2.425）
+            nonempty = [p for p in e2e_pts if p["count"] > 0]
+            self.assertEqual(len(nonempty), 1)
+            self.assertEqual(nonempty[0]["count"], 1)
+            self.assertAlmostEqual(nonempty[0]["p50"], 1.75, places=9)
+            self.assertAlmostEqual(nonempty[0]["p95"], 1.0 + 1.5 * 0.95, places=9)
+            # 空桶：null，绝不插 0
+            for p in e2e_pts:
+                if p["count"] == 0:
+                    self.assertIsNone(p["p50"])
+                    self.assertIsNone(p["p95"])
+            # ttft/itl 无样本：全桶 count=0
+            for mkey in ("ttft", "itl"):
+                self.assertTrue(all(p["count"] == 0
+                                    for p in s["metrics"][mkey]))
+            # 不带 series 参数：series=null（兼容旧响应形状）
+            d2 = client.get("/api/strata/latency?minutes=15").json()
+            self.assertIsNone(d2["series"])
+        finally:
+            client.__exit__(None, None, None)
+
     def test_prometheus_capability_flag(self):
         self.round()
         self.assertIn("prometheus", self.collector.endpoint_ok)

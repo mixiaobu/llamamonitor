@@ -760,7 +760,7 @@
     var p = pal(), col = colors();
     var pos = positions || [];
     setEmpty(containerId, pos.length === 0, "无位置数据",
-      "llama-server 今日尚未报告按 Draft 位置的接受数据。");
+      "llama-server 在所选范围内尚未报告按 Draft 位置的接受数据。");
     if (!pos.length) return;
     // 只有 4 根柱左右：bar 宽度 40~56px（§249），label 全显（§107-§108 interval=0）。
     // tooltip 只展示**已接受 count**（§104-§106：无 per-position 分母，禁止算接受率）。
@@ -794,6 +794,129 @@
         itemStyle: { color: col.mtp, borderRadius: [3, 3, 0, 0] },
         data: pos.map(function (x) { return x.accepted_tokens; }),
       }],
+    }, true);
+  }
+
+  /* ================================================================
+  1.5.0 B3 图表：延迟趋势（Strata；TTFT / ITL / E2E 的 P50 时序）
+  series: /api/strata/latency?series=true ->
+    {bucket_s, metrics:{ttft/itl/e2e:[{t,p50,p95,count},...]}}
+  - Y 轴对数：TTFT/ITL 毫秒级、E2E 秒级，同图三个数量级；
+  - count=0 桶 p50/p95=null -> 断线（connectNulls:false），绝不插 0；
+  - P95 与样本数进 tooltip（不占 legend 位）；
+  - 空态复用 chart-box overlay（setEmpty）。
+  ================================================================ */
+  /* 延迟格式化（秒入参；与 app.js _fmtLatencyMs 口径一致） */
+  function _fmtLatencySec(sec) {
+    if (sec == null) return "--";
+    var ms = sec * 1000;
+    if (ms < 1) return ms.toFixed(2) + " ms";
+    if (ms < 1000) return ms.toFixed(0) + " ms";
+    if (sec < 60) return sec.toFixed(2).replace(/\.?0+$/, "") + " s";
+    return F.formatDuration(sec);
+  }
+
+  function renderLatencyTrendChart(containerId, id, series) {
+    var c = chart(id);
+    if (!c) return;
+    var p = pal(), col = colors();
+    var m = (series && series.metrics) || {};
+    var defs = [
+      { k: "ttft", name: "TTFT", color: col.tpsPrompt },
+      { k: "itl", name: "ITL", color: col.mtp },
+      { k: "e2e", name: "E2E", color: col.tpsDecode },
+    ];
+    // 空态：所有系列没有任何有样本的桶
+    var any = false;
+    defs.forEach(function (s) {
+      (m[s.k] || []).forEach(function (pt) { if (pt && pt.count > 0) any = true; });
+    });
+    if (!any) {
+      setEmpty(containerId, true, "暂无延迟趋势数据",
+        "所选时间范围内没有请求延迟样本。");
+      return;
+    }
+    setEmpty(containerId, false);
+    // 时间轴：各系列时间戳并集（后端输出对齐桶；防御性合并乱序/缺失）
+    var tsSet = {};
+    defs.forEach(function (s) {
+      (m[s.k] || []).forEach(function (pt) {
+        if (pt && pt.t != null) tsSet[Math.round(pt.t * 1000)] = true;
+      });
+    });
+    var tsMs = Object.keys(tsSet).map(Number).sort(function (a, b) { return a - b; });
+    // ms 查表：metric -> Math.round(t*1000) -> point（与 data x 值精确一致，无浮点漂移）
+    var idx = {};
+    defs.forEach(function (s) {
+      idx[s.k] = {};
+      (m[s.k] || []).forEach(function (pt) {
+        if (pt && pt.t != null) idx[s.k][Math.round(pt.t * 1000)] = pt;
+      });
+    });
+    var built = [];
+    defs.forEach(function (s) {
+      var data = tsMs.map(function (ms) {
+        var pt = idx[s.k][ms];
+        // 对数轴画不了 <=0：count=0 / p50 缺失或非正一律 null（断线）
+        var v = pt && pt.count > 0 && pt.p50 != null && pt.p50 > 0
+          ? Number(pt.p50) : null;
+        return [ms, v];
+      });
+      var nn = nonNullCount(data.map(function (d) { return d[1]; }));
+      built.push({
+        def: s,
+        series: {
+          name: s.name, type: "line",
+          symbol: "circle", symbolSize: 5,
+          showSymbol: nn <= 7,  // 单点/少点必须显示 symbol（BUG-E/§59）
+          emphasis: { focus: "series" },
+          lineStyle: { width: 2, color: s.color },
+          itemStyle: { color: s.color },
+          connectNulls: false,
+          data: data,
+        },
+      });
+    });
+    var axisPts = tsMs.map(function (ms) { return { timestamp: ms / 1000 }; });
+    c.setOption({
+      animation: false,
+      tooltip: Object.assign(baseTooltip(), {
+        trigger: "axis",
+        formatter: function (params) {
+          if (!params || !params.length) return "";
+          var ms0 = Math.round(params[0].value[0]);
+          var markerBy = {};
+          params.forEach(function (it) { markerBy[it.seriesName] = it.marker || ""; });
+          var lines = "<div style='font-weight:600;margin-bottom:4px'>" +
+            F.formatHM(ms0 / 1000) + "</div>";
+          built.forEach(function (o) {
+            var pt = idx[o.def.k][ms0];
+            if (!pt || !(pt.count > 0)) return;
+            lines += "<div style='display:flex;justify-content:space-between;gap:16px'>" +
+              "<span>" + (markerBy[o.def.name] || "") + o.def.name + "</span>" +
+              "<span style='font-variant-numeric:tabular-nums'>P50 " + _fmtLatencySec(pt.p50) +
+              (pt.p95 != null ? " · P95 " + _fmtLatencySec(pt.p95) : "") +
+              " · " + F.formatInt(pt.count) + " 样本</span></div>";
+          });
+          return lines;
+        },
+      }),
+      legend: mobileLegend(p, defs.map(function (s) { return s.name; })),
+      grid: { left: 8, right: 8, top: 32, bottom: 4, containLabel: true },
+      xAxis: _gpuTimeAxis(p, id, axisPts),
+      yAxis: {
+        type: "log",
+        // 轴刻度紧凑 ms/s（对数轴刻度为 10 的幂，formatter 覆盖 0.1ms~1000s）
+        axisLabel: baseAxisLabel(p, {
+          formatter: function (v) {
+            if (v >= 1) return (v >= 10 ? v.toFixed(0) : v.toFixed(1)) + "s";
+            var ms = v * 1000;
+            return (ms >= 10 ? Math.round(ms) : ms.toFixed(1)) + "ms";
+          },
+        }),
+        splitLine: { lineStyle: { color: p.split } },
+      },
+      series: built.map(function (o) { return o.series; }),
     }, true);
   }
 
@@ -1458,5 +1581,6 @@
     renderSysNetChart: renderSysNetChart,
     renderSysPowerChart: renderSysPowerChart,
     renderPcieTrendChart: renderPcieTrendChart,
+    renderLatencyTrendChart: renderLatencyTrendChart,
   };
 })();

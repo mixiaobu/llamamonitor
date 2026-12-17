@@ -2310,6 +2310,38 @@ class Database:
         rows = conn.execute(sql, params).fetchall()
         return {r["le"]: float(r["d"] or 0.0) for r in rows}
 
+    def get_latency_histogram_series(
+        self,
+        metric: str,
+        start_ts: float,
+        end_ts: float,
+        bucket_s: float,
+        server_id: str | None = None,
+    ) -> dict[int, dict[str, float]]:
+        """按时间桶聚合的 histogram 桶和（1.5.0 B3：延迟趋势时序）。
+
+        返回 {bucket_ordinal: {le_raw: sum_delta}}，bucket_ordinal =
+        (timestamp - start_ts) // bucket_s（截断，窗口起点为原点）。
+        无样本桶不出现在结果中——调用方用完整 le 轴补零，count=0 桶
+        p50/p95=null（前端断线，绝不插 0）。
+        """
+        conn = self._connect()
+        sql = (
+            "SELECT CAST((timestamp - ?) / ? AS INTEGER) AS b, le, SUM(delta) AS d "
+            "FROM latency_histogram "
+            "WHERE metric = ? AND timestamp >= ? AND timestamp <= ?"
+        )
+        params: list = [start_ts, bucket_s, metric, start_ts, end_ts]
+        if server_id is not None:
+            sql += " AND server_id = ?"
+            params.append(server_id)
+        sql += " GROUP BY b, le"
+        rows = conn.execute(sql, params).fetchall()
+        out: dict[int, dict[str, float]] = {}
+        for r in rows:
+            out.setdefault(int(r["b"]), {})[r["le"]] = float(r["d"] or 0.0)
+        return out
+
     def record_strata_hardware(
         self,
         server_id: str,

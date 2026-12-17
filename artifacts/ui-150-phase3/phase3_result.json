@@ -1,5 +1,5 @@
 {
-  "total": 29,
+  "total": 32,
   "failed": 0,
   "results": [
     {
@@ -36,6 +36,11 @@
       "name": "B /api/system/live?minutes=5 freshness",
       "ok": true,
       "detail": "keys=['age_ms', 'consecutive_failures', 'last_attempt_at', 'last_error', 'last_success_at', 'received_at', 'sample_sequence', 'source_timestamp', 'status']"
+    },
+    {
+      "name": "A6 app.js IIFE 完整（LM.app/applyConfigHot/poll/charts）",
+      "ok": true,
+      "detail": "typeof={'app': True, 'hot': True, 'poll': True, 'charts': True}"
     },
     {
       "name": "C0 任务已注册",
@@ -136,6 +141,16 @@
       "name": "E2 daily 在 usage 页激活",
       "ok": true,
       "detail": "pageActive=True"
+    },
+    {
+      "name": "N5 切到 performance（推理性能）",
+      "ok": true,
+      "detail": "active=performance"
+    },
+    {
+      "name": "A8 performance 页三图表 canvas 已创建",
+      "ok": true,
+      "detail": "canvases=[True, True, True]"
     },
     {
       "name": "F1 无控制台错误",
