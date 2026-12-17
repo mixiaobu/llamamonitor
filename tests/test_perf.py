@@ -522,6 +522,26 @@ class TestPerfDb(unittest.TestCase):
         rows = self.db.get_perf_requests("127.0.0.1:9091", None, None, 10)
         self.assertEqual([r["request_id"] for r in rows], ["new"])
 
+    def test_prune_perf_config_events_and_profiles(self):
+        # 1.5.0 B12：事件时间线与配置档案同请求保留口径（此前永久增长）；
+        # 仍被保留请求引用的旧档案不删（避免请求详情孤名）
+        sid = "127.0.0.1:9091"
+        self.db.record_perf_config_event(sid, T0 - 400 * 86400, "fp-old", source="poll")
+        self.db.record_perf_config_event(sid, T0, "fp-new", source="poll")
+        self.assertEqual(self.db.prune_perf_config_events(T0 - 180 * 86400), 1)
+        self.assertEqual(
+            [e["fingerprint"] for e in self.db.get_perf_config_events(sid)], ["fp-new"])
+        pid_ref = self.db.record_perf_config(sid, "fp_ref", {"k": 1}, "m", "1.0",
+                                             now=T0 - 400 * 86400)
+        self.db.record_perf_config(sid, "fp_free", {"k": 2}, "m", "1.0",
+                                   now=T0 - 400 * 86400)
+        self.db.record_perf_request(self._row("kept", pid=pid_ref, start=T0))
+        removed = self.db.prune_perf_config_profiles(T0 - 180 * 86400,
+                                                     T0 - 180 * 86400)
+        self.assertEqual(removed, 1)  # 只删无引用的旧档案
+        self.assertEqual({r["fingerprint"] for r in self.db.list_perf_configs(sid)},
+                         {"fp_ref"})
+
 
 # ---------------------------------------------------------------------------
 # 4. API 层

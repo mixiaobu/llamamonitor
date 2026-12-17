@@ -2606,6 +2606,46 @@ class Database:
             logger.warning("清理 perf_requests 失败（下轮重试）", exc_info=True)
             return 0
 
+    def prune_perf_config_events(self, before_ts: float) -> int:
+        """1.5.0 B12：配置事件时间线清理（与 requests 同 perf.retention_days 口径）。"""
+        conn = self._connect()
+
+        def _do() -> int:
+            with conn:
+                cur = conn.execute(
+                    "DELETE FROM perf_config_events WHERE ts < ?", (before_ts,))
+                return cur.rowcount
+
+        try:
+            with self._write_lock:
+                return int(self._tx_with_retry(_do, what="prune_perf_config_events"))
+        except Exception:
+            logger.warning("清理 perf_config_events 失败（下轮重试）", exc_info=True)
+            return 0
+
+    def prune_perf_config_profiles(self, before_last_seen: float,
+                                   keep_requests_since: float) -> int:
+        """1.5.0 B12：配置档案清理——last_seen 早于 cutoff 且**没有被保留中的
+        perf_requests 引用**（profile_id）的档案才删：仍被保留请求引用的旧档案
+        不孤名（请求详情还能显示配置名），长期不再出现的配置才回收。"""
+        conn = self._connect()
+
+        def _do() -> int:
+            with conn:
+                cur = conn.execute(
+                    "DELETE FROM perf_config_profiles WHERE last_seen < ? "
+                    "AND id NOT IN (SELECT DISTINCT profile_id FROM perf_requests "
+                    "WHERE profile_id IS NOT NULL AND start_ts >= ?)",
+                    (before_last_seen, keep_requests_since))
+                return cur.rowcount
+
+        try:
+            with self._write_lock:
+                return int(self._tx_with_retry(_do, what="prune_perf_config_profiles"))
+        except Exception:
+            logger.warning("清理 perf_config_profiles 失败（下轮重试）", exc_info=True)
+            return 0
+
     # ---- 1.4.2 §5：配置事件时间线（perf_config_events） ----
 
     def record_perf_config_event(self, server_id: str, ts: float, fingerprint: str,

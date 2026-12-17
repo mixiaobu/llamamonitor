@@ -242,6 +242,18 @@ def _system_live_summary(points: list[dict]) -> dict:
     }
 
 
+def _gpu_live_summary(points: list[dict]) -> dict:
+    """所选范围 GPU 历史摘要（B11，1.5.0 阶段四：与 _system_live_summary 对称，
+    chart header 当前/平均/峰值能力对齐；在降采样前的原始样本上算，准确）。"""
+    return {
+        "utilization": _sys_stats([p.get("utilization_percent") for p in points]),
+        "memory_usage": _sys_stats([p.get("memory_usage_percent") for p in points]),
+        "temperature": _sys_stats([p.get("temperature_c") for p in points]),
+        "power": _sys_stats([p.get("power_draw_w") for p in points]),
+        "fan": _sys_stats([p.get("fan_percent") for p in points]),
+    }
+
+
 def _system_adapters_public(system) -> dict[str, dict]:
     """每接口当前速率 + 元数据（接口选择器 / §107-108 errors-drops）。
     合并 system.adapter_rates()（rx/tx）与 system.network_interfaces()（kind/speed/err/...）。"""
@@ -1765,6 +1777,8 @@ def build_app(
                 "name": points[-1]["gpu_name"],
                 "index": points[-1]["gpu_index"],
                 "points": down,
+                # B11（1.5.0 阶段四）：原始样本摘要（降采样不损当前/均值/峰值）
+                "summary": _gpu_live_summary(points),
             })
         # 1.5.0 C8：域级新鲜度（统一 8 字段；阈值 = GPU 采集周期 3x/10x）
         return {

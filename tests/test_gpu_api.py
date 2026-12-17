@@ -248,6 +248,23 @@ class GpuApiTests(unittest.TestCase):
         self.assertEqual(fr["consecutive_failures"], 0)
         self.assertIsNone(fr["last_error"])
 
+    def test_live_summary_per_gpu(self):
+        # B11（1.5.0 阶段四）：/api/gpu/live 每 GPU summary（current/avg/max），
+        # 与 /api/system/live 的 _system_live_summary 对称；原始样本上计算
+        client, _, db, _ = self._start(gpu="auto", row="")
+        client.portal.call(db.save_gpu_samples, [_gpu_snap(time.time() - 10)])
+        d = client.get("/api/gpu/live", params={"minutes": 5}).json()
+        gpus = d["gpus"]
+        self.assertEqual(len(gpus), 1)
+        s = gpus[0]["summary"]
+        self.assertEqual(set(s), {"utilization", "memory_usage", "temperature",
+                                  "power", "fan"})
+        self.assertEqual(s["utilization"]["current"], 77.0)
+        self.assertEqual(s["utilization"]["avg"], 77.0)
+        self.assertEqual(s["temperature"]["current"], 58.0)
+        self.assertEqual(s["power"]["max"], 240.5)
+        self.assertEqual(s["fan"]["current"], 62.0)
+
     def test_live_freshness_delayed_and_stale(self):
         client, _, db, _ = self._start(gpu="auto", row="")
         now = time.time()

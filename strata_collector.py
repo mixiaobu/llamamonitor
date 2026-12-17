@@ -803,7 +803,11 @@ class StrataCollector:
             if now_wall >= self._perf_prune_next:
                 self._perf_prune_next = now_wall + 3600.0
                 days = float(getattr(self.config.perf, "retention_days", 180))
-                self.db.prune_perf_requests(now_wall - days * 86400.0)
+                cutoff = now_wall - days * 86400.0
+                self.db.prune_perf_requests(cutoff)
+                # 1.5.0 B12：配置事件/档案与请求同保留口径（此前永久增长）
+                self.db.prune_perf_config_events(cutoff)
+                self.db.prune_perf_config_profiles(cutoff, cutoff)
         except Exception:
             logger.warning("性能参数落库失败（本轮跳过，不中断采集）", exc_info=True)
 
@@ -1975,6 +1979,11 @@ class StrataCollector:
                            else tps(output, decode_seconds)),
             "requests_processing": _processing,
             "requests_deferred": _deferred,
+            # A3（1.5.0 阶段四）：三字段 Strata 口径显性化（详见
+            # docs/METRICS_DEFINITIONS.md §11.10）：context_max 为静态窗口
+            # 上限（运行时占用见 /api/realtime current_context）；
+            # kv_cache_usage_ratio Strata 无来源恒 NULL（UI 存在才显示）；
+            # busy_slots = 活跃请求数（无 per-slot 来源，1 请求 1 槽口径）。
             "context_max": (self.model_info or {}).get("context_window"),
             "mtp_accept_rate": mtp_accept_rate(accepted, drafts),
             "kv_cache_usage_ratio": None,

@@ -457,3 +457,22 @@ aggregate_output_tps = (counter_t - counter_t-1) / (sampled_at_t - sampled_at_t-
 - Prometheus（0.1.77 实测仅 TTFT/ITL/E2E 三个 Histogram）：不假设
   其它存在；Bucket Delta 窗口 P50/P95；ITL 标注为请求平均 Token 间隔
   估计分布；缺失指标不显示 0；独立低频采集（≥15s）不阻塞 HOT。
+
+### 11.10 live_samples 同名字段跨后端口径对照（1.5.0 A3）
+
+`live_samples` 的下列三个字段在 Strata 后端与 llama.cpp 同名不同义，
+UI 统一按「存在才显示 / NULL 显 --」消费；此处显性化差异，避免跨后端
+对比误读：
+
+- `kv_cache_usage_ratio`：llama.cpp = `/metrics` 的
+  `llamacpp:kv_cache_usage_ratio`（0~1 gauge，无指标则 NULL）；**Strata
+  无该指标来源，恒 NULL**（strata_collector live_row 硬编码 None）——UI
+  按「存在才显示」隐藏，不显示 0。
+- `busy_slots`：llama.cpp = `llamacpp:n_busy_slots_per_decode`（槽位口径）；
+  Strata = telemetry `work.active`（回退 `live.running`），即**活跃请求数**
+  ——Strata 无 per-slot is_processing 来源，1 请求 1 槽口径下与
+  `requests_processing` 数值相等；不表示槽位占用率。
+- `context_max`：两后端均为**静态配置**（model_info.context_window；llama
+  侧为 /props n_ctx），是上下文窗口上限而非运行时占用值；运行时占用由
+  /api/realtime 的 `current_context` 另算（Strata = live prompt+generated
+  / 窗口，1.3.4 起）。
