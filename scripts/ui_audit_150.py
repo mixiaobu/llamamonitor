@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
-"""TokenMonitor 1.5.0 阶段三巡检 — 页面级任务治理 + 统一新鲜度（C3/C8/C9/B4/B13）。
+"""TokenMonitor 1.5.0 巡检（阶段三~六）— 页面级任务治理 + 统一新鲜度
+（C3/C8/C9/B4/B13）+ 阶段六扩展：监测提醒区块（B1）、能耗趋势图（B8）、
+调度器分区一致性（I）、与 v1.4.2 基线零回归对比（ui_audit.py check）。
 
 复用 scripts/ui_audit.py 的 Edge CDP 底座（Audit/CDP 类、独立临时 profile、
 headless 焦点修复），只做阶段三行为断言：
@@ -14,6 +16,13 @@ headless 焦点修复），只做阶段三行为断言：
      仍带筛选参数（state 未被 auto-refresh 重置）。
   E. B13 使用页新鲜度 badge：#usageFreshness 可见 + 文案为五态之一。
   F. 巡检期间无新增非噪音控制台错误 / 无 >=400 网络失败。
+  G. B1 监测提醒区块（阶段六扩展）：#ovAttentionSection 显隐与
+     /api/overview.attention{hidden,items,total_count,remaining} 一致；
+     item 行数=items 数（≤3）；remaining>0 才有「还有 N 项提醒」。
+  H. B8 能耗趋势图（阶段六扩展）：system 页 #chartSysEnergy 与 gpu 页
+     #chartGpuEnergy canvas 已创建（页面钩子触发）。
+  I. 调度器分区一致性（阶段六扩展）：LM.poll.audit() 全任务
+     pageActive == started && !paused && (!pages || pages 含当前页)。
 
 用法:
   python scripts/ui_audit_150.py --url http://127.0.0.1:8912 --port 9335
@@ -158,6 +167,35 @@ class Audit150:
         self.check("C9 回到 overview mtp 恢复", (a.get("mtp") or {}).get("pageActive") is True,
                    f"pageActive={(a.get('mtp') or {}).get('pageActive')}")
 
+        # --- G：B1 监测提醒区块（overview 页，紧跟 C9 之后） ---
+        # 竞态说明：JSON 与 DOM 读取间隔 <1s，attention 内容在健康服务上稳定；
+        # 不一致时优先怀疑渲染中断（IIFE/钩子），其次才是数据竞态。
+        try:
+            att = (http_json(self.base + "/api/overview") or {}).get("attention") or {}
+        except Exception as exc:  # noqa: BLE001
+            att = {}
+            self.check("G0 /api/overview 可达", False, f"{exc}")
+        dom = au.cdp.eval_json(
+            "(()=>{var s=document.getElementById('ovAttentionSection');"
+            "var l=document.getElementById('ovAttentionList');"
+            "if(!s||!l) return JSON.stringify({missing:true});"
+            "var m=l.querySelector('.attention-more');"
+            "return JSON.stringify({hidden:s.hidden,"
+            "items:l.querySelectorAll('.attention-item').length,"
+            "more:m?m.textContent:null});})()")
+        exp_hidden = bool(att.get("hidden")) or not (att.get("items") or [])
+        self.check("G1 attention 区块显隐与 API 一致",
+                   (not dom.get("missing")) and dom.get("hidden") == exp_hidden,
+                   f"dom={dom} api_hidden={exp_hidden} att={ {k: att.get(k) for k in ('total_count', 'remaining', 'hidden')} }")
+        self.check("G2 attention item 行数=API items 数",
+                   dom.get("items") == len(att.get("items") or []),
+                   f"dom={dom.get('items')} api={len(att.get('items') or [])}")
+        rem = att.get("remaining") or 0
+        more = dom.get("more")
+        self.check("G3 「还有 N 项提醒」仅 remaining>0",
+                   (rem > 0) == bool(more) and (rem <= 0 or f"还有 {rem} 项提醒" in (more or "")),
+                   f"remaining={rem} more={more}")
+
         # --- D：B4 性能分析页（perf）自动刷新保留筛选/范围 ---
         self.check("N3 切到 perf（性能分析）", au.goto_page("perf"),
                    f"active={au.active_page()}")
@@ -221,6 +259,19 @@ class Audit150:
         self.check("E2 daily 在 usage 页激活",
                    (a.get("daily") or {}).get("pageActive") is True,
                    f"pageActive={(a.get('daily') or {}).get('pageActive')}")
+        # --- I：调度器分区一致性（全任务，当前页=usage） ---
+        inconsistent = []
+        for name, t in (a or {}).items():
+            if not isinstance(t, dict):
+                continue
+            pages = t.get("pages")
+            expected = bool(t.get("started")) and not t.get("paused") \
+                and (not pages or "usage" in pages)
+            if bool(t.get("pageActive")) != expected:
+                inconsistent.append(f"{name}: pageActive={t.get('pageActive')} "
+                                    f"started={t.get('started')} paused={t.get('paused')} pages={pages}")
+        self.check("I1 分区一致性（pageActive==started&&!paused&&inPages）",
+                   not inconsistent, f"不一致: {inconsistent[:5]}")
         au.shot(os.path.join(self.out, "usage_freshness.png"))
 
         # --- A8：推理性能页（performance）图表 canvas ---
@@ -236,6 +287,22 @@ class Audit150:
         self.check("A8 performance 页三图表 canvas 已创建",
                    canv == [True, True, True], f"canvases={canv}")
 
+        # --- H：B8 能耗趋势图（system / gpu 页 canvas，阶段六扩展） ---
+        self.check("N6 切到 system", au.goto_page("system"), f"active={au.active_page()}")
+        au.cdp.drain(2.5)
+        sys_canvas = au.cdp.eval_json(
+            "(()=>{var el=document.getElementById('chartSysEnergy');"
+            "return el ? !!el.querySelector('canvas') : null;})()")
+        self.check("H1 system 页能耗趋势图 canvas", sys_canvas is True,
+                   f"chartSysEnergy canvas={sys_canvas}")
+        self.check("N7 切到 gpu", au.goto_page("gpu"), f"active={au.active_page()}")
+        au.cdp.drain(2.5)
+        gpu_canvas = au.cdp.eval_json(
+            "(()=>{var el=document.getElementById('chartGpuEnergy');"
+            "return el ? !!el.querySelector('canvas') : null;})()")
+        self.check("H2 gpu 页能耗趋势图 canvas", gpu_canvas is True,
+                   f"chartGpuEnergy canvas={gpu_canvas}")
+
     # ---------- F：控制台/网络 ----------
     def hygiene_checks(self, au):
         errs = [e for e in au.errors if not noise(e)]
@@ -244,7 +311,7 @@ class Audit150:
 
 
 def main():
-    ap = argparse.ArgumentParser(description="1.5.0 阶段三 UI/后端巡检")
+    ap = argparse.ArgumentParser(description="1.5.0 UI/后端巡检（阶段三~六）")
     ap.add_argument("--url", default="http://127.0.0.1:8912")
     ap.add_argument("--port", type=int, default=9335, help="Edge CDP 调试端口")
     ap.add_argument("--out", default=os.path.join(ROOT, "artifacts", "ui-150-phase3"))
@@ -285,11 +352,11 @@ def _finish(au150, out):
                "results": [{"name": n, "ok": ok, "detail": d}
                            for n, ok, d in au150.results]}
     if out:
-        path = os.path.join(out, "phase3_result.json")
+        path = os.path.join(out, "audit150_result.json")
         with open(path, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
         print(f"结果已写入 {path}")
-    print(f"== 阶段三巡检：{len(au150.results) - n_fail}/{len(au150.results)} 通过 ==")
+    print(f"== 1.5.0 巡检：{len(au150.results) - n_fail}/{len(au150.results)} 通过 ==")
     sys.exit(1 if n_fail else 0)
 
 

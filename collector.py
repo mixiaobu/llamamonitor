@@ -308,8 +308,8 @@ class MetricsCollector:
         self._started = False
         self._hot_task: asyncio.Task | None = None
         self._warm_task: asyncio.Task | None = None
-        self._cold_tasks: list[asyncio.Task] = []
-        self._cold_inflight: set[str] = set()
+        # 1.5.0 A13：_cold_tasks/_cold_inflight 死声明已删除——声明后从未填充
+        # （llama 低频端点采集在 strata_collector 的 COLD 循环）。
         # 每 HOT 轮完成后的回调（server 层刷新 app_state / runtime 同步）
         self.on_hot_round = None
         # HOT 预校验通过的待落库样本 (parsed, snapshot, now_wall, now_mono)；
@@ -1044,8 +1044,8 @@ class MetricsCollector:
 
     async def stop_tasks(self) -> None:
         """取消全部后台采集任务（shutdown；幂等；CancelledError 不外泄）。"""
-        tasks = [t for t in (self._hot_task, self._warm_task, *self._cold_tasks)
-                 if t is not None]
+        # 1.5.0 A13：_cold_tasks 死路径已删（声明后从未填充）
+        tasks = [t for t in (self._hot_task, self._warm_task) if t is not None]
         for t in tasks:
             if not t.done():
                 t.cancel()
@@ -1056,8 +1056,6 @@ class MetricsCollector:
                 pass
         self._hot_task = None
         self._warm_task = None
-        self._cold_tasks = []
-        self._cold_inflight.clear()
         self._started = False
 
     def apply_config_update(self, new_cfg: "AppConfig", changed: list[str]) -> None:

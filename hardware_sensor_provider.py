@@ -228,7 +228,7 @@ class HardwareSensorProvider:
                 except Exception:
                     with _suppress():
                         proc.kill()
-        self._set_state("unavailable", force=True)
+        self._set_state("unavailable")
 
     # ---------- 监督循环（reader 线程内） ----------
 
@@ -452,10 +452,10 @@ class HardwareSensorProvider:
 
     # ---------- 状态 ----------
 
-    def _set_state(self, state: str, force: bool = False) -> None:
+    def _set_state(self, state: str) -> None:
         # 有传感器数据 = available；Bridge 活但无数据 = partial；否则 unavailable
-        if state != "unavailable" or force:
-            pass
+        # 1.5.0 A16：历史空守卫（if ... or force: pass）与 force 参数已删除——
+        # force 从未改变行为（唯一 force=True 调用点在 Bridge 停止路径）。
         if state == "available" and not self.latest:
             state = "partial"
         if state not in ("available", "partial", "unavailable"):

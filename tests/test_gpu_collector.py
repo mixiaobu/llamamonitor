@@ -492,6 +492,72 @@ class AuditRegressionTests(unittest.TestCase):
         self.assertAlmostEqual(e_db, (280.0 + 320.0) / 2.0 * 10.0 / 3600.0, places=6)
 
 
+class GpuWriteThrottleTests(unittest.TestCase):
+    """1.5.0 D2：GPU 历史落库节流——每 history_interval_seconds 写一条；
+    跳过轮次的能量并入 _pending_energy（按 uuid+自然日），到期一次性落库不丢失。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.cfg = make_config()
+        self.cfg.gpu.poll_interval_seconds = 5.0
+        self.cfg.gpu.history_interval_seconds = 10.0
+        self.db = Database(Path(self._tmp.name) / "throttle.db", wal=False)
+
+    def tearDown(self):
+        self.db.close()
+        self._tmp.cleanup()
+
+    def _run(self, fn):
+        return asyncio.run(fn())
+
+    def test_throttled_writes_accumulate_energy(self):
+        from clock import FakeClock
+
+        clock = FakeClock(start_wall=T0, start_mono=T0)
+        powers = [280.0, 300.0, 320.0]
+
+        async def runner(args, timeout):
+            joined = " ".join(args)
+            if "--query-compute-apps" in joined:
+                return 0, ""  # 无进程
+            if "ecc.mode.current" in joined:
+                return 0, "GPU-R1, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A\n"  # 不支持 ECC
+            if "pci.bus_id" in joined:
+                return 0, STATIC_ROW
+            if "-d" in args:
+                return 0, ""
+            row = ("0, GPU-R1, X, 100, 2048, 50, 60, [N/A], %.1f, 350.0, 60, "
+                   "1700, 9501, P8, 3, 16, 3, 16, 550.55, 0x0") % powers[0]
+            powers.pop(0)
+            return 0, row
+
+        c = GpuCollector(self.cfg, self.db, runner=runner, clock=clock)
+        smi_patch = mock.patch("gpu_collector.find_nvidia_smi",
+                               return_value=Path("/fake/nvidia-smi"))
+        with smi_patch, mock.patch.object(
+            self.db, "save_gpu_samples", wraps=self.db.save_gpu_samples
+        ) as spy:
+            # 轮 1（T0，280W）：首轮无条件落库，建立基线
+            self._run(c.poll_once)
+            self.assertEqual(spy.call_count, 1)
+            self.assertEqual(c._last_db_write, T0)
+            clock.advance(2)
+            # 轮 2（T0+2，300W）：2s < 10s -> 跳过落库；能量入 pending（dt=2s 段）
+            self._run(c.poll_once)
+            self.assertEqual(spy.call_count, 1)
+            pend = sum(sum(v.values()) for v in c._pending_energy.values())
+            self.assertAlmostEqual(pend, (280.0 + 300.0) / 2.0 * 2.0 / 3600.0, places=6)
+            clock.advance(8)
+            # 轮 3（T0+10，320W）：10s >= 10s -> 落库；能量 = 轮2+轮3 段累计（dt=8s 段）
+            self._run(c.poll_once)
+            self.assertEqual(spy.call_count, 2)
+            total = sum(sum(v.values()) for v in spy.call_args.kwargs["energy_wh"].values())
+            expect = ((280.0 + 300.0) / 2.0 * 2.0 + (300.0 + 320.0) / 2.0 * 8.0) / 3600.0
+            self.assertAlmostEqual(total, expect, places=6)
+            self.assertEqual(c._pending_energy, {})
+            self.assertAlmostEqual(c._last_db_write, T0 + 10, places=6)
+
+
 class Round4CollectorTests(unittest.TestCase):
     """Round-4 GPU 页：静态字段 query（PCI Bus ID/Compute/Persistence）
     + ECC 健康事件（计数增加 -> monitor_events，冷却 30 分钟）。"""

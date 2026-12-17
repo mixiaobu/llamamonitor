@@ -1,0 +1,206 @@
+{
+  "total": 40,
+  "failed": 0,
+  "results": [
+    {
+      "name": "A1 audit 任务注册",
+      "ok": true,
+      "detail": "task_count=12"
+    },
+    {
+      "name": "A2 staleness 字段形状",
+      "ok": true,
+      "detail": "缺字段: []"
+    },
+    {
+      "name": "A3 staleness 状态合法",
+      "ok": true,
+      "detail": "非法: []"
+    },
+    {
+      "name": "A4 已运行任务非 unknown（provider 回退）",
+      "ok": true,
+      "detail": "runs>0 仍 unknown: []"
+    },
+    {
+      "name": "A5 短周期 strata 任务已运行",
+      "ok": true,
+      "detail": "runs=0: []"
+    },
+    {
+      "name": "B /api/gpu/live?minutes=5 freshness",
+      "ok": true,
+      "detail": "keys=['age_ms', 'consecutive_failures', 'last_attempt_at', 'last_error', 'last_success_at', 'received_at', 'sample_sequence', 'source_timestamp', 'status']"
+    },
+    {
+      "name": "B /api/system/live?minutes=5 freshness",
+      "ok": true,
+      "detail": "keys=['age_ms', 'consecutive_failures', 'last_attempt_at', 'last_error', 'last_success_at', 'received_at', 'sample_sequence', 'source_timestamp', 'status']"
+    },
+    {
+      "name": "A6 app.js IIFE 完整（LM.app/applyConfigHot/poll/charts）",
+      "ok": true,
+      "detail": "typeof={'app': True, 'hot': True, 'poll': True, 'charts': True}"
+    },
+    {
+      "name": "C0 任务已注册",
+      "ok": true,
+      "detail": "audit 任务数=29"
+    },
+    {
+      "name": "C1 初始页为 overview",
+      "ok": true,
+      "detail": "active=overview"
+    },
+    {
+      "name": "C2 mtp pages=overview",
+      "ok": true,
+      "detail": "pages=['overview']"
+    },
+    {
+      "name": "C3 mtp overview 页激活",
+      "ok": true,
+      "detail": "pageActive=True"
+    },
+    {
+      "name": "C4 mtp 首载后 paused（C9）",
+      "ok": true,
+      "detail": "paused=True runs=0"
+    },
+    {
+      "name": "C5 perfAuto pages=perf",
+      "ok": true,
+      "detail": "pages=['perf']"
+    },
+    {
+      "name": "C6 perfAuto 非性能分析页不激活",
+      "ok": true,
+      "detail": "pageActive=False"
+    },
+    {
+      "name": "N1 切到 gpu 页",
+      "ok": true,
+      "detail": "active=gpu"
+    },
+    {
+      "name": "C7 离开 overview 后 mtp 不激活",
+      "ok": true,
+      "detail": "pageActive=False"
+    },
+    {
+      "name": "C8 mtp 离开页面后停止计时",
+      "ok": true,
+      "detail": "runs 0 -> 0"
+    },
+    {
+      "name": "N2 切回 overview",
+      "ok": true,
+      "detail": "active=overview"
+    },
+    {
+      "name": "C9 回到 overview mtp 恢复",
+      "ok": true,
+      "detail": "pageActive=True"
+    },
+    {
+      "name": "G1 attention 区块显隐与 API 一致",
+      "ok": true,
+      "detail": "dom={'hidden': False, 'items': 3, 'more': None} api_hidden=False att={'total_count': 3, 'remaining': 0, 'hidden': False}"
+    },
+    {
+      "name": "G2 attention item 行数=API items 数",
+      "ok": true,
+      "detail": "dom=3 api=3"
+    },
+    {
+      "name": "G3 「还有 N 项提醒」仅 remaining>0",
+      "ok": true,
+      "detail": "remaining=0 more=None"
+    },
+    {
+      "name": "N3 切到 perf（性能分析）",
+      "ok": true,
+      "detail": "active=perf"
+    },
+    {
+      "name": "C10 perfAuto perf 页激活",
+      "ok": true,
+      "detail": "pageActive=True"
+    },
+    {
+      "name": "D1 perfAuto 12s 周期执行",
+      "ok": true,
+      "detail": "runs 0 -> 1"
+    },
+    {
+      "name": "D2 筛选/范围控件保留（B4）",
+      "ok": true,
+      "detail": "before={\"range\":\"<button type=\\\"button\\\" aria-pressed=\\\"false\\\">24 小时</button><button type=\\\"button\\\" aria-pressed=\\\"true\\\">7 天</button><button type=\\\"button\\\" aria-pressed=\\\"false\\\">30 天</button><button type=\\\"button\\\" aria-pressed=\\\"false\\\">全部</button><button type=\\\"button\\\" aria-pressed=\\\"false\\\">自定义</button>\",\"inst\":\"audit150xyz\",\"finish\":\"\",\"reuse\":\"\"} after={\"range\":\"<button type=\\\"button\\\" aria-pressed=\\\"false\\\">24 小时</button><button type=\\\"button\\\" aria-pressed=\\\"true\\\">7 天</button><button type=\\\"button\\\" aria-pressed=\\\"false\\\">30 天</button><button type=\\\"button\\\" aria-pressed=\\\"false\\\">全部</button><button type=\\\"button\\\" aria-pressed=\\\"false\\\">自定义</button>\",\"inst\":\"audit150xyz\",\"finish\":\"\",\"reuse\":\"\"}"
+    },
+    {
+      "name": "D3 auto-refresh 请求携带保留筛选",
+      "ok": true,
+      "detail": "perf 请求=1 带筛选=1"
+    },
+    {
+      "name": "N4 切到 usage",
+      "ok": true,
+      "detail": "active=usage"
+    },
+    {
+      "name": "E1 usageFreshness badge 可见+文案",
+      "ok": true,
+      "detail": "badge={'hidden': False, 'cls': 'freshness-badge live', 'text': '实时 · 刚刚'}"
+    },
+    {
+      "name": "E2 daily 在 usage 页激活",
+      "ok": true,
+      "detail": "pageActive=True"
+    },
+    {
+      "name": "I1 分区一致性（pageActive==started&&!paused&&inPages）",
+      "ok": true,
+      "detail": "不一致: []"
+    },
+    {
+      "name": "N5 切到 performance（推理性能）",
+      "ok": true,
+      "detail": "active=performance"
+    },
+    {
+      "name": "A8 performance 页三图表 canvas 已创建",
+      "ok": true,
+      "detail": "canvases=[True, True, True]"
+    },
+    {
+      "name": "N6 切到 system",
+      "ok": true,
+      "detail": "active=system"
+    },
+    {
+      "name": "H1 system 页能耗趋势图 canvas",
+      "ok": true,
+      "detail": "chartSysEnergy canvas=True"
+    },
+    {
+      "name": "N7 切到 gpu",
+      "ok": true,
+      "detail": "active=gpu"
+    },
+    {
+      "name": "H2 gpu 页能耗趋势图 canvas",
+      "ok": true,
+      "detail": "chartGpuEnergy canvas=True"
+    },
+    {
+      "name": "F1 无控制台错误",
+      "ok": true,
+      "detail": "errors=[]"
+    },
+    {
+      "name": "F2 无 >=400 网络失败",
+      "ok": true,
+      "detail": "fail=[]"
+    }
+  ]
+}

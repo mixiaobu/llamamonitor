@@ -29,8 +29,9 @@
 
 - **来源**：每次 Strata 采样携带的生效参数（`extract_config`）经数值规范化
   （`_norm_spec`：采样值字符串→数值，剔除易变项）后计算**配置指纹**
-  （`config_fingerprint`，稳定短哈希）。同指纹只记一条档案，累加采样次数。
-- **档案字段**：指纹、生效参数 JSON、采样次数、首次/最近出现时间
+  （`config_fingerprint`，稳定短哈希）。同指纹只记一条档案（`UNIQUE(server_id, fingerprint)`），重复命中仅刷新
+  `last_seen`——**无采样次数字段**（E6 勘误：旧文档「累加采样次数」与表结构不符）。
+- **档案字段**：指纹、生效参数 JSON、首次/最近出现时间
   （生效窗口）、引擎版本、可编辑的**名称**与**备注**。
 - **编辑**：`PUT /api/perf/configs/{id}/meta`（仅 loopback 可写）；
   名称留空时前端回退显示 `档案 #序号`。
@@ -51,8 +52,11 @@
 - **推理质量列**（1.4.2）：`reasoning_recoveries`（思考恢复次数）与
   `reasoning_repeat_coverage`（重复内容覆盖率）——**引擎行为观测，不是
   回答正确性判定**；引擎未上报时保持 NULL（前端显示 —，不造 0）。
-- **历史回填**（1.4.2）：启动与重连后对保留窗口内缺失的请求行做一次性
-  补拉（`source=backfill`），减少监控重启造成的请求历史空洞。
+- **历史回填**（1.4.2）：对保留窗口内缺失的请求行补拉，减少监控重启造成
+  的请求历史空洞。三个触发点（E7 勘误：旧文档「一次性」与周期任务自相矛盾）：
+  启动一次性（`source=startup`）、重连后一次（`source=reconnect`）、
+  **每 5 分钟周期兜底**（`PERF_BACKFILL_INTERVAL=300s`，COLD 任务，
+  `source=backfill`）；`_perf_backfill_running` 防重入。
 - **时间范围**：24 小时 / 7 天 / 30 天 / 全部 / **自定义**（1.4.1：起止
   日期，结束日含全天；起>止自动对调）。请求历史、统计、CSV 与报告全部
   遵守同一范围。
@@ -66,10 +70,11 @@
 - **分位数**：均值 / 中位数 / P95（线性插值，与 numpy 默认定义一致）/ 最小 / 最大；
 - **加权草稿接受率**：`sum(drafts_accepted) / sum(drafts_offered)`——跨请求
   加权，而非各请求接受率的算术平均；
-- **上下文长度分桶**（1.4.2 细化为 9 桶）：按 `prompt_tokens` 分
-  `0-2K / 2K-8K / 8K-16K / 16K-32K / 32K-64K / 64K-128K / 128K-256K /
-  256K-512K / ≥512K`（区间上界不含，空桶跳过）；缺失 prompt 长度的请求
-  不归桶；
+- **上下文长度分桶**（1.4.2 细化为 9 桶；E5 勘误：旧文档桶边界与
+  `strata_perf.CTX_BUCKETS` 不符）：按 `prompt_tokens` 分
+  `0-2K / 2K-8K / 8K-32K / 32K-64K / 64K-128K / 128K-256K / 256K-512K /
+  512K-1M / 1M+`（区间 `[lo, hi)`，上界不含，空桶不输出）；缺失 prompt
+  长度的请求不归桶；
 - **草稿覆盖率**（1.4.2）：`valid_rows / 窗口总行数`——offered/accepted
   缺失或非法（负数、accepted>offered）的行不计入接受率分子分母，但计入
   覆盖率分母，避免"高接受率 + 低覆盖"被掩盖；
@@ -129,9 +134,8 @@
 
 | 端点 | 说明 |
 | --- | --- |
-| `GET /api/perf/configs` | 配置档案列表（含指纹/次数/窗口/名称/备注/参数） |
-| `GET /api/perf/configs/{id}/meta` | 单个档案元数据 |
-| `PUT /api/perf/configs/{id}/meta` | 编辑名称/备注（仅 loopback） |
+| `GET /api/perf/configs` | 配置档案列表（含指纹/生效窗口/名称/备注/参数；无采样次数字段） |
+| `PUT /api/perf/configs/{id}/meta` | 编辑名称/备注（仅 loopback；**无独立 GET meta 端点**——E4 勘误，单档案信息包含在列表响应中） |
 | `GET /api/perf/requests` | 请求历史（分页 + 服务器/时间窗/档案/结束原因/实例/复用筛选） |
 | `GET /api/perf/requests.csv` | 请求历史全量 CSV（同筛选，不分页） |
 | `GET /api/perf/stats` | 1.4.1：同筛选服务端全量聚合（分位数/分桶/相关性/异常/档案分组；上限 50000 行 + truncated 标志）；1.4.2：选定档案时附同窗 `baseline` |

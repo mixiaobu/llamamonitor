@@ -91,10 +91,19 @@ WorkingSet 求和。96 逻辑核。dev 实例（新 UI）与 0.14.0 installed（
 | CPU（窗口隐藏到托盘） | — | 1.51 %/core | 隐藏降频生效（较可见 -35%，visibleOnly 任务跳过） |
 
 说明：新 UI 可见态 CPU 略高于旧 UI，根因是中央调度器把原先 7–8 个 `every()` 自调度循环
-拆成 12 个细粒度任务（status/runtime/gpuStatus/gpuLive 5–15s + summary/live/dq 30s +
-gpuDaily/mtp 60s + daily 120s + updates 30s/1s），轮询更细但每项都有 in-flight 守卫与
-visibleOnly 跳过。绝对值仍很低（占单核 2.34%）。隐藏到托盘时 visibleOnly 任务全部跳过，
-CPU 降至 1.51%/core，验证了 UI-024 隐藏降频。
+拆成细粒度任务（Phase 15 时点 12 个：status/runtime/gpuStatus/gpuLive 5–15s +
+summary/live/dq 30s + gpuDaily/mtp 60s + daily 120s + updates 30s/1s），轮询更细但每项
+都有 in-flight 守卫与 visibleOnly 跳过。绝对值仍很低（占单核 2.34%）。隐藏到托盘时
+visibleOnly 任务全部跳过，CPU 降至 1.51%/core，验证了 UI-024 隐藏降频。
+
+**1.5.0 轮询 v2 现状（E2 勘误：上表任务拆分是 Phase 15 历史快照，「差异间隔」已不复存在）**：
+LM.poll 统一任务注册表（约 28 个注册点），间隔统一为 `R = ui.refresh_interval_seconds`
+（默认 **2s**，`frontend_applied` 热改即时生效），仅少数例外：`realtime` 1s（仅性能页
+前台）、`updates` 30s、`updatesProgress` 1s（仅设置页）、Strata 低频端点（latency/PCIe
+等 30s）、`perfAuto` 12s（性能分析页）。每任务带 `visibleOnly`（页面隐藏暂停）+
+`pages` 页面作用域（非归属页不跑，切页即停/回页即续）；运行时可观测性：前端
+`LM.poll.audit()`（pageActive/paused/runs/staleness）+ 后端 `/api/scheduler/audit`
+（五态 staleness，见 API.md）。
 
 ## 12. Server 重启 / 离线恢复（spec §140，UI-015）
 

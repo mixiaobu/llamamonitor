@@ -1374,8 +1374,10 @@ class StrataCollector:
         ]
         # 启动补采：COLD 循环首轮要等一个周期（5 分钟），监视器刚启动时的
         # 断档窗口不宜空等——立即跑一次（lifespan 首轮 collect_once 之后）。
-        loop.create_task(
-            self._run_perf_backfill("startup"), name="strata-perf-backfill-startup")
+        # 1.5.0 A14：纳入 _cold_tasks 跟踪——stop_tasks 可取消在途的启动补采。
+        self._cold_tasks.append(
+            loop.create_task(
+                self._run_perf_backfill("startup"), name="strata-perf-backfill-startup"))
 
     def public_scheds(self) -> dict:
         """

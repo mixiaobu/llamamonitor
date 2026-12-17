@@ -7,9 +7,12 @@
 > 互相视为"不同系列"：安装器降级保护按数值比较（1.0.0 > 0.13.x），从 1.0.0 安装
 > 0.13.x 会被识别为降级并拒绝（实测行为，非缺陷）。
 
-## [1.5.0] - 未发布
+## [1.5.0] - 2026-12-17
 
-**功能完善、热配置与实时刷新改造**（进行中，分阶段提交）：
+**功能完善、热配置与实时刷新改造**：中央调度器 v2（polling.js 页面级
+调度 + backend_scheduler 统一注册表）、统一数据新鲜度（LM.fresh 口径 +
+新鲜度徽标 + /api/scheduler/audit 任务审计）、事务化热配置、监测提醒
+区块、延迟/能耗趋势图、查询增量化与死代码清理（AUDIT_1.5.0 全量落地）。
 
 ### 新增（阶段三：页面级任务治理与统一新鲜度）
 - **polling.js v2 页面级调度**：任务注册支持 `pages` 页面白名单与
@@ -62,6 +65,113 @@
   （热生效，无需重启）。
 - **Strata 连接受控热切换**：修改 `llama_server.url` 后采集器不再
   沿用旧连接——按新地址重建客户端并平滑切换（失败保留旧连接）。
+
+### 新增（阶段四：口径显性化与观测补齐）
+- **延迟趋势图（B3）**：`/api/strata/latency` 新增 `series=true`——按时间桶
+  聚合的分位数时序（`bucket_s=max(15,minutes)` 恒 ~60 点；无样本桶
+  count=0 → null，图断线不插 0）；推理性能页新增 TTFT/ITL/E2E 三线
+  趋势图（统计卡 + 对数轴）。
+- **延迟口径标注（B2）**：llama.cpp 无原生延迟分位数来源——页面显式
+  标注「仅 Strata 提供」；ITL 为每请求平均 token 间隔的估计分布
+  （非逐 token 采样）。
+- **导出 preset 补全（B5）**：daily.csv / gpu_daily.csv 声明
+  `preset`（24h/7d/30d/all）与 `start_date`/`end_date`——此前前端恒带
+  `preset=` 而端点未声明，被 FastAPI 静默忽略导致按 preset 导出实际
+  拿到全量历史。
+- **事件类别「其它」可筛选（B7）**：`/api/events` 的 `categories` 补
+  「其它」（未知 event_type 兜底桶一直存在于数据与导出 CSV，筛选
+  下拉此前缺失）。
+- **GPU 每卡 summary（B11）**：`/api/gpu/live` 每 GPU 条目附 `summary`
+  （utilization/memory_usage/temperature/power/fan 各 current/avg/max，
+  在降采样前原始样本上计算），与 `/api/system/live` 的 summary 对称。
+- **配置档案与事件清理（B12）**：perf_config_profiles / perf_config_events
+  纳入保留期清理（`perf.retention_days` 联动，此前只清 perf_requests）。
+- **MTP 位置图同窗聚合（B6）/ MTP 周月档（B10）/ 多日能耗趋势图（B8）**；
+  **空态文案范围感知（B14）**；**Strata live_samples 同名字段口径显性化
+  （A3）**：context_max 为静态窗口、kv_cache_usage_ratio 恒 null、
+  busy_slots=活跃请求数（METRICS_DEFINITIONS §11.10 对照表）。
+
+### 修复（阶段四）
+- **舍入统一 2 位（A4）**：缓存复用率 / 今日用量复用率。
+- **未来 end_date 钳制不 400（A5）**：/api/daily、/api/usage-summary、
+  历史范围——end>today 钳制到今日（原直接 400）。
+- **系统启动即采（A7）**：system_task 注册后立即执行一轮（原首屏
+  等一个采集周期）。
+- **GPU 传感器归类（A9）**：hardware_sensor_provider 计数补 gpu 类别。
+- **数值回显 `_numOr`（A11）**：设置页数值输入 0 不再被 `||` 当作空。
+- **网络接口「合计」选项（A6）/ bridge 缺失因果显性化（A8）/
+  uptime 兜底（A10）**。
+- **app.js IIFE 中断修复**：applyConfigHot 作用域错误曾使整个初始化
+  IIFE 中断（LM.app/applyConfigHot/poll/charts 挂载静默缺失）。
+- **test_system_api 预填时序**：lifespan 启动即采（A7）后，测试改为
+  `__enter__` 后重新预填 FakeClock 样本（_prefill_latest）。
+
+### 新增（阶段五：查询增量化与死代码清理）
+- **D1 查询增量化**：/api/summary 单条 SQL 条件聚合
+  （`db.get_summary_aggregates`，语义与旧 Python 聚合同源）；/api/daily、
+  /api/usage-summary、完整性趋势改 `get_gap_stats_by_day` 一次批量取缺口；
+  today-hourly 改 `get_live_samples_day` 单日索引查询（原全窗口取回后
+  前端逐行过滤）。
+- **D2 GPU 落库节流**：新增 `gpu.history_interval_seconds`（默认 2s，
+  设置页可配、热生效）——采样保持高频，落库按间隔累积（能耗梯形积分
+  按 (uuid, date) 合并，失败回滚上一状态与 pending）。
+- **D3 GZip 压缩中间件**（`minimum_size=1024`）。
+- **D4 `/api/perf/stats` 响应缓存**：TTL 5s + `_perf_write_version`
+  写入即失效（闭包级缓存，测试间不共享）。
+- **A20 更新检查周期化**：启动 5s 一次性检查 → 60s 小步循环
+  （check_interval_hours 热改快速生效）。
+
+### 移除（阶段五）
+- **A18 `/api/strata/uptime`**：与 `/api/strata/live` 响应冗余
+  （uptime 仍由后者提供）。
+- **A19 `/api/range-stats`**：无前端/测试消费者，/api/usage-summary
+  为其字段超集。
+- **A13-A17 死代码清理**：collector `_cold_tasks/_cold_inflight` 声明与
+  stop 展开（从未 append）；strata 启动补采任务未跟踪 → 纳入
+  `_cold_tasks`；system/gpu collector 死 `run()`；hardware_sensor_provider
+  `force` 参数 no-op；app.js `ovKvCache`/`dqOpenGap` 死代码。
+
+### 文档（阶段六：E1-E12 勘误）
+- **API.md**：/api/summary 补 month/month_key（E3）、latency `series` 参数
+  （B3）、/api/strata/uptime 移除注记（A18）、system/live 与 gpu/live
+  「最近 N 小时」更正为 minutes（E12）、补 /api/system/network-interfaces
+  （E12）与 gaps.csv/events.csv 条目 + 导出 preset 说明（E8）、「Dashboard
+  每 1s 更新」更正为统一 2s 轮询注册表（E1）、GZip/D4 性能注记。
+- **PERF_ANALYSIS.md**：无独立 GET meta 端点（E4）、档案无采样次数字段
+  （E6）、9 桶边界更正为与 `CTX_BUCKETS` 一致（8K-32K/…/512K-1M/1M+，
+  E5）、回填三触发点（启动/重连/300s 周期兜底，E7）。
+- **UI_TEST_MATRIX.md**：轮询 v2 现状段（E2，Phase 15 快照标注为历史）。
+- **STORAGE_ESTIMATE.md**：E10——5s 轮询快照标注为 Phase 14 时点，
+  1.2 起默认 2s 的换算注记。
+- **代码注释**：E9（app.js/charts.js 轮询间隔漂移注释 + `|| 5` 回退
+  统一为 2）、E11（db.py/gpu_collector.py「默认 5s」过期注释）。
+- **README.md**：1.5.0 核心功能条目（监测提醒区块、延迟趋势图、多日能耗
+  趋势、中央调度与数据新鲜度）。
+- **ARCHITECTURE.md**：1.5.0 同步——BackendScheduler 注册表任务清单
+  （start_loop x3 / register_oneshot x2 / add_provider x2）、async 事件循环
+  与关闭序列改注册表口径、依赖图补 backend_scheduler/scheduling、数据流
+  2s 口径与 GPU 落库节流（D2）、配置流补 RuntimeConfigManager 事务化。
+- **DATA_RELIABILITY.md**：新增「新鲜度与任务可观测」节（LM.fresh 口径 +
+  /api/scheduler/audit 五态 + provider 回退）；GPU 统计补落库节流（D2）；
+  数据文件清单补 perf 三表；导出 preset（B5）与 perf 保留期（B12）条目。
+- **UI_TERMINOLOGY.md**：1.5.0 新增术语段——监测提醒区块（含「还有 N 项
+  提醒」「查看监测历史 →」）、数据新鲜度六态徽标（LM.fresh 3x/10x 口径）、
+  TTFT/ITL/E2E 与延迟趋势图（ITL 估计分布标注）、能耗趋势、设置保存
+  Toast 生效分类文案。
+
+### 验证
+- 全量 unittest 回归：**986 用例 OK**（1.4.2 基线 907 → 新增 79）。
+- `scripts/ui_audit_150.py`（阶段三~六巡检）：**40/40 通过**——调度器
+  audit 五态、新鲜度字段、attention 区块三断言（G1-G3）、能耗趋势图
+  canvas（H1-H2）、LM.poll 页面分区一致性（I1）、perfAuto 保留筛选
+  （D1-D3）、usageFreshness 徽标（E1-E2）、零 console 错误。
+- `scripts/ui_audit.py check`：9 页 × 5 视口 + 断点三元组，
+  **page-fails 0 / console-errors 0**，与 v1.4.2 基线零回归
+  （artifacts/ui-150-phase6/diagnostics/check-report.json）。
+- 性能：阶段一基线脚本同口径重测（16 端点 × 15 轮）——
+  /api/perf/stats p50 81.5→27.2ms（D4 短 TTL 缓存 + 写版本号失效）；
+  其余端点耗时差异由 DB 数据量增长主导（运行时长大于基线时点），
+  无代码级劣化；GZip 中间件（minimum_size=1024）对 >1KB 响应生效。
 
 ## [1.4.2] - 2026-12-16
 

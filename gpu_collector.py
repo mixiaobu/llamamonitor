@@ -51,7 +51,7 @@ logger = logging.getLogger("llamamonitor.gpu")
 # 否则 unknown（短断档无法区分原因）
 SLEEP_HINT_SECONDS = 300.0
 
-# Windows：启动 nvidia-smi 等 console 子进程时加 CREATE_NO_WINDOW，避免每轮（默认 5s）
+# Windows：启动 nvidia-smi 等 console 子进程时加 CREATE_NO_WINDOW，避免每轮（默认 2s）
 # 弹一个控制台窗口闪一下（UI 层可见的"终端框闪烁"）。非 Windows 平台该 flag 不存在，
 # 传 0 即无副作用（asyncio 在非 Windows 上忽略 creationflags）。
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
@@ -97,7 +97,7 @@ NVSMI_STATIC_QUERY = [
 ]
 STATIC_QUERY_INTERVAL = 300.0
 
-# slow query 周期（秒）：ECC/Remapped Rows 是低频指标，绝不随 fast query 每 5s 查询
+# slow query 周期（秒）：ECC/Remapped Rows 是低频指标，绝不随 fast query 每 2s 查询
 SLOW_QUERY_INTERVAL = 60.0
 
 # ECC 健康事件（§64-66）：可纠正/不可纠正错误计数、退役页相对上次**增加**时
@@ -475,7 +475,7 @@ class GpuCollector:
     - poll_once()：一次 发现 nvidia-smi -> 调用 -> 解析 -> 能量积分 -> 落库；
       任何失败都把 available 置 false，不抛异常；
     - 状态转换日志：available 翻转时才写（WARNING 不可用 / INFO 恢复），
-      没有 nvidia-smi 的机器只会在状态翻转瞬间各记一条，不会每 5 秒刷屏；
+      没有 nvidia-smi 的机器只会在状态翻转瞬间各记一条，不会每 2 秒刷屏；
     - runner 可注入（测试用）：async callable(args: list[str]) -> (exit_code, stdout)。
     """
 
@@ -502,6 +502,10 @@ class GpuCollector:
         # uuid -> (上次采样 wall, 上次采样 mono, 上次 power_w)：能量梯形积分用
         # （Phase 11：能量 Δt 用 monotonic；进程重启后首个采样不积分，误差 <= 一个采样周期）
         self._prev: dict[str, tuple[float, float, float | None]] = {}
+        # 1.5.0 D2：落库节流（与 system_collector 同模式）——每 history_interval_seconds
+        # 写一条；未到期轮次的能量按 (uuid, 自然日) 累积进 _pending_energy，不丢失
+        self._last_db_write: float | None = None
+        self._pending_energy: dict[str, dict[str, float]] = {}
         # ---- 1.1 slow health 查询状态（ECC/Retired/Remapped/进程，60s 周期）----
         self._last_slow_mono: float | None = None
         self._last_slow_wall: float | None = None
@@ -524,7 +528,7 @@ class GpuCollector:
         """
         配置热生效（RuntimeConfigManager 提交成功后通知）。
 
-        GpuCollector 活读 self.config.gpu.*（轮询间隔/保留/设备过滤），
+        GpuCollector 活读 self.config.gpu.*（轮询间隔/落库间隔/保留/设备过滤），
         段对象已在共享 AppConfig 上原地替换；这里仅重绑 config 引用
         （测试注入场景下 subscriber 与 loaded.config 可能不是同一对象）。
         gpu.enabled 属重启类（循环启动期决定），无需在此处理。
@@ -681,14 +685,27 @@ class GpuCollector:
             # 下轮重算完整 delta"的语义不一致）。
             prev_energy_state = {s.uuid: self._prev.get(s.uuid) for s in snaps}
             energies = self.energy_deltas(snaps, mono=self.clock.monotonic())
-            if self.db is not None:
+            # 1.5.0 D2：本轮能量并入 pending（按 uuid+自然日合并；跨午夜段已在
+            # energy_deltas 内分割），到期才落库——跳过轮次的能量不丢失。
+            pending_snapshot = {u: dict(v) for u, v in self._pending_energy.items() if v}
+            for uuid_, per_date in energies.items():
+                for d_, wh in per_date.items():
+                    if wh:
+                        pd = self._pending_energy.setdefault(uuid_, {})
+                        pd[d_] = pd.get(d_, 0.0) + wh
+            now_wall = snaps[0].timestamp
+            interval = self.config.gpu.history_interval_seconds
+            due = (self._last_db_write is None) or (now_wall - self._last_db_write >= interval)
+            if self.db is not None and due:
                 try:
                     self.db.save_gpu_samples(
                         snaps,
-                        energy_wh=energies,
-                        now=snaps[0].timestamp,
+                        energy_wh=dict(self._pending_energy),
+                        now=now_wall,
                         retention_seconds=self.config.gpu.history_retention_hours * 3600,
                     )
+                    self._last_db_write = now_wall
+                    self._pending_energy = {}
                 except Exception as exc:
                     logger.warning("GPU 数据库写入失败，本轮跳过落盘: %r", exc)
                     for s in snaps:
@@ -697,6 +714,7 @@ class GpuCollector:
                             self._prev.pop(s.uuid, None)
                         else:
                             self._prev[s.uuid] = old
+                    self._pending_energy = pending_snapshot
             self.last_update = snaps[0].timestamp
         self._set_available(True, None)
         return snaps
@@ -892,21 +910,15 @@ class GpuCollector:
         self.available = new_state
         self.unavailable_reason = None if ok else reason
 
-    async def run(self) -> None:
-        """常驻循环：每 poll_interval_seconds 一轮，自身永不退出。"""
-        while True:
-            try:
-                await self.poll_once()
-            except Exception as exc:  # 双保险（poll_once 已捕获一切）
-                logger.warning("GPU 采集轮错误: %r", exc)
-            await asyncio.sleep(self.config.gpu.poll_interval_seconds)
+    # 1.5.0 A15：GpuCollector.run() 已删除——全仓无调用者（server 经调度器任务
+    # 驱动 poll_once）。
 
 
 async def _default_runner(args: list[str], timeout: float) -> tuple[int, str]:
     """默认 runner：asyncio.create_subprocess_exec + 超时 kill（不用 shell）。
 
     creationflags=_NO_WINDOW：Windows 下不弹控制台窗口（nvidia-smi 是 console 程序，
-    GPU 轮询每 5s 一次，不隐藏就会闪一下）。"""
+    GPU 轮询每 2s 一次，不隐藏就会闪一下）。"""
     proc = await asyncio.create_subprocess_exec(
         *args,
         stdout=asyncio.subprocess.PIPE,

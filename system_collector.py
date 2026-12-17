@@ -689,24 +689,8 @@ class SystemCollector:
         date = _local_date(self.clock.now())
         return self._cpu_energy_today.get(date, 0.0)
 
-    async def run(self) -> None:
-        """常驻采集循环（每 poll_interval_seconds 一轮）；与 llama/GPU 独立。"""
-        # 启动：warmup CPU + 读库存
-        try:
-            _safe(psutil.cpu_percent, interval=None)  # warmup
-            self._cpu_warmed = True
-            self.inventory = self.read_inventory()
-        except Exception as exc:
-            logger.warning("系统监控启动初始化失败: %r", exc)
-        import asyncio
-        self._record_event("system_monitor_start", "info")
-        while True:
-            try:
-                self.poll_once()
-            except Exception as exc:
-                logger.warning("系统采集轮错误: %r", exc)
-                self._set_available(False)
-            await asyncio.sleep(self.config.system.poll_interval_seconds)
+    # 1.5.0 A15：SystemCollector.run() 已删除——全仓无调用者。启动库存在 server
+    # lifespan（system.read_inventory）加载；CPU warmup 在 poll_once 采样路径完成。
 
     def apply_config_update(self, new_cfg: "AppConfig", changed: list[str]) -> None:
         """

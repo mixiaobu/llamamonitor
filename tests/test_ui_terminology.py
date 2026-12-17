@@ -699,5 +699,81 @@ class Phase4Batch4ContractTests(unittest.TestCase):
         self.assertIn("_uptime(d.uptime_seconds)", self.system)
 
 
+class Phase5Batch5ContractTests(unittest.TestCase):
+    """1.5.0 阶段五批5回归防护：D2 GPU 落库节流 / D3 GZip / D4 perf-stats 缓存 /
+    A13-A17 死代码清理 / A18-A20 端点清理与更新检查周期化。
+    静态断言（与本文件既有风格一致）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = STATIC.parent
+        cls.server = (cls.root / "server.py").read_text(encoding="utf-8")
+        cls.gpu = (cls.root / "gpu_collector.py").read_text(encoding="utf-8")
+        cls.collector = (cls.root / "collector.py").read_text(encoding="utf-8")
+        cls.strata = (cls.root / "strata_collector.py").read_text(encoding="utf-8")
+        cls.system = (cls.root / "system_collector.py").read_text(encoding="utf-8")
+        cls.hsp = (cls.root / "hardware_sensor_provider.py").read_text(encoding="utf-8")
+        cls.config = (cls.root / "config.py").read_text(encoding="utf-8")
+        cls.app = (STATIC / "js" / "app.js").read_text(encoding="utf-8")
+        cls.settings = (STATIC / "js" / "settings.js").read_text(encoding="utf-8")
+        cls.html = (STATIC / "index.html").read_text(encoding="utf-8")
+
+    def test_d2_gpu_write_throttle_config(self):
+        # D2：GPU 历史写入间隔配置面（dataclass/默认/校验回显/设置 UI）
+        self.assertIn("history_interval_seconds: float = 2.0", self.config)
+        self.assertIn('"history_interval_seconds": 2,', self.config)
+        self.assertIn('"history_interval_seconds": cfg.gpu.history_interval_seconds,', self.server)
+        self.assertIn('id="setGpuHistory"', self.html)
+        self.assertIn('history_interval_seconds: num("setGpuHistory"),', self.settings)
+        self.assertIn('setGpuHistory: { g: "gpu", k: "history_interval_seconds" }', self.settings)
+
+    def test_d2_gpu_collector_throttle_runtime(self):
+        # D2：落库节流运行时——能量并入 pending + 到期才写 + 失败回滚 pending
+        self.assertIn("self._pending_energy: dict[str, dict[str, float]] = {}", self.gpu)
+        self.assertIn("due = (self._last_db_write is None)", self.gpu)
+        self.assertIn("self._pending_energy = pending_snapshot", self.gpu)
+
+    def test_d3_gzip_middleware(self):
+        # D3：GZip 压缩（大 JSON 响应；>=1KB 才压缩）
+        self.assertIn("from starlette.middleware.gzip import GZipMiddleware", self.server)
+        self.assertIn("app.add_middleware(GZipMiddleware, minimum_size=1024)", self.server)
+
+    def test_d4_perf_stats_cache(self):
+        # D4：/api/perf/stats 5s TTL + 写版本失效（_perf_write_version）
+        self.assertIn("_PERF_STATS_CACHE_TTL_S = 5.0", self.server)
+        self.assertIn("_perf_write_version", self.server)
+
+    def test_a13_a14_collector_dead_fields_removed(self):
+        # A13：TokenCollector 的 _cold_tasks/_cold_inflight 死声明删除；
+        # A14：strata 启动补采纳入 _cold_tasks 跟踪（同名字段在 strata 仍活跃）
+        self.assertNotIn("self._cold_inflight", self.collector)
+        self.assertIn("self._cold_inflight", self.strata)
+        self.assertIn("self._cold_tasks.append(", self.strata)
+
+    def test_a15_dead_run_loops_removed(self):
+        # A15：SystemCollector/GpuCollector 的 run() 常驻循环删除（全仓无调用者）
+        self.assertNotIn("async def run(self)", self.system)
+        self.assertNotIn("async def run(self)", self.gpu)
+        self.assertIn("await _system_work()", self.server)
+
+    def test_a16_provider_noop_guard_removed(self):
+        # A16：_set_state 历史空守卫与 force 参数删除（force 从未改变行为）
+        self.assertNotIn("force: bool = False", self.hsp)
+        self.assertNotIn('self._set_state("unavailable", force=True)', self.hsp)
+
+    def test_a17_app_js_dead_writes_removed(self):
+        # A17：app.js 的 ovKvCache/dqOpenGap 死写入删除（index.html 无对应 id）
+        self.assertNotIn("ovKvCache", self.app)
+        self.assertNotIn("dqOpenGap", self.app)
+        self.assertNotIn("ovKvCache", self.html)
+
+    def test_a18_a19_a20_endpoints_and_update_check(self):
+        # A18/A19：/api/strata/uptime 与 /api/range-stats 端点删除；
+        # A20：自动更新检查周期化（60s 小步休眠，热改快速生效）
+        self.assertNotIn('@app.get("/api/strata/uptime")', self.server)
+        self.assertNotIn('@app.get("/api/range-stats")', self.server)
+        self.assertIn("await asyncio.sleep(60.0)", self.server)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,9 @@
 
 > Phase 14 产物。目的：明确**谁创建资源、谁负责关闭、谁依赖谁**，供审计对照。
 > 与代码逐行一致（1.1.1 基线；1.1 新增 System / llama Runtime / HardwareSensorBridge
-> 采集，任务清单随之更新）；任何架构变化必须同步本文档。
+> 采集，任务清单随之更新；**1.5.0**：任务注册表 backend_scheduler、polling.js v2
+> 页面级调度、统一新鲜度（LM.fresh / /api/scheduler/audit）、RuntimeConfigManager
+> 事务化热配置、查询增量化（D1-D7））；任何架构变化必须同步本文档。
 
 ## 1. 总览
 
@@ -34,10 +36,13 @@ LlamaMonitor.exe（或 python desktop.py）
    │       │   3. collector.collect_once()（首采，建 baseline）
    │       │   4. gpu.poll_once()（如启用）
    │       │   5. sensors.start()（HardwareSensorBridge 监督线程，非 asyncio task）
-   │       │   6. create_task x6（1.1 起，均为独立 asyncio task）：
-   │       │      _periodic（llama 采集）/ _system_periodic（System，启用时）/
-   │       │      runtime.run()（llama Runtime，存在时）/ _gpu_periodic（GPU 启用时）/
-   │       │      _backup_periodic（自动备份启用时）/ _update_auto_check（一次性）
+    │       │   6. 任务调度（1.5.0：backend_scheduler.BackendScheduler 注册表，server.py:874）：
+    │       │      start_loop x3：system-poll / gpu-poll（GPU 启用时）/ backup-check（备份启用时）；
+    │       │      register_oneshot x2：collector-supervisor / update-auto-check（60s 小步循环，A20）；
+    │       │      add_provider x2：collector.public_scheds / runtime.public_scheds——组件
+    │       │      DeadlineScheduler（llama-hot/llama-warm 采集、Strata hot/warm/telemetry 等）
+    │       │      纳入统一审计；/api/scheduler/audit 暴露各任务
+    │       │      interval/last_run_at/runs/last_error/staleness（五态）
    │       ├─ FastAPI 路由（同步 handler 在线程池 / async handler 在事件循环）
    │       └─ lifespan 关闭（should_exit 触发）：
    │           cancel+await 全部任务 -> sensors.stop() -> collector.shutdown()
@@ -96,10 +101,11 @@ LlamaMonitor.exe（或 python desktop.py）
 ## 3. async 事件循环（唯一）
 
 - 全应用**只有一个 asyncio 事件循环**：uvicorn 线程内。
-- 长期任务 4 个（§基线 8 节清单），全部被持有（`app.state` / 实例属性 / 闭包局部），
-  lifespan 关闭逐个 `cancel()` + `await`（捕 `CancelledError`）。
-- GPU/备份/更新检查循环各自 `while True` + 先睡后做；异常在循环内捕获记日志，
-  任务不因单轮异常死亡。
+- 长期任务由 `BackendScheduler` 注册表（1.5.0；`app.state.scheduler`）与 provider
+  引用集中持有，lifespan 关闭逐个 `cancel()` + `await`（捕 `CancelledError`）。
+- 各循环任务为 `DeadlineScheduler` 驱动（deadline 制，每轮记录 `last_run_at`；
+  provider 自跑任务的 staleness/runs 由注册表回退读组件自身）；异常在循环内
+  捕获记日志，任务不因单轮异常死亡；更新检查为 60s 小步循环（A20）。
 - 同步阻塞工作（备份 I/O）走 `asyncio.to_thread`，不占事件循环。
 
 ## 4. 线程安全现状与风险注记（审计输入）
@@ -118,8 +124,9 @@ LlamaMonitor.exe（或 python desktop.py）
 
 ```
 desktop.py ──> config / db / server / tray_manager / windows_integration / app_lifecycle / update_service
-server.py  ──> collector / gpu_collector / backup / db / update_service / app_lifecycle
-collector.py ──> metrics_parser / stats / clock / db / httpx
+server.py  ──> collector / gpu_collector / backup / db / update_service / app_lifecycle / backend_scheduler
+backend_scheduler.py ──> scheduling（ScheduledTask / DeadlineScheduler）
+collector.py ──> metrics_parser / stats / clock / db / httpx / scheduling
 gpu_collector.py ──> db / httpx(无) / asyncio.subprocess
 backup.py ──> sqlite3 / db(元数据)
 update_service.py ──> update_manifest / update_keys / httpx / db(事件)
@@ -145,7 +152,7 @@ Mutex -> Lifecycle/Dispatcher/Listeners -> DB(对象) -> Collector/GPU(对象)
 ```
 1. 托盘 stop()（icon.stop + join 3s/1s）
 2. stop_uvicorn：should_exit=True -> lifespan 关闭
-   （cancel 4 任务 -> collector.shutdown 落缺口 -> aclose HTTP
+   （cancel 注册表全部任务 -> collector.shutdown 落缺口 -> aclose HTTP
     -> checkpoint PASSIVE -> db.close）；join 8s 超时 WARNING
 3. 窗口 destroy()（解除 webview.start() 阻塞）
 4. UiCommandDispatcher.stop()（哨兵 + join 3s）
@@ -166,7 +173,7 @@ Shutdown Event（安装器/--shutdown-existing）、Ctrl+C。
   由 SQLite 自身回放。
 - 采集 baseline 在 `state` 表：monitor 重启不丢（monitor_restart 缺口检测）。
 
-## 7. 数据流（每轮 5s）
+## 7. 数据流（每轮 2s，collector.poll_interval_seconds；1.5.0 起默认 2s）
 
 ```
 llama-server /metrics --(httpx keep-alive)--> parse_metrics
@@ -180,7 +187,8 @@ llama-server /metrics --(httpx keep-alive)--> parse_metrics
   -> last_snapshot 更新 -> _refresh_app_state（托盘/API 复用）
 
 GPU 每轮（独立周期）：nvidia-smi（3s 超时）-> parse -> 能量积分（monotonic
-间隔 + 跨零点拆分）-> gpu_samples + gpu_daily（单事务）
+间隔 + 跨零点拆分）-> gpu_samples + gpu_daily（单事务；1.5.0 D2：落库按
+gpu.history_interval_seconds（默认 2s）累积，积分按 (uuid, date) 合并）
 ```
 
 ## 8. 配置流
@@ -191,4 +199,7 @@ config.json（%LOCALAPPDATA%\LlamaMonitor）
   -> apply_overrides（--url/--db/--interval CLI 覆盖）
   -> AppConfig（不可变语义的 dataclass 树，运行时不被改）
   写回仅发生在 Settings API 保存（temp+flush+fsync+os.replace）。
+  1.5.0：PUT /api/config 经 RuntimeConfigManager 事务化（校验 -> 准备 -> 应用 ->
+  持久化 -> 确认；任一环节失败整体回滚，内存与磁盘配置均不变）；响应按
+  hot_applied / frontend_applied / restart_fields 三分类（CHANGELOG 1.5.0 阶段二）。
 ```

@@ -59,3 +59,5 @@ update-keys/
 
 # 1.5.0£º½×¶ÎÒ»Éó¼Æ»ùÏßÊı¾İ£¨²âÊÔ/UI Ñ²¼ì/API ÑÓ³Ù JSON Êä³ö£¬»ã×ÜÒÑ²¢Èë docs/AUDIT_1.5.0.md£©
 artifacts/ui-150-baseline/
+# 1.5.0ï¼šé˜¶æ®µå…­å·¡æ£€çš„è¯Šæ–­å­ç›®å½•ï¼ˆcheck-report.json å¯å†ç”Ÿï¼›ç»“æœ JSON ä¸è¯æ®æˆªå›¾è¿›ä»“åº“ï¼‰
+artifacts/ui-150-phase6/diagnostics/

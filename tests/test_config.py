@@ -207,6 +207,38 @@ class ConfigFileTests(unittest.TestCase):
         self.assertIn("system", cfgmod.DEFAULT_CONFIG)
         self.assertIn("advanced_sensors", cfgmod.DEFAULT_CONFIG["system"])
 
+    # 1.5.0 D2：gpu 段历史写入间隔 —— 默认 / 覆盖 / 非法回退 / DEFAULT_CONFIG 合并
+    def test_gpu_section_history_interval_defaults(self):
+        self.cfg_file.write_text(json.dumps({"llama_server": {"url": "http://127.0.0.1:9"}}), encoding="utf-8")
+        loaded = cfgmod.load_config(self.cfg_file)
+        cfg = loaded.config.gpu
+        self.assertEqual(cfg.poll_interval_seconds, 2.0)
+        self.assertEqual(cfg.history_interval_seconds, 2.0)
+        self.assertEqual(cfg.history_retention_hours, 48.0)
+
+    def test_gpu_section_history_interval_user_value(self):
+        self.cfg_file.write_text(json.dumps({
+            "llama_server": {"url": "http://127.0.0.1:9"},
+            "gpu": {"history_interval_seconds": 15},
+        }), encoding="utf-8")
+        loaded = cfgmod.load_config(self.cfg_file)
+        self.assertFalse(loaded.has_errors)
+        self.assertEqual(loaded.config.gpu.history_interval_seconds, 15.0)
+
+    def test_gpu_section_history_interval_invalid_falls_back(self):
+        self.cfg_file.write_text(json.dumps({
+            "llama_server": {"url": "http://127.0.0.1:9"},
+            "gpu": {"history_interval_seconds": 0},
+        }), encoding="utf-8")
+        loaded = cfgmod.load_config(self.cfg_file)
+        self.assertTrue(loaded.has_errors)
+        self.assertEqual(loaded.config.gpu.history_interval_seconds, 2.0)
+
+    def test_gpu_section_default_merge_present_in_default_config(self):
+        # DEFAULT_CONFIG 必须含 gpu.history_interval_seconds（Reset to Defaults 依赖）
+        self.assertIn("gpu", cfgmod.DEFAULT_CONFIG)
+        self.assertIn("history_interval_seconds", cfgmod.DEFAULT_CONFIG["gpu"])
+
     def test_unknown_keys_kept_and_warned(self):
         # 未知字段：保留、告警、不致命
         self.cfg_file.write_text(json.dumps({"future_feature": 1, "web": {"host": "127.0.0.1", "future": 2}}), encoding="utf-8")

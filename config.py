@@ -127,6 +127,7 @@ class PerfConfig:
 class GpuConfig:
     enabled: bool = True
     poll_interval_seconds: float = 2.0        # 1 ~ 3600（1.2 起默认 2s 全链路实时）
+    history_interval_seconds: float = 2.0     # 1 ~ 3600（gpu_samples 落库间隔；1.5.0 D2，与 system 同模式）
     history_retention_hours: float = 48.0     # 1 ~ 8760（gpu_samples 保留时长）
     device_uuids: list = field(default_factory=list)  # 空 = 监控所有检测到的 NVIDIA GPU
 
@@ -250,6 +251,7 @@ DEFAULT_CONFIG: dict = {
     "gpu": {
         "enabled": True,
         "poll_interval_seconds": 2,
+        "history_interval_seconds": 2,
         "history_retention_hours": 48,
         "device_uuids": [],
     },
@@ -488,6 +490,10 @@ def _build_app_config(merged: dict) -> tuple[AppConfig, list[str]]:
         enabled=_check("gpu", "enabled", gpu_sec.get("enabled"), lambda v: isinstance(v, bool), bool, True),
         poll_interval_seconds=_check(
             "gpu", "poll_interval_seconds", gpu_sec.get("poll_interval_seconds"),
+            lambda v: _in_range(v, 1, 3600), float, 2.0,
+        ),
+        history_interval_seconds=_check(
+            "gpu", "history_interval_seconds", gpu_sec.get("history_interval_seconds"),
             lambda v: _in_range(v, 1, 3600), float, 2.0,
         ),
         history_retention_hours=_check(

@@ -101,15 +101,18 @@ CURRENT_SCHEMA_VERSION = 11
 # live_samples 默认保留时长：48 小时（实际值来自配置 collector.live_retention_hours）
 LIVE_SAMPLE_RETENTION_SECONDS = 48 * 3600
 
-# PERF：live_samples **全量**（hours=None）读取的短 TTL 缓存窗口（秒）。
-# /api/daily、/api/usage-summary、/api/today-hourly 都在 async 事件循环里同步加载全量
-# live（48h 保留，长期运行可达十万行）并逐行 dict 物化——单次约 1s。「进入用量页」
-# 会一次并发触发这三个端点，串行阻塞事件循环数秒 -> 使用汇总卡长时间显示 "--"。
-# 短 TTL 让同一轮突发共享一次全量加载；任何 live 写入都会立即失效缓存（见
-# _invalidate_live_cache），因此 TTL 只是突发内的去重窗口，不会读到过期新样本。
-# 3.0s 足够覆盖一次突发（前端轮询最小间隔 1s + 突发内并发），又不至于让带时间戳
-# 的全量读取（小时桶等）明显滞后于下一轮采样（采集间隔 5s）。
-LIVE_ALL_CACHE_TTL_SECONDS = 3.0
+# PERF：live_samples **全量**（hours=None）读取缓存——增量追加（1.5.0 D5）。
+# /api/daily、/api/usage-summary、/api/today-hourly 都在 async 事件循环里同步加载
+# 全量 live（48h 保留，长期运行可达十万行）并逐行 dict 物化——单次约 1s。旧设计
+# 每次 live 写入（apply_sample 每 2s 一次）都整体失效缓存，失效后的首次读取必然
+# 重付全量加载。现行设计：缓存记录已加载的最大 rowid，命中时只增量追加
+# rowid > 水位的行（索引扫描，通常 0 行）；仅首次访问或 clear/reset 后整体重载。
+# 详见 get_live_samples / _invalidate_live_cache。
+
+# D7（1.5.0）：内联保留清理（live/gpu/system 三表）的最小执行间隔（秒）——
+# 清理是全表范围 DELETE，每 2s 写入都跑一遍纯浪费；时间门控后最坏情况是
+# 保留边界样本多滞留 5 分钟（daily 聚合与 UI 窗口查询不受影响）。
+_PRUNE_MIN_INTERVAL_SECONDS = 300.0
 
 # live_samples 的列（不含自增 id），也是 apply_sample 的 live_row 必须提供的键
 LIVE_SAMPLE_COLUMNS = (
@@ -285,7 +288,7 @@ CREATE TABLE IF NOT EXISTS app_state (
 """
 
 # 1.1.0（schema v5）：System & Hardware Telemetry。
-# system_samples：系统实时采样（默认 5s 一条，保留 48h 可配置）。
+# system_samples：系统实时采样（默认 2s 一条，保留 48h 可配置）。
 # 只存核心数值列——**不**把动态主板/风扇/存储传感器每 5s 全塞进来
 # （高级传感器是 realtime + 短历史，见 system_collector）。
 # 所有高级字段可空（None = 该传感器不可用，绝不存 0 冒充）。
@@ -783,15 +786,20 @@ class Database:
         self._health = DB_HEALTH_HEALTHY
         self._health_detail: str | None = None
         self.journal_mode: str | None = None  # 实际 journal_mode（不假设 WAL 一定成功）
-        # PERF：live_samples **全量**（hours=None）读取缓存。
-        # /api/daily、/api/usage-summary、/api/today-hourly 都在 async 事件循环里
-        # 同步加载全量 live（48h 保留，长期运行可达十万行）并逐行 dict 物化——单次约 1s，
-        # 而「进入用量页」会一次并发触发这三个端点，串行阻塞事件循环数秒 -> 使用汇总卡
-        # 长时间显示 "--"。此处对 hours=None 加短 TTL 缓存，让同一轮突发**共享一次**全量
-        # 加载；任何 live 写入（apply_sample / 清空 / 重置）都会失效缓存，因此不会读到
-        # 过期的新样本。仅缓存 hours=None（小时桶/最近 N 小时走带 WHERE 的查询，不缓存）。
+        # PERF（1.5.0 D5）：live_samples **全量**（hours=None）增量缓存。
+        # _live_all_cache 为物化结果（timestamp 升序）；_live_cache_rowid 为已加载的
+        # 最大 rowid（增量水位）。get_live_samples(hours=None)：未缓存时全量加载；
+        # 命中时只追加 rowid > 水位的行（索引扫描，通常 0 行）。apply_sample 的写入
+        # 不再失效缓存；仅 clear/reset 失效水位（见 _invalidate_live_cache）。
         self._live_all_cache: list[dict] | None = None
-        self._live_all_cache_at: float = 0.0
+        self._live_cache_rowid: int = -1
+        # D7：内联保留清理上次执行时刻（每表独立）；至多每 _PRUNE_MIN_INTERVAL_SECONDS 一次
+        self._live_prune_at: float = 0.0
+        self._gpu_prune_at: float = 0.0
+        self._system_prune_at: float = 0.0
+        # D4：perf 写入版本号——perf_requests / 配置档案 / 配置事件 / perf 清理写入
+        # 成功后递增；/api/perf/stats 按（参数, 版本）缓存，写入即失效。
+        self._perf_write_version: int = 0
 
     @property
     def health(self) -> str:
@@ -1129,6 +1137,39 @@ class Database:
         rows = conn.execute("SELECT metric_name, value FROM state").fetchall()
         return {row["metric_name"]: row["value"] for row in rows}
 
+    def get_summary_aggregates(self, today_str: str, month_key: str) -> dict:
+        """
+        1.5.0 D6：一条 SQL 条件聚合给出 /api/summary 的今日/本月/累计 Token 和。
+
+        替代旧实现「全量物化 daily_usage 行再在 Python 里三次求和」——
+        /api/summary 每轮轮询都取，长期运行后行数随使用年限线性增长。
+        归属规则与旧实现完全同源：today = date 等值、本月 = 'YYYY-MM' 前缀
+        （'YYYY-MM-DD' 日期下等价 LIKE 'YYYY-MM-%'）、累计 = 全表；NULL 按 0
+        （与旧实现 `or 0` 一致）。
+        返回 {"today"|"month"|"total": {prompt_tokens, cached_tokens, output_tokens}}。
+        """
+        conn = self._connect()
+        row = conn.execute(
+            "SELECT COALESCE(SUM(CASE WHEN date = ? THEN prompt_tokens END), 0), "
+            "COALESCE(SUM(CASE WHEN date = ? THEN cached_tokens END), 0), "
+            "COALESCE(SUM(CASE WHEN date = ? THEN output_tokens END), 0), "
+            "COALESCE(SUM(CASE WHEN date LIKE ? THEN prompt_tokens END), 0), "
+            "COALESCE(SUM(CASE WHEN date LIKE ? THEN cached_tokens END), 0), "
+            "COALESCE(SUM(CASE WHEN date LIKE ? THEN output_tokens END), 0), "
+            "COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(cached_tokens), 0), "
+            "COALESCE(SUM(output_tokens), 0) FROM daily_usage",
+            (today_str, today_str, today_str,
+             month_key + "-%", month_key + "-%", month_key + "-%"),
+        ).fetchone()
+        return {
+            "today": {"prompt_tokens": row[0], "cached_tokens": row[1],
+                      "output_tokens": row[2]},
+            "month": {"prompt_tokens": row[3], "cached_tokens": row[4],
+                      "output_tokens": row[5]},
+            "total": {"prompt_tokens": row[6], "cached_tokens": row[7],
+                      "output_tokens": row[8]},
+        }
+
     def get_daily_usage(self, days: int | None = None) -> list[dict]:
         """按日期升序返回每日汇总；days=N 时只取最近 N 天。"""
         conn = self._connect()
@@ -1169,9 +1210,14 @@ class Database:
         return [dict(row) for row in rows]
 
     def _invalidate_live_cache(self) -> None:
-        """live 写入后失效全量缓存，保证下一次 hours=None 读取重新加载（不读旧数据）。"""
+        """
+        重置全量缓存（clear/reset 等整表删除后调用——rowid 水位失效）。
+
+        1.5.0 D5：apply_sample 不再调用——新行经 rowid 水位增量追加；内联保留
+        清理（只删头部过期行）由 apply_sample 提交后的缓存头部裁剪处理。
+        """
         self._live_all_cache = None
-        self._live_all_cache_at = 0.0
+        self._live_cache_rowid = -1
 
     def get_live_samples(self, hours: float | None = 48.0) -> list[dict]:
         """
@@ -1179,27 +1225,64 @@ class Database:
 
         hours=None 返回全部行；否则只返回最近 hours 小时内（基于系统当前时间）。
 
-        hours=None 走短 TTL 缓存（LIVE_ALL_CACHE_TTL_SECONDS）：同一轮突发（进入
-        用量页并发触发 /api/daily、/api/usage-summary、/api/today-hourly）共享一次
-        全量加载，避免各自同步物化十万行 live 串行阻塞事件循环。缓存对新样本保守
-        失效——任何 live 写入都会立即清空（_invalidate_live_cache），TTL 只是突发
-        内的去重窗口。hours 为具体值时走带 WHERE 的查询（最近 N 小时），不缓存。
+        hours=None 走增量缓存（1.5.0 D5）：首次访问全量加载；后续调用只按
+        rowid 水位增量追加新行（INSERT 的 rowid 单调递增，通常 0-1 行/次，索引
+        扫描），并返回**同一 list 对象**——突发读取（进入用量页并发触发
+        /api/daily、/api/usage-summary、/api/today-hourly）共享一次物化。
+        apply_sample 不再失效缓存；仅 clear/reset 失效水位（下次访问全量重载）。
+        hours 为具体值时走带 WHERE 的查询（最近 N 小时），不缓存。
         """
         if hours is None:
-            now = time.time()
-            cached = self._live_all_cache
-            if cached is not None and (now - self._live_all_cache_at) <= LIVE_ALL_CACHE_TTL_SECONDS:
-                return cached
             conn = self._connect()
-            rows = conn.execute("SELECT * FROM live_samples ORDER BY timestamp ASC").fetchall()
-            out = [dict(row) for row in rows]
-            self._live_all_cache = out
-            self._live_all_cache_at = now
-            return out
+            cached = self._live_all_cache
+            if cached is None:
+                rows = conn.execute(
+                    "SELECT * FROM live_samples ORDER BY timestamp ASC").fetchall()
+                out = [dict(row) for row in rows]
+                mx = conn.execute("SELECT MAX(rowid) FROM live_samples").fetchone()[0]
+                self._live_all_cache = out
+                self._live_cache_rowid = int(mx) if mx is not None else -1
+                return out
+            new_rows = conn.execute(
+                "SELECT * FROM live_samples WHERE rowid > ? ORDER BY rowid ASC",
+                (self._live_cache_rowid,),
+            ).fetchall()
+            if new_rows:
+                cached.extend(dict(row) for row in new_rows)
+                mx = conn.execute(
+                    "SELECT MAX(rowid) FROM live_samples").fetchone()[0]
+                self._live_cache_rowid = int(mx) if mx is not None else -1
+                # 新行通常 timestamp 递增；乱序回填（如手工插入旧样本）会破坏
+                # timestamp 升序契约——检测到违例即整体重排（正常路径 O(n) 扫描，
+                # 仍远小于旧设计的全量重载）
+                if any(cached[i]["timestamp"] < cached[i - 1]["timestamp"]
+                       for i in range(1, len(cached))):
+                    cached.sort(key=lambda s: s["timestamp"])
+            return cached
         conn = self._connect()
         rows = conn.execute(
             "SELECT * FROM live_samples WHERE timestamp >= ? ORDER BY timestamp ASC",
             (time.time() - hours * 3600,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_live_samples_day(self, date: str) -> list[dict]:
+        """
+        1.5.0 D1：指定自然日的 live_samples（timestamp 升序，SQL 范围扫描）。
+
+        日界与 daily_usage 归集同规则（本地 strptime -> timestamp()，次日界
+        timedelta(days=1)，DST 回拨日不漏）；走 idx_live_samples_timestamp
+        索引——/api/today-hourly 从「hours=None 全量取回再 Python 按日过滤」
+        改为只取当天行（物化量约减半，且不触碰 D5 全量缓存对象）。
+        """
+        start_dt = datetime.strptime(date, "%Y-%m-%d")
+        start_ts = start_dt.timestamp()
+        end_ts = (start_dt + timedelta(days=1)).timestamp()
+        conn = self._connect()
+        rows = conn.execute(
+            "SELECT * FROM live_samples WHERE timestamp >= ? AND timestamp < ? "
+            "ORDER BY timestamp ASC",
+            (start_ts, end_ts),
         ).fetchall()
         return [dict(row) for row in rows]
 
@@ -1295,7 +1378,12 @@ class Database:
         conn = self._connect()
         now = time.time() if now is None else now
 
+        # D7：本轮是否执行了保留清理（_do 内记录，事务成功后生效门控/裁剪缓存）
+        live_prune_deleted = 0
+        live_pruned_at: float | None = None
+
         def _do() -> None:
+            nonlocal live_prune_deleted, live_pruned_at
             with conn:  # 事务上下文：全部成功才提交，任一异常整体回滚
                 # 1) 更新 state（最后一次 Counter）
                 for name, value in state_values.items():
@@ -1351,11 +1439,16 @@ class Database:
                     + ")",
                     [live_row["timestamp"]] + [_num(live_row.get(col)) for col in LIVE_SAMPLE_COLUMNS],
                 )
-                # 4) 清理超过保留时长的 live_samples（时长来自配置）
-                conn.execute(
-                    "DELETE FROM live_samples WHERE timestamp < ?",
-                    (now - self.retention_seconds,),
-                )
+                # 4) 清理超过保留时长的 live_samples（时长来自配置；1.5.0 D7：
+                #    时间门控——至多每 _PRUNE_MIN_INTERVAL_SECONDS 一遍范围 DELETE，
+                #    旧实现每 2s 写入都跑）
+                if now >= self._live_prune_at:
+                    cur = conn.execute(
+                        "DELETE FROM live_samples WHERE timestamp < ?",
+                        (now - self.retention_seconds,),
+                    )
+                    live_prune_deleted = cur.rowcount
+                    live_pruned_at = now
                 # 5) 累加 per-position 接受数（当天行不存在时自动创建）
                 if position_increments:
                     for position, increment in position_increments.items():
@@ -1373,8 +1466,20 @@ class Database:
         # 下一轮从旧 baseline 重新计算完整 delta（不会丢、不会双计）
         with self._write_lock:
             self._tx_with_retry(_do, what="apply_sample")
-        # 新 live 样本已落盘 -> 失效全量缓存，下一次 hours=None 读取拿到含新样本的数据
-        self._invalidate_live_cache()
+        # 1.5.0 D5：不再整体失效缓存——新行由下一次 hours=None 读取按 rowid 水位
+        # 增量追加（见 get_live_samples）
+        if live_pruned_at is not None:
+            self._live_prune_at = live_pruned_at + _PRUNE_MIN_INTERVAL_SECONDS
+            # D7：有删除时同步裁剪缓存头部的过期行（缓存按 timestamp 升序，被删
+            # 行必在头部），无需等下次全量重载
+            if live_prune_deleted and self._live_all_cache is not None:
+                cutoff = now - self.retention_seconds
+                lst = self._live_all_cache
+                i = 0
+                while i < len(lst) and lst[i]["timestamp"] < cutoff:
+                    i += 1
+                if i:
+                    del lst[:i]
 
     # ---------- 事件 / 数据缺口 / 备份（Phase 11） ----------
 
@@ -1582,6 +1687,58 @@ class Database:
             "total_gap_seconds": row[1] or 0.0,
             "token_recoverable": bool(row[3]),
         }
+
+    def get_gap_stats_by_day(self, start_date: str, end_date: str) -> dict[str, dict]:
+        """
+        1.5.0 D1：多自然日缺口统计批量版——一条 SQL 取与 [start_date, end_date]
+        窗口相交的全部缺口，Python 按自然日归属。
+
+        归属规则与逐日 get_gap_stats(start_ts=None) 完全一致：缺口 [gs, ge] 计入
+        所有满足 start(D) <= ge 且 gs < end(D) 的自然日 D（DST 安全日界），即
+        D ∈ [local_date(gs), local_date(ge)]；无缺口日填零值（与逐日查询的
+        COALESCE 语义一致）。/api/daily、/api/usage-summary 由「逐日全表聚合」
+        改为整窗一次调用。
+        """
+        start_dt = datetime.strptime(start_date, "%Y-%m-%d")
+        end_dt = datetime.strptime(end_date, "%Y-%m-%d")
+        start_day = start_dt.timestamp()
+        end_day = (end_dt + timedelta(days=1)).timestamp()
+        conn = self._connect()
+        rows = conn.execute(
+            "SELECT start_timestamp, end_timestamp, duration_seconds, "
+            "possible_token_loss, token_recoverable FROM data_gaps "
+            "WHERE start_timestamp < ? AND end_timestamp >= ?",
+            (end_day, start_day),
+        ).fetchall()
+        stats: dict[str, dict] = {}
+        cur = start_dt
+        while cur <= end_dt:
+            stats[cur.strftime("%Y-%m-%d")] = {
+                "gap_count": 0,
+                "possible_token_loss": False,
+                "total_gap_seconds": 0.0,
+                "token_recoverable": True,
+            }
+            cur += timedelta(days=1)
+        for r in rows:
+            gs, ge, dur, ptl, trec = r[0], r[1], r[2], r[3], r[4]
+            first_d = local_date(gs)
+            last_d = local_date(ge)
+            if last_d < start_date or first_d > end_date:
+                continue
+            key = first_d if first_d > start_date else start_date
+            end_key = last_d if last_d < end_date else end_date
+            while key <= end_key:
+                e = stats[key]
+                e["gap_count"] += 1
+                e["total_gap_seconds"] += float(dur or 0.0)
+                if ptl:
+                    e["possible_token_loss"] = True
+                if not trec:
+                    e["token_recoverable"] = False
+                key = (datetime.strptime(key, "%Y-%m-%d")
+                       + timedelta(days=1)).strftime("%Y-%m-%d")
+        return stats
 
     def gap_stats_threadsafe(self, date: str) -> dict:
         """
@@ -1981,8 +2138,10 @@ class Database:
         conn = self._connect()
         now = time.time() if now is None else now
         energy = energy_wh or {}
+        gpu_pruned_at: float | None = None  # D7：本轮是否执行保留清理（提交后生效）
 
         def _do() -> None:
+            nonlocal gpu_pruned_at
             with conn:
                 for s in samples:
                     # 1.1 高级遥测列（v5）：getattr 兼容旧快照对象（无该属性 -> NULL）
@@ -2021,14 +2180,19 @@ class Database:
                     else:
                         energy_by_date = {}
                     self._accumulate_gpu_daily(conn, s, energy_by_date)
-                if retention_seconds:
+                # 1.5.0 D7：保留清理时间门控（至多每 _PRUNE_MIN_INTERVAL_SECONDS 一遍；
+                # 旧实现每次 save 都跑范围 DELETE）
+                if retention_seconds and now >= self._gpu_prune_at:
                     conn.execute(
                         "DELETE FROM gpu_samples WHERE timestamp < ?",
                         (now - retention_seconds,),
                     )
+                    gpu_pruned_at = now
 
         with self._write_lock:
             self._tx_with_retry(_do, what="save_gpu_samples")
+        if gpu_pruned_at is not None:
+            self._gpu_prune_at = gpu_pruned_at + _PRUNE_MIN_INTERVAL_SECONDS
 
     @staticmethod
     def _accumulate_gpu_daily(conn: sqlite3.Connection, s, energy_by_date: dict[str, float]) -> None:
@@ -2172,8 +2336,10 @@ class Database:
         date = local_date(now)
         cpu_energy_by_date = {d: float(v) for d, v in (cpu_energy_wh_by_date or {}).items() if v}
         cols = [c for c in sample if c != "timestamp"]
+        system_pruned_at: float | None = None  # D7：本轮是否执行保留清理（提交后生效）
 
         def _do() -> None:
+            nonlocal system_pruned_at
             with conn:
                 conn.execute(
                     "INSERT INTO system_samples(timestamp, "
@@ -2206,13 +2372,19 @@ class Database:
                             "ON CONFLICT(date) DO UPDATE SET cpu_energy_wh = cpu_energy_wh + excluded.cpu_energy_wh",
                             (d, _num(wh)),
                         )
-                conn.execute(
-                    "DELETE FROM system_samples WHERE timestamp < ?",
-                    (now - retention_seconds,),
-                )
+                # 1.5.0 D7：保留清理时间门控（至多每 _PRUNE_MIN_INTERVAL_SECONDS 一遍；
+                # 旧实现每次 save 都跑范围 DELETE）
+                if now >= self._system_prune_at:
+                    conn.execute(
+                        "DELETE FROM system_samples WHERE timestamp < ?",
+                        (now - retention_seconds,),
+                    )
+                    system_pruned_at = now
 
         with self._write_lock:
             self._tx_with_retry(_do, what="save_system_sample")
+        if system_pruned_at is not None:
+            self._system_prune_at = system_pruned_at + _PRUNE_MIN_INTERVAL_SECONDS
 
     @staticmethod
     def _accumulate_system_daily_gauges(conn: sqlite3.Connection, date: str, sample: dict) -> None:
@@ -2454,7 +2626,9 @@ class Database:
 
         try:
             with self._write_lock:
-                return self._tx_with_retry(_do, what="record_perf_config")
+                pid = self._tx_with_retry(_do, what="record_perf_config")
+            self._perf_write_version += 1  # 1.5.0 D4：写入 -> perf 统计缓存失效
+            return pid
         except Exception:
             logger.warning("写入 perf_config_profiles 失败（本轮配置档案丢弃）", exc_info=True)
             return None
@@ -2494,6 +2668,7 @@ class Database:
         try:
             with self._write_lock:
                 self._tx_with_retry(_do, what="update_perf_config_meta")
+            self._perf_write_version += 1  # 1.5.0 D4：档案名/备注变化 -> 统计缓存失效
         except Exception:
             logger.warning("更新 perf_config_profiles 元数据失败", exc_info=True)
 
@@ -2528,7 +2703,10 @@ class Database:
 
         try:
             with self._write_lock:
-                return bool(self._tx_with_retry(_do, what="record_perf_request"))
+                inserted = bool(self._tx_with_retry(_do, what="record_perf_request"))
+            if inserted:
+                self._perf_write_version += 1  # 1.5.0 D4：仅新插入失效（重复上报被 IGNORE）
+            return inserted
         except Exception:
             logger.warning("写入 perf_requests 失败（本轮请求记录丢弃）", exc_info=True)
             return False
@@ -2622,7 +2800,10 @@ class Database:
 
         try:
             with self._write_lock:
-                return int(self._tx_with_retry(_do, what="prune_perf_requests"))
+                deleted = int(self._tx_with_retry(_do, what="prune_perf_requests"))
+            if deleted:
+                self._perf_write_version += 1  # 1.5.0 D4：有删除才失效
+            return deleted
         except Exception:
             logger.warning("清理 perf_requests 失败（下轮重试）", exc_info=True)
             return 0
@@ -2639,7 +2820,10 @@ class Database:
 
         try:
             with self._write_lock:
-                return int(self._tx_with_retry(_do, what="prune_perf_config_events"))
+                deleted = int(self._tx_with_retry(_do, what="prune_perf_config_events"))
+            if deleted:
+                self._perf_write_version += 1  # 1.5.0 D4：有删除才失效
+            return deleted
         except Exception:
             logger.warning("清理 perf_config_events 失败（下轮重试）", exc_info=True)
             return 0
@@ -2662,7 +2846,10 @@ class Database:
 
         try:
             with self._write_lock:
-                return int(self._tx_with_retry(_do, what="prune_perf_config_profiles"))
+                deleted = int(self._tx_with_retry(_do, what="prune_perf_config_profiles"))
+            if deleted:
+                self._perf_write_version += 1  # 1.5.0 D4：有删除才失效
+            return deleted
         except Exception:
             logger.warning("清理 perf_config_profiles 失败（下轮重试）", exc_info=True)
             return 0
@@ -2687,7 +2874,10 @@ class Database:
 
         try:
             with self._write_lock:
-                return bool(self._tx_with_retry(_do, what="record_perf_config_event"))
+                ok = bool(self._tx_with_retry(_do, what="record_perf_config_event"))
+            if ok:
+                self._perf_write_version += 1  # 1.5.0 D4
+            return ok
         except Exception:
             logger.warning("写入 perf_config_events 失败（事件丢弃）", exc_info=True)
             return False

@@ -6,7 +6,7 @@
  - 懒初始化（UI-013：页面首次可见时 init） + 单一 ResizeObserver
  （UI-007：不再 window resize 双路）；
  - 空态：0 点时统一 EmptyState 覆盖（UI-011）；
- - animation 关闭（监控面板不需要 5s 一次动画）；
+ - animation 关闭（监控面板不需要 2s 一次动画）；
  - 主题切换后全量重绘（UI-014）。
  ============================================================ */
 (function () {
@@ -525,7 +525,7 @@
   function _gapBreaks(pts, pollIntervalSec) {
     var breaks = {};
     if (!pts || pts.length < 2) return breaks;
-    var thresh = (pollIntervalSec || 5) * 3;
+    var thresh = (pollIntervalSec || 2) * 3;
     for (var i = 1; i < pts.length; i++) {
       var gap = pts[i].timestamp - pts[i - 1].timestamp;
       if (gap > thresh) breaks[i] = true;

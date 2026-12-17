@@ -1847,6 +1847,16 @@
                 <div class="field-error" id="setGpuPollErr" hidden></div>
               </div>
               <div class="setting-row">
+                <div class="setting-info"><div class="setting-title">历史写入间隔 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">将 GPU 实时采样写入短期历史的间隔（采样更频繁，按此周期落库；1.5.0 D2）。</div></div>
+                <div class="setting-control">
+                  <div class="input-suffix">
+                    <input class="input w-s" id="setGpuHistory" type="number" min="1" max="3600" step="1" inputmode="numeric" aria-label="GPU 历史写入间隔秒数">
+                    <span class="suffix">秒</span>
+                  </div>
+                </div>
+                <div class="field-error" id="setGpuHistoryErr" hidden></div>
+              </div>
+              <div class="setting-row">
                 <div class="setting-info"><div class="setting-title">短期历史保留 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">GPU 实时采样的保留时长。</div></div>
                 <div class="setting-control">
                   <div class="input-suffix">

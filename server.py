@@ -44,6 +44,7 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import FileResponse, JSONResponse  # starlette 1.x 起 fastapi 顶层不再再导出
+from starlette.middleware.gzip import GZipMiddleware  # 1.5.0 D3：API 响应压缩
 
 from app_lifecycle import AppIntegrationState
 from backup import BackupManager, CHECK_INTERVAL_SECONDS
@@ -1063,17 +1064,28 @@ def build_app(
             "backup-check", "backup", CHECK_INTERVAL_SECONDS, _backup_work)
         backup_task = backup_entry.task
 
-        # 5) Phase 13：启动后一次性自动更新检查（§69）——只在 check_enabled 且距上次
-        #    检查 >= check_interval_hours 时访问 GitHub；网络错误绝不影响监控。
+        # 5) Phase 13：自动更新检查（§69）——1.5.0 A20：周期循环（旧实现只在
+        #    启动 5s 后查一次，长运行进程除非手动触发否则永不复查）。
+        #    should_auto_check 纯读无副作用（check_enabled 且距上次检查 >=
+        #    check_interval_hours 才访问 GitHub）；60s 轮询成本可忽略；
+        #    网络错误绝不影响监控。
         async def _update_auto_check() -> None:
             try:
                 await asyncio.sleep(5.0)  # 等应用就绪（DB/采集/健康检查完成）
-                if update_service.should_auto_check():
-                    await update_service.check(manual=False)
+                while True:
+                    try:
+                        if update_service.should_auto_check():
+                            await update_service.check(manual=False)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.warning("自动更新检查失败（不影响监控）", exc_info=True)
+                    # 小步休眠：check_interval_hours 热改快速生效、关闭响应快
+                    await asyncio.sleep(60.0)
             except asyncio.CancelledError:
                 raise
             except Exception:
-                logger.warning("自动更新检查失败（不影响监控）", exc_info=True)
+                logger.warning("自动更新检查任务异常退出（不影响监控）", exc_info=True)
 
         update_task = asyncio.create_task(_update_auto_check())
         scheduler_registry.register_oneshot(
@@ -1152,6 +1164,11 @@ def build_app(
     # 公开只是信息面暴露；写操作本就 loopback-only，无权限升级，但没必要留着）
     app = FastAPI(title="TokenMonitor", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
+
+    # 1.5.0 D3：响应压缩——JSON API 载荷大且高度重复（长数值列/重复字段名），
+    # GZip 6 级典型压到 10-15%；minimum_size=1024 跳过小响应（压缩开销大于
+    # 收益）。静态文件只压一次，浏览器按 ETag 缓存。
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     # 前端静态文件（/static/echarts.min.js、/static/index.html 等）
     if _STATIC_DIR.is_dir():
@@ -1437,6 +1454,7 @@ def build_app(
             "gpu": {
                 "enabled": cfg.gpu.enabled,
                 "poll_interval_seconds": cfg.gpu.poll_interval_seconds,
+                "history_interval_seconds": cfg.gpu.history_interval_seconds,
                 "history_retention_hours": cfg.gpu.history_retention_hours,
                 "device_uuids": cfg.gpu.device_uuids,
             },
@@ -2386,6 +2404,15 @@ def build_app(
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
 
+    # 1.5.0 D4：/api/perf/stats 短 TTL 缓存——键=(规范化参数)，值=(db 写版本,
+    # computed_at, payload)。对比页/报告页高频轮询同参数，compute_stats 最多
+    # 扫 5 万行 ×2（主查询 + 基线）；命中直接返回。任何 perf 写入（db.py
+    # record/prune 递增 _perf_write_version）立即失效——滑动窗口（end=None）
+    # 的数据变化必伴随写入，版本一致即不会读到旧数据；TTL 只是兜底。
+    # 缓存只存在于本 app 实例（build_app 闭包），测试间不共享。
+    _perf_stats_cache: dict = {}
+    _PERF_STATS_CACHE_TTL_S = 5.0
+
     @app.get("/api/perf/stats")
     async def api_perf_stats(
         server: str | None = None,
@@ -2417,6 +2444,16 @@ def build_app(
                 raise HTTPException(status_code=422, detail="profile_id 无效")
         f_kw = dict(finish=finish or None, instance_id=instance_id or None,
                     reuse=reuse or None)
+        # D4 缓存查找：参数 + 写版本 + TTL 三条件同时满足才命中
+        cache_key = (server_id, start, end, pid,
+                     f_kw["finish"], f_kw["instance_id"], f_kw["reuse"])
+        version = getattr(db, "_perf_write_version", 0)
+        hit = _perf_stats_cache.get(cache_key)
+        if hit is not None and hit[0] == version \
+                and (time.time() - hit[1]) <= _PERF_STATS_CACHE_TTL_S:
+            return hit[2]
+        if len(_perf_stats_cache) > 256:  # 防御：参数空间异常大（脚本扫描）时清空重聚
+            _perf_stats_cache.clear()
         rows = db.get_perf_requests(server_id, start, end, 50000, 0, pid, **f_kw)
         truncated = len(rows) >= 50000
         stats = await asyncio.to_thread(strata_perf.compute_stats, rows)
@@ -2439,13 +2476,15 @@ def build_app(
                 key = p.get("profile_id")
                 if key is not None:
                     p["name"] = names.get(int(key)) or None
-        return {
+        payload = {
             "server_id": server_id,
             "window": {"start": start, "end": end},
             "truncated": truncated,
             "stats": stats,
             "baseline": baseline,
         }
+        _perf_stats_cache[cache_key] = (version, time.time(), payload)
+        return payload
 
     @app.get("/api/perf/config-events")
     async def api_perf_config_events(server: str | None = None,
@@ -2591,21 +2630,8 @@ def build_app(
             "requests": entries,
         }
 
-    @app.get("/api/strata/uptime")
-    async def api_strata_uptime() -> dict:
-        """
-        Strata 服务 uptime + 并发（1.3.2；/v1/status，5 分钟低频）。
-        服务重启后 uptime 从 0 重新计（不跨重启累加）。非 Strata 后端 404。
-        """
-        provider = getattr(collector, "provider_id", "llamacpp")
-        if provider != "strata":
-            raise HTTPException(status_code=404, detail="not a Strata backend")
-        info = getattr(collector, "_uptime_info", None)
-        return {
-            "provider": "strata",
-            "available": info is not None,
-            "uptime": info,
-        }
+    # 1.5.0 A18：/api/strata/uptime 已删除——无前端消费者；uptime 数据仍由
+    # /api/strata/live 的 "uptime" 字段暴露（collector._uptime_info 不变）。
 
     @app.get("/api/strata/hardware-trend")
     async def api_strata_hardware_trend(request: Request, minutes: int = 60) -> dict:
@@ -3695,10 +3721,19 @@ def build_app(
         daily: list[dict] = []
         d = datetime.fromtimestamp(start_ts).strftime("%Y-%m-%d")
         end_date_s = local_date(end_ts)
+        # 1.5.0 D1：整窗缺口统计一次 SQL（get_gap_stats_by_day 零值填充）——
+        # 旧实现循环内逐日 get_gap_stats（data_gaps 不清理，"全部"预设
+        # 年级窗口 = 数千次全表聚合）
+        try:
+            trend_gaps = db.get_gap_stats_by_day(d, end_date_s)
+        except Exception:
+            trend_gaps = {}
         while d <= end_date_s:
             window, valid, _full = _coverage_window_for_day(
                 d, live_by_date.get(d, []), today, now, start_ts, end_ts)
-            gs = db.get_gap_stats(d)
+            gs = trend_gaps.get(d)
+            if gs is None:
+                gs = db.get_gap_stats(d)
             daily.append({"date": d, "window": window, "valid": valid,
                           "gap_count": gs["gap_count"],
                           "lost": 1 if gs["possible_token_loss"] else 0,
@@ -4454,26 +4489,25 @@ def build_app(
         now = collector.clock.now()
         today_str = local_date(now)
         month_key = today_str[:7]  # 'YYYY-MM'，与 local_date 完全同源
-        rows = db.get_daily_usage()
-        today = next((r for r in rows if r["date"] == today_str), None)
-        today_sum = _summary_shape(
-            (today or {}).get("prompt_tokens", 0) or 0,
-            (today or {}).get("cached_tokens", 0) or 0,
-            (today or {}).get("output_tokens", 0) or 0,
-        )
-        month_sum = _summary_shape(
-            sum(r["prompt_tokens"] for r in rows if r["date"].startswith(month_key)),
-            sum(r["cached_tokens"] for r in rows if r["date"].startswith(month_key)),
-            sum(r["output_tokens"] for r in rows if r["date"].startswith(month_key)),
-        )
-        total_sum = _summary_shape(
-            sum(r["prompt_tokens"] for r in rows),
-            sum(r["cached_tokens"] for r in rows),
-            sum(r["output_tokens"] for r in rows),
-        )
-        return {"today": today_sum, "month": month_sum, "total": total_sum, "month_key": month_key}
+        # 1.5.0 D6：一条 SQL 条件聚合（CASE 按日期段 + COALESCE）——旧实现
+        # 全量物化 daily_usage 行再在 Python 里 3×3 组求和，数据随使用年限
+        # 线性增长；聚合语义与旧实现完全同源（见 db.get_summary_aggregates）。
+        agg = db.get_summary_aggregates(today_str, month_key)
+        return {
+            "today": _summary_shape(agg["today"]["prompt_tokens"],
+                                    agg["today"]["cached_tokens"],
+                                    agg["today"]["output_tokens"]),
+            "month": _summary_shape(agg["month"]["prompt_tokens"],
+                                    agg["month"]["cached_tokens"],
+                                    agg["month"]["output_tokens"]),
+            "total": _summary_shape(agg["total"]["prompt_tokens"],
+                                    agg["total"]["cached_tokens"],
+                                    agg["total"]["output_tokens"]),
+            "month_key": month_key,
+        }
 
-    def _day_quality(date: str, day_samples: list | None = None) -> dict:
+    def _day_quality(date: str, day_samples: list | None = None,
+                     gap_stats: dict | None = None) -> dict:
         """
         某自然日的 Monitoring Coverage / 缺口统计（Phase 11）。
 
@@ -4490,6 +4524,9 @@ def build_app(
         AUDIT-DB-003：day_samples 可预传（按日分组好的样本）——原实现在**每次调用**
         都全量加载 live_samples 再过滤，/api/daily 对 30 天循环 => 30 次全量扫描
         （48h 保留下每次 ~1.7 万行）。调用方在循环外取一次并分组后传入。
+
+        1.5.0 D1：gap_stats 可预传（get_gap_stats_by_day 批量结果按日分发）——
+        调用方整窗一次 SQL；未预传时回退逐日查询（原行为）。
         """
         now = collector.clock.now()
         today = local_date(now)
@@ -4499,7 +4536,8 @@ def build_app(
             except Exception:
                 all_samples = []
             day_samples = [s for s in all_samples if local_date(s["timestamp"]) == date]
-        gap_stats = db.get_gap_stats(date)
+        if gap_stats is None:
+            gap_stats = db.get_gap_stats(date)
         coverage = None
         if day_samples:
             first = day_samples[0]["timestamp"]
@@ -4756,10 +4794,18 @@ def build_app(
         live_by_date: dict[str, list] = {}
         for s in all_live:
             live_by_date.setdefault(local_date(s["timestamp"]), []).append(s)
+        # 1.5.0 D1：整窗缺口统计一次 SQL（同 _day_quality 的 gap_stats 预传）
+        try:
+            gap_dates = [r["date"] for r in rows]
+            batch_gaps = (db.get_gap_stats_by_day(min(gap_dates), max(gap_dates))
+                          if gap_dates else {})
+        except Exception:
+            batch_gaps = {}
         out = []
         for r in rows:
             row = _with_derived(r)
-            row.update(_day_quality(r["date"], live_by_date.get(r["date"], [])))
+            row.update(_day_quality(r["date"], live_by_date.get(r["date"], []),
+                                    batch_gaps.get(r["date"])))
             out.append(row)
         return {
             "days": out,
@@ -4798,80 +4844,10 @@ def build_app(
             return 0.0, False
         return None
 
-    @app.get("/api/range-stats")
-    async def api_range_stats(start_date: str | None = None,
-                              end_date: str | None = None) -> dict:
-        """
-        自定义范围的**区间级**数据质量统计（1.1.2，供使用汇总的采集覆盖区）。
-
-        - 采集覆盖率 = Σ(窗口内有效时间) / Σ(窗口总时间) × 100——窗口按日累计
-          后**加权**平均（不是逐日覆盖率的算术平均），口径与 /api/daily 的
-          monitoring_coverage_percent 完全同源（_day_quality 的窗口规则）。
-        - 采集缺口 = 范围内（窗口内）的缺口时长（秒）。
-        - 范围缺口条数 / 可能存在 Token 丢失 = 范围内按日缺口统计的聚合。
-        - 有效数据天数 = 有 daily 行的天数（日均 Token 的分母口径）。
-        - 无数据天数 = 范围日历天数 - 有效数据天数（未开始监测 / 无有效采集）。
-
-        非法参数 400（与 /api/daily 自定义范围同校验）。
-        """
-        if start_date is None or end_date is None:
-            raise HTTPException(status_code=400, detail="start_date 与 end_date 必须同时提供")
-        start_s = _parse_calendar_date(start_date)
-        end_s = _parse_calendar_date(end_date)
-        if start_s is None or end_s is None:
-            raise HTTPException(status_code=400, detail="start_date 与 end_date 必须为 YYYY-MM-DD 日期")
-        now = collector.clock.now()
-        today = local_date(now)
-        if start_s > end_s:
-            raise HTTPException(status_code=400, detail="start_date 不能晚于 end_date")
-        if end_s > today:
-            # A5（1.5.0 阶段四）：同 /api/summary——服务器日历日为准，钳制不 400。
-            end_s = today
-        cal_days = (datetime.strptime(end_s, "%Y-%m-%d") - datetime.strptime(start_s, "%Y-%m-%d")).days + 1
-        if cal_days > 3650:
-            raise HTTPException(status_code=400, detail="时间范围最多 3650 天")
-        all_rows = db.get_daily_usage()
-        rows = [r for r in all_rows if start_s <= r["date"] <= end_s]
-        try:
-            all_live = db.get_live_samples(hours=None)
-        except Exception:
-            all_live = []
-        live_by_date: dict[str, list] = {}
-        for s in all_live:
-            live_by_date.setdefault(local_date(s["timestamp"]), []).append(s)
-        total_window = 0.0
-        valid_window = 0.0
-        gap_seconds = 0.0
-        gap_count = 0
-        possible_loss = False
-        for r in rows:
-            date = r["date"]
-            gap_stats = db.get_gap_stats(date)
-            win = _range_coverage_window(gap_stats, date, today,
-                                         live_by_date.get(date, []), now)
-            if win:
-                window, _full = win
-                total_window += window
-                in_window = min(gap_stats["total_gap_seconds"], window) if window > 0 else 0.0
-                valid_window += max(0.0, window - in_window)
-                gap_seconds += in_window
-            gap_count += gap_stats["gap_count"]
-            if gap_stats["possible_token_loss"]:
-                possible_loss = True
-        valid_days = len(rows)
-        no_data_days = max(0, cal_days - valid_days)
-        coverage = None
-        if total_window > 0:
-            coverage = round(max(0.0, 100.0 * valid_window / total_window), 2)
-        return {
-            "coverage_percent": coverage,
-            "gap_seconds": round(gap_seconds, 1),
-            "gap_count": gap_count,
-            "possible_token_loss": possible_loss,
-            "valid_days": valid_days,
-            "no_data_days": no_data_days,
-            "calendar_days": cal_days,
-        }
+    # 1.5.0 A19：/api/range-stats 已删除——全仓无消费者（前端/测试从未调用）。
+    # 其口径由 /api/usage-summary 完全超集承接（coverage_percent/gap_seconds/
+    # gap_count/possible_token_loss/valid_days/no_data_days/calendar_days）；
+    # _range_coverage_window 保留（usage-summary 仍是该口径消费者）。
 
     @app.get("/api/today-hourly")
     async def api_today_hourly() -> dict:
@@ -4885,15 +4861,15 @@ def build_app(
         now = collector.clock.now()
         today = local_date(now)
         try:
-            samples = db.get_live_samples(hours=None)
+            # 1.5.0 D1：只取今日行（SQL 日期范围，走 timestamp 索引）——旧实现
+            # hours=None 全量取回再逐行过滤（48h 保留 = 白扫两天的行）
+            samples = db.get_live_samples_day(today)
         except Exception:
             samples = []
         # live_samples 存的是本轮 delta（prompt/cached/output）；
         # logical = prompt + cached + output，compute = prompt + output
         buckets: dict[int, dict] = {}
         for s in samples:
-            if local_date(s["timestamp"]) != today:
-                continue
             hour = datetime.fromtimestamp(s["timestamp"]).hour
             b = buckets.get(hour)
             if b is None:
@@ -4979,7 +4955,8 @@ def build_app(
             p = max(rows, key=lambda r: (r["prompt_tokens"] or 0) + (r["cached_tokens"] or 0) + (r["output_tokens"] or 0))
             peak = {"date": p["date"],
                     "logical_tokens": (p["prompt_tokens"] or 0) + (p["cached_tokens"] or 0) + (p["output_tokens"] or 0)}
-        # —— 采集覆盖（与 /api/range-stats 同口径的加权窗口）——
+        # —— 采集覆盖（与 _day_quality 同口径的加权窗口；1.5.0 A19 后本端点
+        #    是该口径的唯一消费者）——
         try:
             all_live = db.get_live_samples(hours=None)
         except Exception:
@@ -4987,6 +4964,13 @@ def build_app(
         live_by_date: dict[str, list] = {}
         for s in all_live:
             live_by_date.setdefault(local_date(s["timestamp"]), []).append(s)
+        # 1.5.0 D1：整窗缺口统计一次 SQL（同 /api/daily 批量模式）
+        try:
+            gap_dates = [r["date"] for r in rows]
+            batch_gaps = (db.get_gap_stats_by_day(min(gap_dates), max(gap_dates))
+                          if gap_dates else {})
+        except Exception:
+            batch_gaps = {}
         total_window = 0.0
         valid_window = 0.0
         gap_seconds = 0.0
@@ -4994,7 +4978,9 @@ def build_app(
         possible_loss = False
         for r in rows:
             date = r["date"]
-            gap_stats = db.get_gap_stats(date)
+            gap_stats = batch_gaps.get(date)
+            if gap_stats is None:
+                gap_stats = db.get_gap_stats(date)
             win = _range_coverage_window(gap_stats, date, today,
                                          live_by_date.get(date, []), now)
             if win:

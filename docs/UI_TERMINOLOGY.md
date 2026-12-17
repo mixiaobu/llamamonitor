@@ -16,6 +16,20 @@
 > **对比**（至多两份档案，只列值不同键与单侧缺失键）、**性能报告**（Markdown 导出）。
 > 详见 docs/PERF_ANALYSIS.md。
 
+> **1.5.0 新增术语**：概览页 **监测提醒** 区块（`/api/overview.attention` 聚合：
+> 服务不可达 / 指标采集异常 / 数据库只读或异常 / 实时采样已过期 / 今日可能存在
+> Token 丢失；severity 排序 Error > Warning > Info，默认前 3 条 + 「还有 N 项提醒」，
+> 区块头入口「查看监测历史 →」，无 item 整块隐藏）。**数据新鲜度** 徽标统一口径
+> `LM.fresh`（3x/10x 采集间隔阈值）：**实时** / **延迟** / **数据已过期** /
+> **无数据** / **状态未知** / **服务器不可用**（GPU 卡徽标 / 系统页 / 用量页
+> `usageFreshness` 同基准；GPU 卡与历史页原散落裸 3x 比较已收敛到此口径，
+> 卡徽标 delayed/stale 文案为 **数据延迟** / **数据已过期**）。延迟术语（行业
+> 英文保留）：**TTFT**（首 Token 延迟）/ **ITL**（token 间隔；llama.cpp 侧为
+> 每请求平均 token 间隔的估计分布，非逐 token 采样，页面显式标注原生分位数
+> 「仅 Strata 提供」）/ **E2E**（端到端延迟）；推理性能页 **延迟趋势图**
+> （分位数时序 + 对数轴，无样本桶断线不插 0）。**能耗趋势**（多日，GPU 页）。
+> 设置保存 Toast 按生效分类：**N 项更改已即时生效** / **M 项更改将在重启后生效**。
+
 **范围与边界**
 - 仅约束前端展示层（label / 标题 / tooltip / toast / 事件名 / 图表图例）。
 - **不改变**：内部变量名（`logical_tokens` / `compute_tokens` …）、API JSON 字段、DB 列名、parser keys、config key。前端只做 display label mapping。

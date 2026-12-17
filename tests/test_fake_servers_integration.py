@@ -361,7 +361,6 @@ class PrivacyScanTests(_StrataBase):
             for path in ("/api/status", "/api/strata/live",
                          "/api/strata/requests?limit=50",
                          "/api/strata/latency?minutes=10",
-                         "/api/strata/uptime",
                          "/api/strata/hardware-trend?minutes=10",
                          "/api/overview", "/api/config",
                          "/api/data/export/daily.csv",

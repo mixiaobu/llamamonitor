@@ -24,7 +24,7 @@
 | GET | `/api/realtime` | 1.3.3 前端实时主入口：activity / throughput（实时 vs 平均）/ requests / slots / tokens / freshness / errors / diagnostics + `sequence`（竞态防护）。缺失字段一律 `null`（绝不假 0）；`Cache-Control: no-store`。前端 1s 前台轮询、2s 超时。**1.3.6 扩展（只增不改）**：`activity.state` 九态状态机（unknown/unloaded/loading/idle/queued/reading/generating/active_unknown_phase/draining）+ `activity.service`（生命周期独立）；`throughput` 增 `engine_decode_tps`/`engine_decode_window_s`（telemetry.rates.answer_tok_s，引擎 2s 窗口口径）/`request_mean_decode_tps`（live.tok_s_mean）/`aggregate_output_tps`（输出 Counter 差分，同 instance.id、不下降、Δt≤30s、首采样 null）/`prefill_mean_tps`；`progress` 增 `prompt_read`/`prompt_total`/`reused`（当前请求口径）；新增 `instance`（id/boot_time/engine gen）、`devices`（Native GPU 遥测）、`request_lifecycle`（事件去重/缺口标记/首引擎 Token/完成时间）；`diagnostics.source` 每端点含 success/failure_count、http_status、duration_ms、skipped_polls、actual_interval_s（§33 采集诊断） |
 | GET | `/api/version` | 应用版本 / schema 版本 / 平台信息 |
 | GET | `/api/health` | application / database 健康 + journal_mode + 最近有效样本间隔 |
-| GET | `/api/summary` | Today & Total token 汇总（含 MTP 派生字段） |
+| GET | `/api/summary` | 今日 / 本月 / 累计 token 汇总（含 MTP 派生字段）；响应含 `today`/`month`/`total`/`month_key`。**1.5.0（D6）**：单条 SQL 条件聚合（`db.get_summary_aggregates`，语义与旧 Python 聚合完全同源） |
 | GET | `/api/daily` | 最近 N 天 daily_usage + 每日质量字段（coverage/gap） |
 | GET | `/api/live` | 最近 N 小时 live_samples 序列 |
 | GET | `/api/mtp` | 当前 MTP 接受率明细 |
@@ -47,10 +47,10 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/strata/live` | Strata 实时快照：live（阶段/速度/请求，含 `waiting_total`）/ 引擎 / 会话缓存 / 最近请求（每请求 expert_hit_rate/pcie_share/prefill_tok_s）/ 后端硬件 / uptime + 并发 / `draft_aggregate`（跨请求加权接受率）。**1.3.6 扩展**：引擎增专家缓存槽位/专家总量/缓存容量/Drafting 类型/Prefill Cap+Stages/Engine Generation；会话缓存增拒绝次数与原因、Disk Cache（未开启隐藏）；最近请求增稳定 `request.id`/首引擎 Token/Prompt Read/当前请求复用率/MTP 接受率/RAM+File Expert Blobs/File Read MiB；完成时间优先 finished 事件，无事件为 `time+duration_s` 估计值（明确标记） |
-| GET | `/api/strata/latency?minutes=60` | 1.3.2：TTFT/ITL/E2E 的 P50/P95（vLLM histogram bucket delta 按窗口聚合 + 补零 + 经典分位数插值；`itl_is_estimate=true`；count=0 时 null） |
+| GET | `/api/strata/live` | Strata 实时快照：live（阶段/速度/请求，含 `waiting_total`）/ 引擎 / 会话缓存 / 最近请求（每请求 expert_hit_rate/pcie_share/prefill_tok_s）/ 后端硬件 / uptime + 并发 / `draft_aggregate`（跨请求加权接受率）。**1.3.6 扩展**：引擎增专家缓存槽位/专家总量/缓存容量/Drafting 类型/Prefill Cap+Stages/Engine Generation；会话缓存增拒绝次数与原因、Disk Cache（未开启隐藏）；最近请求增稳定 `request.id`/首引擎 Token/Prompt Read/当前请求复用率/MTP 接受率/RAM+File Expert Blobs/File Read MiB；完成时间优先 finished 事件，无事件为 `time+duration_s` 估计值（明确标记）。**1.5.0（A18）**：独立 `/api/strata/uptime` 端点已移除（与 /api/strata/live 冗余），uptime/并发仍由本端点提供 |
+| GET | `/api/strata/latency?minutes=60` | 1.3.2：TTFT/ITL/E2E 的 P50/P95（vLLM histogram bucket delta 按窗口聚合 + 补零 + 经典分位数插值；`itl_is_estimate=true`；count=0 时 null）。**1.5.0（B3）**：`series=true` 另返回按时间桶聚合的分位数时序（`bucket_s=max(15,minutes)` 使任意窗口恒 ~60 点；无样本桶 count=0 → p50/p95=null，前端断线不插 0），默认 false |
 | GET | `/api/strata/requests?limit=60` | 1.3.2：最近请求（≤20 复用轮询内存态；>20 触发 `/metrics?requests=all` 按需抓取，30s TTL + 上限 200） |
-| GET | `/api/strata/uptime` | 1.3.2：引擎 uptime + 并发（/v1/status，5 分钟低频；重启后归零） |
+
 | GET | `/api/strata/hardware-trend?minutes=60` | 1.3.2：Strata 主机硬件历史（strata_hardware 表，15s 采样；`server_local` 标注来源；>2000 点降采样） |
 
 ### 性能分析（1.4.0+，1.4.1 增统计端点；只读，meta 修改仅回环）
@@ -69,10 +69,11 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/system/status` | 系统基础状态（CPU/内存/磁盘/网络速率/组件功耗/uptime） |
-| GET | `/api/system/live` | 最近 N 小时 system_samples 序列。**1.5.0 阶段三**：响应附 `freshness`（`status/state/stale_seconds/poll_interval_seconds/source_timestamp/...`，与前端 LM.fresh 同口径：3x/10x 间隔阈值） |
+| GET | `/api/system/live` | 最近 N **分钟** system_samples 序列（`minutes`，默认 60，1..1440；旧文档「最近 N 小时」表述有误，E12）。**1.5.0 阶段三**：响应附 `freshness`（`status/state/stale_seconds/poll_interval_seconds/source_timestamp/...`，与前端 LM.fresh 同口径：3x/10x 间隔阈值） |
 | GET | `/api/system/daily` | 每日系统能耗（CPU / 已监测组件合计） |
 | GET | `/api/system/inventory` | 静态硬件库存（OS/CPU/主板/BIOS/RAM/磁盘/BootTime）；`?manual=true` 手动刷新 |
 | GET | `/api/system/sensors` | 高级硬件传感器（CPU 温度/功耗、主板、风扇；LibreHardwareMonitor 桥，不可用时 state=unavailable） |
+| GET | `/api/system/network-interfaces` | 网络接口列表（接口选择器，E12 补录）：`default_interface`（默认路由主接口=「自动」选中项）+ `interfaces[]`（name/kind/is_default/is_virtual/speed_mbps/errin/errout/dropin/dropout）；「接口合计」=全 NIC 求和（当前历史口径） |
 
 ### 配置（回环 L = 修改类受 403 保护）
 
@@ -93,7 +94,7 @@ GET `/api/config` 响应含 `perf` 段（`{"retention_days": int}`，1.4.0 引�
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/gpu/status` | GPU 采集可用性 / 最近快照 |
-| GET | `/api/gpu/live` | 最近 N 小时 gpu_samples。**1.5.0 阶段三**：响应附 `freshness`（同 `/api/system/live`；采集器未启动时 `status=unknown`） |
+| GET | `/api/gpu/live` | 最近 N **分钟** gpu_samples（`minutes`，默认 60，1..2880；`max_points` 默认 2000，超出后端降采样）。**1.5.0 阶段三**：响应附 `freshness`（同 `/api/system/live`；采集器未启动时 `status=unknown`）。**1.5.0（B11）**：每 GPU 条目附 `summary`（utilization/memory_usage/temperature/power/fan 各 `current/avg/max`，在降采样前原始样本上计算，与 `/api/system/live` 的 summary 对称） |
 | GET | `/api/gpu/daily` | 每日 GPU 聚合（利用率/显存/温度/功耗/能耗） |
 
 ### 数据管理
@@ -101,8 +102,10 @@ GET `/api/config` 响应含 `perf` 段（`{"retention_days": int}`，1.4.0 引�
 | 方法 | 路径 | L | 说明 |
 |---|---|---|---|
 | GET | `/api/data/quality` | | 数据质量：今日覆盖率/缺口 + 历史缺口 + 最近缺口明细 |
-| GET | `/api/data/export/daily.csv` | | daily_usage CSV 导出（公式注入防护，AUDIT-SEC-003） |
-| GET | `/api/data/export/gpu_daily.csv` | | gpu_daily CSV 导出（同上） |
+| GET | `/api/data/export/daily.csv` | | daily_usage CSV 导出（公式注入防护，AUDIT-SEC-003）。**1.5.0（B5，E8 补录）**：支持 `preset`（24h/7d/30d/all，History 页 Range 同源口径）/`start_date`/`end_date`（自定义优先）——此前前端恒带 `preset=` 而端点未声明该参数，被 FastAPI 静默忽略导致导出恒为全量 |
+| GET | `/api/data/export/gpu_daily.csv` | | gpu_daily CSV 导出（同上；1.5.0（B5）起同支持 preset/日期范围） |
+| GET | `/api/data/export/gaps.csv` | | 采集缺口 CSV（UTF-8 BOM；`preset`/`start_date`/`end_date` + `source`（llama/gpu/application/system）/`risk`（lost/time_uncertain）筛选，与 /api/data/quality 同口径；列：start_time/end_time/duration_seconds/source/reason/token_risk/token_loss_possible；E8 补录） |
+| GET | `/api/data/export/events.csv` | | 监控事件 CSV（UTF-8 BOM；`preset`/`start_date`/`end_date` + `category`/`search` 筛选；列：timestamp/category/event_type/display_title/source/detail/severity/raw_event_type；E8 补录） |
 | POST | `/api/data/backup` | ✓ | 触发手动备份 |
 | GET | `/api/data/backups` | | 备份列表（kind: automatic/manual/pre_migration/pre_update/legacy） |
 | POST | `/api/data/check-database` | ✓ | PRAGMA quick_check（返回 healthy/corrupt + detail） |
@@ -132,8 +135,12 @@ GET `/api/config` 响应含 `perf` 段（`{"retention_days": int}`，1.4.0 引�
 
 - `/api/daily`、`/api/data/quality`、CSV 导出：**全部** live 样本查询走
   索引范围 + 预分组（单次取数），不是按天逐次全表扫；
-- 前端轮询：Dashboard 每 1s 更新（仅窗口可见时）、daily/gpu/update 各有
-  in-flight 去重 + 30s fetch 超时（AUDIT-WEB-002/003）。
+- 前端轮询：统一任务注册表 LM.poll（1.2 起默认 2s，`ui.refresh_interval_seconds`
+  可调；`visibleOnly` 任务页面隐藏时暂停、页面作用域任务在其它页不跑；唯一例外
+  `realtime` 1s 仅性能页前台）；daily/gpu/update 各有 in-flight 去重 +
+  30s fetch 超时（AUDIT-WEB-002/003）。
+- **1.5.0**：GZip 压缩中间件（`minimum_size=1024`，D3）；`/api/perf/stats`
+  响应缓存（TTL 5s + `_perf_write_version` 写入即失效，D4）。
 
 ## 版本兼容
 

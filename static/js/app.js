@@ -59,7 +59,7 @@
                                // 性能页"当前状态"区块 + 新鲜度 badge 的单一数据源；
                                // sequence/sample_timestamp 竞态防护，§23）
     slotsData: null,       // /api/llama/slots 响应（活跃 Slot 统计来源）
-    pollIntervalSec: 5,    // 采集间隔（缺口阈值 = poll*3；新鲜度 > 3*interval）
+    pollIntervalSec: 2,    // 采集间隔（默认 2s，config 到达后按实际值；缺口阈值 = poll*3；新鲜度 > 3*interval）
     quality: null,         
     health: null,          
     events: [],            // /api/events（History 页监控事件）
@@ -471,9 +471,6 @@
       ctxMax = state.strataLive.model.context_window;
     }
     setStatValue("rtContextMax", ctxMax != null ? F.formatTokenCount(ctxMax) : F.NA);
-    // Overview 运行状态卡 KV Cache（0.16.12；保留，性能页主布局不再显示）
-    var kv = d.kv_cache_usage_ratio;
-    setStatValue("ovKvCache", kv == null ? F.NA : F.formatPercent(kv * 100));
     // 顶部摘要条：处理中 / 等待中 请求（0 为真实值）
     setStatValue("perfProcessing", d.requests_processing == null ? F.NA : F.formatInt(d.requests_processing));
     setStatValue("perfQueued", d.requests_deferred == null ? F.NA : F.formatInt(d.requests_deferred));
@@ -640,14 +637,6 @@
         lossEl.textContent = gc === 0 ? "未发现采集缺口" : DQ.lossHintText(lossCount);
         lossEl.className = "stat-hint " + (gc === 0 ? "" : lossCount > 0 ? "bad" : "");
       }
-      var openText = q.open_gap ? "持续缺口，始于 " + F.formatDateTime(q.open_gap.start) +
-        (q.open_gap.reason ? "（" + (GAP_REASON_LABELS[q.open_gap.reason] || q.open_gap.reason) + "）" : "") +
-        "，进行中" : "";
-      // 概览数据质量卡：open gap 提示在卡底部（从"最近有效采样"项移出）
-      var dqEl = $("dqOpenGap");
-      if (dqEl) dqEl.textContent = openText;
-      var wrap = $("dqOpenGapWrap");
-      if (wrap) wrap.hidden = !openText;
     }
     } // !ovLoaded（概览 dq* 元素的 bootstrap 填充）
     // 历史页 Summary 的"最后采样 / 持续缺口"复用同一 open_gap（Range 无关，§191-196）
@@ -746,7 +735,7 @@
     if (!el) return;
     var q = state.historySummary;
     var age = (q && q.last_sample_seconds_ago != null) ? q.last_sample_seconds_ago : state._lastSampleAgo;
-    var poll = state.pollIntervalSec || 5;
+    var poll = state.pollIntervalSec || 2;
     if (age == null) { el.textContent = "--"; el.className = "stat-value small"; if (hint) hint.textContent = ""; return; }
     // 1.5.0 C8：阈值收敛 LM.fresh（delayed/stale == 原 age > poll*3，显示分档不变）
     var freshSt = fresh.state(age * 1000, poll);
@@ -2566,7 +2555,7 @@
       return;
     }
     // 回退（/api/realtime 尚未到达）：/api/status 的 last_update
-    var interval = state.pollIntervalSec || 5;
+    var interval = state.pollIntervalSec || 2;
     if (state.lastUpdateTs == null) {
       badge.hidden = true;
       return;
@@ -2627,7 +2616,7 @@
     }
     if (state.lastUpdateTs == null) { badge.hidden = true; return; }
     var ageS = Math.max(0, Date.now() / 1000 - state.lastUpdateTs);
-    var st = fresh.state(ageS * 1000, state.pollIntervalSec || 5);
+    var st = fresh.state(ageS * 1000, state.pollIntervalSec || 2);
     badge.hidden = false;
     badge.className = "freshness-badge " + fresh.css(st);
     text.textContent = fresh.label(st) + " · " + F.formatAgo(ageS);
@@ -4027,7 +4016,7 @@
     // 1.5.0 C10 修复：/api/gpu/status 只渲染 GPU 页元素（gpuCards/gpuPageState/
     // gpuDriverVer 等），原全局 2s 轮询在其它页白拉数据 -> 页面作用域
     LM.poll.register("gpuStatus", { intervalMs: R, visibleOnly: true, pages: ["gpu"], run: refreshGpuStatus });
-    // Round-6 概览页：/api/overview 只读聚合端点（前台 ~5s，hidden 页不跑；
+    // Round-6 概览页：/api/overview 只读聚合端点（前台 R 默认 2s，hidden 页不跑；
     // 各域在端点内已有自身新鲜度，前端单节奏取齐）。竞态由 refreshOverview 的 gen 守卫。
     LM.poll.register("overview", {
       intervalMs: R, visibleIntervalMs: R, visibleOnly: true, pages: ["overview"],
@@ -4038,19 +4027,19 @@
     LM.poll.register("summary", { intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["overview", "usage"], run: refreshSummary });
     LM.poll.register("dataQuality", { intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["overview", "usage", "history"], run: refreshDataQuality });
     // Round-5 History 页：页面作用域轮询（hidden 页不跑，§296-304）。
-    // 前台 20s / 后台 60s；soft 刷新（hard=false，不清屏，慢 API 下不闪烁）。
+    // 仅前台 2s（visibleOnly，hidden 页暂停）；soft 刷新（hard=false，不清屏，慢 API 下不闪烁）。
     // 进页 + 切 Range/Filter 时立即硬刷新（applyHistoryRange(true)）。
     LM.poll.register("history", {
       intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["history"],
       run: function () { if (LM.nav.currentPage() === "history") return refreshHistoryNow(false); },
     });
     // 页面专属（hidden page 不轮询，避免跨页重复请求）
-    // Round 5 推理性能页：吞吐率图（前台 ~5s，后台 30s；§215）
+    // Round 5 推理性能页：吞吐率图（前台 R 默认 2s，hidden 页暂停；§215）
     LM.poll.register("throughput", {
       intervalMs: 2000, visibleIntervalMs: R, visibleOnly: true, pages: ["performance"],
       run: function () { if (LM.nav.currentPage() === "performance") return refreshThroughput(); },
     });
-    // Slot 监控（§217 前台 2~5s；拉取 /api/llama/slots 一次，驱动顶部活跃 Slot +
+    // Slot 监控（§217 前台 R 默认 2s；拉取 /api/llama/slots 一次，驱动顶部活跃 Slot +
     // 运行时「活跃/总 Slot」+「当前序列长度」+ 下方 Slot 表/卡，避免多处重复请求）
     LM.poll.register("perfSlots", {
       intervalMs: 2000, visibleIntervalMs: R, visibleOnly: true, pages: ["performance"],
@@ -4227,7 +4216,7 @@
       },
     });
     // Round 5：模型/Slot 由 perfSlots + perfModel 两个独立 poller 负责
-    // （Slot 前台 ~5s 实时；Model 静态低频），不再共用单一 5s 双请求。
+    // （Slot 前台 R 默认 2s 实时；Model 静态低频），不再共用单一双请求。
     // History 页事件/缺口由 "history" poller 负责（见上），旧的 "events" poller 已移除。
     // Updates：30s 全局（驱动横幅） + 1s 仅在 Updates 分区（下载进度，UI-023 统一进调度器）
     // /api/update/* 是 loopback-only——手机（局域网 IP）访问得 403。

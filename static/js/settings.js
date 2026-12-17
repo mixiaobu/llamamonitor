@@ -105,6 +105,7 @@
       gpu: {
         enabled: $("setGpuEnabled").checked,
         poll_interval_seconds: num("setGpuPoll"),
+        history_interval_seconds: num("setGpuHistory"),
         history_retention_hours: num("setGpuRetention"),
         device_uuids: readGpuUuids(),
       },
@@ -167,6 +168,7 @@
     $("setPerfRetention").value = _numOr(c.perf && c.perf.retention_days, 180);
     $("setGpuEnabled").checked = !!(c.gpu && c.gpu.enabled);
     $("setGpuPoll").value = _numOr(c.gpu && c.gpu.poll_interval_seconds, 2);
+    $("setGpuHistory").value = _numOr(c.gpu && c.gpu.history_interval_seconds, 2);
     $("setGpuRetention").value = _numOr(c.gpu && c.gpu.history_retention_hours, 48);
     $("setRefreshInterval").value = _numOr(c.ui && c.ui.refresh_interval_seconds, 2);
     $("setDefaultRange").value = defaultRangeToValue(c.ui && c.ui.daily_default_days);
@@ -500,7 +502,7 @@
     server: { setServerUrl: { g: "llama_server", k: "url" }, setMetricsPath: { g: "llama_server", k: "metrics_path" }, setTimeoutSec: { g: "llama_server", k: "timeout_seconds" } },
     collector: { setPollInterval: { g: "collector", k: "poll_interval_seconds" }, setLiveRetention: { g: "collector", k: "live_retention_hours" }, setPerfRetention: { g: "perf", k: "retention_days" } },
     appearance: { setRefreshInterval: { g: "ui", k: "refresh_interval_seconds" }, setDefaultRange: { g: "ui", k: "daily_default_days" }, setTheme: { g: "ui", k: "theme" } },
-    gpu: { setGpuEnabled: { g: "gpu", k: "enabled" }, setGpuPoll: { g: "gpu", k: "poll_interval_seconds" }, setGpuRetention: { g: "gpu", k: "history_retention_hours" } },
+    gpu: { setGpuEnabled: { g: "gpu", k: "enabled" }, setGpuPoll: { g: "gpu", k: "poll_interval_seconds" }, setGpuHistory: { g: "gpu", k: "history_interval_seconds" }, setGpuRetention: { g: "gpu", k: "history_retention_hours" } },
     system: { setSysEnabled: { g: "system", k: "enabled" }, setSysPoll: { g: "system", k: "poll_interval_seconds" }, setSysHistory: { g: "system", k: "history_interval_seconds" }, setSysRetention: { g: "system", k: "history_retention_hours" }, setSysAdvanced: { g: "system", k: "advanced_sensors" }, setSysAdvPoll: { g: "system", k: "advanced_sensor_interval_seconds" } },
     data: { setDbPath: { g: "database", k: "path" }, setWal: { g: "database", k: "wal" }, setLogLevel: { g: "logging", k: "level" }, setMaxLogSize: { g: "logging", k: "max_size_mb" }, setLogBackupCount: { g: "logging", k: "backup_count" }, setBackupAuto: { g: "backup", k: "automatic" }, setBackupInterval: { g: "backup", k: "interval_hours" }, setBackupKeep: { g: "backup", k: "keep_count" } },
     application: { setWebHost: { g: "web", k: "host" }, setWebPort: { g: "web", k: "port" } },

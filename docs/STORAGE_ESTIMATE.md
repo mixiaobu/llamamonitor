@@ -2,6 +2,10 @@
 
 > 实测环境：Windows 11，Python 3.13，SQLite（WAL，page_size 默认 4096），
 > 5 秒轮询（poll_interval=5s），真实 llama.cpp /metrics 负载。
+> **E10 勘误（1.5.0）**：以下为 Phase 14（1.1）时点实测快照，按当时默认 5s 轮询；
+> **1.2 起默认 poll_interval=2s**——live_samples 稳态相应 ×2.5（48h × 43,200 行/天
+> ≈ 25 MB 量级）；GPU 采样/落库（1.5.0 D2 `gpu.history_interval_seconds`，默认 2s）
+> 与 system 采样间隔均可在配置中单独调整，当前默认值以 `/api/config/defaults` 为准。
 > 方法：`PRAGMA page_count`/`page_size` 逐表统计 + 索引占用，非理论推算。
 > 1.1 起新增 `system_samples` / `system_daily`（schema v5）两表，占用见 §1/§2/§4。
 

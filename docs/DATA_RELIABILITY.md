@@ -45,6 +45,21 @@ TokenMonitor 是只读 sidecar：Token 统计全部来自 llama-server 的**累�
   进程重启后首个 GPU 采样不积分（误差 ≤ 一个采样周期）。
 - **跨日分割**：跨午夜的能耗按本机午夜 00:00:00 用 wall 比例精确拆分到两个自然日，
   总能量不变；GPU 采样缺档 > 阈值 ⇒ 记 GPU 缺口（reason: system_pause_or_sleep / unknown）。
+- **落库节流（1.5.0 D2）**：采样保持采集间隔，落库按 `gpu.history_interval_seconds`
+  （默认 2s，可热改）累积——能耗积分仍逐采样进行（monotonic 三角积分不受节流影响），
+  写入按 (uuid, date) 合并，失败回滚上一状态与 pending。
+
+## 新鲜度与任务可观测（1.5.0 新增）
+
+- **统一新鲜度口径**：前端 `LM.fresh` 按采集间隔 3x/10x 阈值判定
+  （fresh/delayed/stale）；GPU 卡徽标、系统页、用量页徽标与历史页同基准；
+  `/api/gpu/live` 与 `/api/system/live` 响应附 `freshness` 字段
+  （source_timestamp/age/stale_seconds/state 等）。
+- **任务审计**：`GET /api/scheduler/audit` 列出全部后台任务（轮询、Strata 组件、
+  GPU/系统采集、备份/更新检查），含 interval/last_run_at/runs/last_error 与
+  staleness 五态（fresh/delayed/stale/unknown/never-run）；组件自跑任务
+  （不经注册表包装器）回退读组件自身 `last_run_at/round_count`。
+- 缺口判定口径不变（monotonic，见上）；新鲜度是展示层判定，不影响落库与统计正确性。
 
 ## 数据库保护（不自动修复、不删库）
 
@@ -61,7 +76,8 @@ TokenMonitor 是只读 sidecar：Token 统计全部来自 llama-server 的**累�
 
 ```
 monitor.db          SQLite：daily_usage / live_samples / state / mtp_position_daily /
-                    gpu_samples / gpu_daily / monitor_events / data_gaps / backup_history
+                    gpu_samples / gpu_daily / monitor_events / data_gaps / backup_history /
+                    perf_requests / perf_config_profiles / perf_config_events
 config.json         用户配置
 backups\            数据库备份（manual_monitor_*.db / automatic_monitor_*.db）
 logs\monitor.log    滚动日志（默认 10MB x 5）
@@ -78,7 +94,11 @@ busy/locked 重试），任何一步失败整体回滚，不存在"写了一半"
 ## 数据管理（设置 → 数据）
 
 - **Export Daily Usage CSV / Export GPU Daily CSV**：UTF-8 with BOM
-  （Windows Excel 直接打开不乱码），数字为原始整数，日期 `YYYY-MM-DD`。
+  （Windows Excel 直接打开不乱码），数字为原始整数，日期 `YYYY-MM-DD`；
+  导出遵循所选时间范围 preset（24h/7d/30d/all，1.5.0 B5 修复此前 preset
+  被静默忽略、实际导出全量的问题）。
+- **性能数据保留期**：`perf.retention_days`（默认 180 天，设置页可改、热生效）
+  联动清理 perf_requests / perf_config_profiles / perf_config_events（1.5.0 B12）。
 - **Backup Database**：用 SQLite Backup API 生成一致性快照（运行中/WAL 开启均安全，
   不是文件复制），创建后立即 `PRAGMA quick_check` 验证；保存到
   `%LOCALAPPDATA%\LlamaMonitor\backups\`。**备份还原目前不支持**。
