@@ -387,6 +387,44 @@ class UsageSummaryApiTests(unittest.TestCase):
         finally:
             client.__exit__(None, None, None)
 
+    def test_csv_preset_range(self):
+        """B5（1.5.0 阶段四）：preset=24h/7d/30d/all 必须按日历日过滤。
+
+        此前端点未声明 preset，FastAPI 静默忽略 → 按 preset 导出实际全量。"""
+        from db import local_date
+        client, db, collector = self._app()
+        try:
+            now = collector.clock.now()
+            today = local_date(now)
+            d3 = local_date(now - 2 * 86400)    # 3 天前：7d/30d 窗口内
+            d40 = local_date(now - 40 * 86400)  # 40 天前：所有 preset 窗口外
+            self._insert_daily(db, client, today, prompt=1, cached=0, output=0)
+            self._insert_daily(db, client, d3, prompt=2, cached=0, output=0)
+            self._insert_daily(db, client, d40, prompt=3, cached=0, output=0)
+
+            def dates_of(params):
+                r = client.get("/api/data/export/daily.csv", params=params)
+                self.assertEqual(r.status_code, 200)
+                lines = [l for l in r.content.decode("utf-8-sig").splitlines() if l.strip()]
+                return sorted(l.split(",")[0] for l in lines[1:])
+
+            self.assertEqual(dates_of({"preset": "24h"}), [today])
+            self.assertEqual(dates_of({"preset": "7d"}), sorted([today, d3]))
+            self.assertEqual(dates_of({"preset": "30d"}), sorted([today, d3]))
+            self.assertEqual(dates_of({"preset": "all"}), sorted([today, d3, d40]))
+            # 未知 preset → 400（此前被静默忽略）
+            self.assertEqual(client.get("/api/data/export/daily.csv",
+                                        params={"preset": "90d"}).status_code, 400)
+            # gpu_daily.csv 同支持 preset（此前无任何参数）
+            self.assertEqual(client.get("/api/data/export/gpu_daily.csv",
+                                        params={"preset": "7d"}).status_code, 200)
+            # custom 优先于 preset
+            r = client.get("/api/data/export/daily.csv",
+                           params={"preset": "24h", "start_date": today, "end_date": today})
+            self.assertEqual(r.status_code, 200)
+        finally:
+            client.__exit__(None, None, None)
+
 
 if __name__ == "__main__":
     unittest.main()

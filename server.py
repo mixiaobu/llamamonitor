@@ -2683,8 +2683,35 @@ def build_app(
         })
         return base
 
+    def _export_date_range(preset: str | None, start_date: str | None,
+                           end_date: str | None) -> tuple[str | None, str | None]:
+        """
+        B5（1.5.0 阶段四）：导出范围参数 -> 日历日期区间（与 /api/daily 同源）。
+
+        自定义 start/end 优先（此处校验合法性）；preset 24h/7d/30d 映射自然日
+        窗口（24h=今天；7d=近 7 个日历日；30d=近 30 个），all/无参数 = 不限。
+        此前 daily.csv/gpu_daily.csv 未声明 preset，FastAPI 静默忽略未声明
+        查询参数——按 preset 导出实际拿到全部历史（静默失配）。
+        """
+        if start_date is not None or end_date is not None:
+            if start_date is None or end_date is None:
+                raise HTTPException(status_code=400, detail="start_date 与 end_date 必须同时提供")
+            s_s = _parse_calendar_date(start_date)
+            e_s = _parse_calendar_date(end_date)
+            if s_s is None or e_s is None or s_s > e_s:
+                raise HTTPException(status_code=400, detail="start_date / end_date 非法")
+            return s_s, e_s
+        now = collector.clock.now()
+        if not preset or preset == "all":
+            return None, None
+        days = {"24h": 1, "7d": 7, "30d": 30}.get(preset)
+        if days is None:
+            raise HTTPException(status_code=400, detail="未知 preset")
+        return local_date(now - (days - 1) * 86400), local_date(now)
+
     @app.get("/api/data/export/daily.csv")
-    async def api_export_daily_csv(start_date: str | None = None,
+    async def api_export_daily_csv(preset: str | None = None,
+                                   start_date: str | None = None,
                                    end_date: str | None = None) -> Response:
         """
         导出 daily_usage 为 CSV：UTF-8 with BOM（Windows Excel 直接打开不乱码），
@@ -2692,15 +2719,12 @@ def build_app(
 
         1.1.2：支持 start_date / end_date（'YYYY-MM-DD'，服务器本机日历日）
         按当前查看范围导出（使用页"导出 CSV"按钮传参）；不传 = 全部历史。
+        1.5.0（B5）：支持 preset（24h/7d/30d/all，历史页 Range 同源口径）——
+        此前前端恒带 preset= 而端点未声明，被静默忽略导致导出全量历史。
         新增 reuse_rate_percent 列 = 缓存复用 Token / (Prompt + 缓存复用) * 100
         （分母为 0 时为空；术语与页面一致——缓存复用率）。
         """
-        if (start_date is None) != (end_date is None):
-            raise HTTPException(status_code=400, detail="start_date 与 end_date 必须同时提供")
-        s_s = _parse_calendar_date(start_date)
-        e_s = _parse_calendar_date(end_date)
-        if s_s is not None and (e_s is None or s_s > e_s):
-            raise HTTPException(status_code=400, detail="start_date / end_date 非法")
+        s_s, e_s = _export_date_range(preset, start_date, end_date)
         rows = db.get_daily_usage() if Path(db.path).is_file() else []
         if s_s:
             rows = [r for r in rows if s_s <= r["date"] <= e_s]
@@ -2721,14 +2745,21 @@ def build_app(
         )
 
     @app.get("/api/data/export/gpu_daily.csv")
-    async def api_export_gpu_daily_csv() -> Response:
+    async def api_export_gpu_daily_csv(preset: str | None = None,
+                                       start_date: str | None = None,
+                                       end_date: str | None = None) -> Response:
         """
         导出 gpu_daily 为 CSV（UTF-8 with BOM，Excel 直接打开）。
 
         平均值由后端计算（avg = sum/count；count=0 为空）；
         energy_wh 为采样估算值，随原样导出。
+        1.5.0（B5）：与 daily.csv 同支持 preset / start_date / end_date 范围
+        （此前无任何参数，历史页按 Range 导出 GPU 日报实际拿到全部历史）。
         """
+        s_s, e_s = _export_date_range(preset, start_date, end_date)
         rows = db.get_gpu_daily()
+        if s_s:
+            rows = [r for r in rows if s_s <= r["date"] <= e_s]
         buf = io.StringIO()
         writer = csv.writer(buf)
         writer.writerow([
@@ -2857,13 +2888,14 @@ def build_app(
         source/detail/severity/raw_event_type（§208）。
         """
         start_ts, end_ts = _history_range_ts(preset, start_date, end_date)
-        cat_types = _EVENT_CATEGORY_TYPES.get(category) if category else None
+        cat_types, cat_excl = _event_category_filter(category)
         search = (search or "").strip() or None
         title_types = _event_title_match_types(search) if search else None
         all_rows: list[dict] = []
         cursor = None
         while True:
             rows = db.get_events_range(start_ts=start_ts, end_ts=end_ts, category=cat_types,
+                                       category_exclude=cat_excl,
                                        search=search, cursor=cursor, limit=200,
                                        title_match_types=title_types)
             all_rows.extend(rows)
@@ -3954,7 +3986,8 @@ def build_app(
     # 单一事实源：raw event_type -> (display_title, category, severity_override)。
     # severity_override=None 表示沿用 DB 里存的 severity；否则用此值（§146-148：
     # 休眠=info 不标红、恢复=success、不可达=warning、损坏=error）。
-    # category ∈ 服务/应用/系统/GPU/传感器/数据库/备份/更新（§132）。
+    # category ∈ 服务/应用/系统/GPU/传感器/数据库/备份/更新/其它（§132；
+    # 「其它」= 未知 event_type 兜底桶，1.5.0 B7 起可筛选）。
     EVENT_PRESENTATION: dict[str, tuple[str, str, str | None]] = {
         # 服务
         "server_online": ("llama.cpp 服务已恢复", "服务", "success"),
@@ -4023,6 +4056,18 @@ def build_app(
     for _etype, (_t, _cat, _sv) in EVENT_PRESENTATION.items():
         _EVENT_CATEGORY_TYPES.setdefault(_cat, []).append(_etype)
 
+    def _event_category_filter(category: str | None) -> tuple[list[str] | None, list[str] | None]:
+        """B7（1.5.0 阶段四）：category 筛选 -> (IN 列表, NOT IN 排除集)。
+
+        「其它」是未知 event_type 的兜底桶（_present 的 fallback），没有固定
+        raw 类型集合，用 NOT IN 已知类型表达；此前下拉缺该项且映射查不到
+        会静默退化为不过滤。未知 category 返回 (None, None) = 不过滤。"""
+        if not category:
+            return None, None
+        if category == "其它":
+            return None, list(EVENT_PRESENTATION.keys())
+        return _EVENT_CATEGORY_TYPES.get(category), None
+
     @app.get("/api/events")
     async def api_events(
         limit: int = Query(30, ge=1, le=100),
@@ -4043,7 +4088,7 @@ def build_app(
         未知 event_type -> display_title="未知事件"，category 兜底"其它"，不崩（§145）。
         """
         start_ts, end_ts = _history_range_ts(preset, start_date, end_date)
-        cat_types = _EVENT_CATEGORY_TYPES.get(category) if category else None
+        cat_types, cat_excl = _event_category_filter(category)
         cur = None
         if cursor:
             try:
@@ -4056,6 +4101,7 @@ def build_app(
         search = (search or "").strip() or None
         title_types = _event_title_match_types(search) if search else None
         rows = db.get_events_range(start_ts=start_ts, end_ts=end_ts, category=cat_types,
+                                   category_exclude=cat_excl,
                                    min_severity=min_severity, search=search,
                                    cursor=cur, limit=limit + 1,
                                    title_match_types=title_types)
@@ -4097,7 +4143,9 @@ def build_app(
             "next_cursor": next_cursor,
             "has_more": has_more,
             # 供前端分类 Filter 的可选项（固定展示顺序；前端按当前数据计数显示）
-            "categories": ["服务", "应用", "系统", "GPU", "传感器", "数据库", "备份", "更新"],
+            # B7（1.5.0 阶段四）：补「其它」——未知 event_type 兜底桶（_present
+            # fallback 同字）一直存在于数据与导出 CSV，筛选下拉缺它导致不可筛选。
+            "categories": ["服务", "应用", "系统", "GPU", "传感器", "数据库", "备份", "更新", "其它"],
         }
 
     @app.post("/api/data/check-database", dependencies=[Depends(_require_loopback)])

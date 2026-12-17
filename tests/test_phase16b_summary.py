@@ -203,6 +203,41 @@ class Phase16BSummaryTests(unittest.TestCase):
         finally:
             client.__exit__(None, None, None)
 
+    def test_events_category_other_filter(self):
+        """B7（1.5.0 阶段四）：category=其它 必须只筛未知 event_type 兜底桶。
+
+        此前下拉缺「其它」且映射查不到会静默退化为不过滤。"""
+        client, _collector, db = self._start(wall=_unix(2026, 9, 22, 12, 0, 0))
+        try:
+            base = _unix(2026, 9, 22, 9, 0, 0)
+
+            def _seed_known_unknown():
+                # server_offline 在 EVENT_PRESENTATION（服务类）；
+                # ev_unknown_* 不在映射 -> display_category 兜底「其它」
+                db.record_event("server_offline", "warning", "collector", {}, now=base)
+                db.record_event("ev_unknown_a", "info", "test", {}, now=base + 60)
+                db.record_event("ev_unknown_b", "info", "test", {}, now=base + 120)
+
+            self._portal_seed(client, _seed_known_unknown)
+            data = client.get("/api/events", params={"category": "其它", "limit": 30}).json()
+            types = [e["event_type"] for e in data["events"]]
+            self.assertIn("ev_unknown_a", types)
+            self.assertIn("ev_unknown_b", types)
+            self.assertNotIn("server_offline", types)
+            for e in data["events"]:
+                self.assertEqual(e["display_category"], "其它")
+            # 下拉选项必须含「其它」（前端按 categories 种子化）
+            self.assertIn("其它", data["categories"])
+            # CSV 导出同口径（NOT IN 已知类型）
+            r = client.get("/api/data/export/events.csv",
+                           params={"preset": "all", "category": "其它"})
+            self.assertEqual(r.status_code, 200)
+            body = r.content.decode("utf-8-sig")
+            self.assertIn("ev_unknown_a", body)
+            self.assertNotIn("server_offline", body)
+        finally:
+            client.__exit__(None, None, None)
+
     def test_reset_keeps_events_clears_gaps(self):
         # 与 0.16.12 语义一致：reset 清 data_gaps、保留 monitor_events
         client, _collector, db = self._start(wall=_unix(2026, 9, 22, 12, 0, 0))

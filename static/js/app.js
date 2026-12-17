@@ -1194,7 +1194,8 @@
     }
     var url = { token: "/api/data/export/daily.csv", gpu: "/api/data/export/gpu_daily.csv",
                 gaps: "/api/data/export/gaps.csv", events: "/api/data/export/events.csv" }[kind];
-    // token/gpu daily 也遵守范围（daily.csv 支持 start_date/end_date；preset 不支持，custom 才传）
+    // token/gpu daily 与 gaps/events 同遵守范围（1.5.0 B5 起 preset 也支持，
+    // 后端 _export_date_range 与 /api/daily 同源口径）
     window.location.href = url + "?" + params;
   }
   function bindHistoryExports() {

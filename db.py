@@ -1690,6 +1690,7 @@ class Database:
         cursor: tuple[int, int] | None = None,
         limit: int = 30,
         title_match_types: list[str] | None = None,
+        category_exclude: list[str] | None = None,
     ) -> list[dict]:
         """
         按范围/分类/最低级别/关键词查询 monitor_events（timestamp DESC, id DESC），
@@ -1697,6 +1698,8 @@ class Database:
         Presentation Layer 同一映射，单一事实源在 server.py）。
         title_match_types：展示层标题（中文，如"系统休眠"）匹配到的 raw event_type 集合，
         让"按看到的标题搜索"也命中（与 raw LIKE 并列 OR）。
+        category_exclude：NOT IN 排除集（B7「其它」兜底桶 = 不在已知映射的
+        event_type；与 category IN 互斥使用）。
         """
         sql = "SELECT * FROM monitor_events WHERE 1=1"
         args: list = []
@@ -1709,6 +1712,9 @@ class Database:
         if category:
             sql += " AND event_type IN (" + ",".join("?" for _ in category) + ")"
             args.extend(category)
+        if category_exclude:
+            sql += " AND event_type NOT IN (" + ",".join("?" for _ in category_exclude) + ")"
+            args.extend(category_exclude)
         if min_severity:
             # 级别序 info < warning < error：min_severity="warning" -> 只留 warning+error
             if min_severity == "warning":
