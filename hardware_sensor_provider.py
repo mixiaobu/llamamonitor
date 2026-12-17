@@ -120,7 +120,8 @@ class HardwareSensorProvider:
         self._last_state: str | None = None
         self.latest: dict[str, dict] = {}
         self.fans: list[dict] = []
-        self.counts: dict[str, int] = {"cpu": 0, "motherboard": 0, "cooling": 0, "storage": 0}
+        self.counts: dict[str, int] = {"cpu": 0, "motherboard": 0, "cooling": 0,
+                                        "storage": 0, "gpu": 0}
         self.last_bridge_update: float | None = None
         # Bridge 进程
         self._proc: subprocess.Popen | None = None
@@ -428,7 +429,7 @@ class HardwareSensorProvider:
             if hw_name in fans_rpm:
                 fans_rpm[hw_name]["control_percent"] = entry["value"]
         self.fans = list(fans_rpm.values())
-        counts = {"cpu": 0, "motherboard": 0, "cooling": 0, "storage": 0}
+        counts = {"cpu": 0, "motherboard": 0, "cooling": 0, "storage": 0, "gpu": 0}
         for entry in latest.values():
             hw_type = (entry["hardware_type"] or "").lower()
             if hw_type == "cpu":
@@ -437,7 +438,9 @@ class HardwareSensorProvider:
                 counts["motherboard"] += 1
             elif hw_type in ("cooling", "fan"):
                 counts["cooling"] += 1
-            elif hw_type in ("storage", "gpu"):
+            elif hw_type == "gpu":
+                counts["gpu"] += 1  # A9：GPU 传感器单列，不再混入 storage 类计数
+            elif hw_type == "storage":
                 counts["storage"] += 1
         self.counts = counts
 

@@ -434,8 +434,8 @@
     // Round-7 §117-§119：不罗列「CPU 49个 主板2个」统计——汇总为一行「已检测 N 个传感器」，
     // 分类明细放 tooltip；明细行折叠在 <details>（sms-detail 默认 hidden 由 JS 控制）。
     var total = 0, rows = [];
-    ["cpu", "motherboard", "cooling", "storage"].forEach(function (k) {
-      var label = { cpu: "CPU", motherboard: "主板", cooling: "散热", storage: "存储" }[k];
+    ["cpu", "motherboard", "cooling", "storage", "gpu"].forEach(function (k) {
+      var label = { cpu: "CPU", motherboard: "主板", cooling: "散热", storage: "存储", gpu: "GPU" }[k];
       if (counts[k] != null && counts[k] > 0) { total += counts[k]; rows.push(label + " " + counts[k]); }
     });
     if (total > 0) {

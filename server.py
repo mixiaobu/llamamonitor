@@ -947,6 +947,14 @@ def build_app(
                 "system-poll", "system",
                 float(system.config.system.poll_interval_seconds), _system_work)
             system_task = sys_entry.task
+            # A7（1.5.0 阶段四）：启动即采——DeadlineScheduler 首轮等一个周期
+            # （scheduling.py run() deadline=now+interval），不补这一次的话启动后
+            # 首个 interval 内 /api/system/status 全 null（GPU 有启动即 poll_once，
+            # 此前不对称）。复用 _system_work 保证 GPU 功耗/传感器同步同路径。
+            try:
+                await _system_work()
+            except Exception:
+                logger.warning("系统启动即采失败（不影响后续周期）", exc_info=True)
 
         # 1.1：llama Runtime 采集任务（1.3.3：/health /props /v1/models /lora /router
         # /SSE 独立子任务；/slots 由主采集器 HOT PATH 1s 提供，runtime 镜像）
@@ -1848,7 +1856,7 @@ def build_app(
             n_prompt = s.get("n_prompt_tokens")
             n_cache = s.get("n_prompt_tokens_cache")
             entry["cache_reuse_percent"] = (
-                round(n_cache / n_prompt * 100.0, 1)
+                round(n_cache / n_prompt * 100.0, 2)
                 if n_prompt and n_cache is not None and n_prompt > 0
                 else None
             )
@@ -3116,8 +3124,8 @@ def build_app(
         )
         denom = usage["prompt_tokens"] + usage["cached_tokens"]
         usage["cache_reuse_rate_percent"] = (
-            round(usage["cached_tokens"] / denom * 100.0, 1) if denom > 0 else None
-        )  # 分母 0 -> None（UI 显示 --，不显示 0%）
+            round(usage["cached_tokens"] / denom * 100.0, 2) if denom > 0 else None
+        )  # 分母 0 -> None（UI 显示 --，不显示 0%）；A4：与 usage-summary/range 统一 2 位
         schema_status = _schema_status_from_health()
         usage["db_status"] = schema_status
         usage["available"] = True
@@ -4548,7 +4556,8 @@ def build_app(
             if s_s > e_s:
                 raise HTTPException(status_code=400, detail="start_date 不能晚于 end_date")
             if e_s > today:
-                raise HTTPException(status_code=400, detail="end_date 不能晚于今天")
+                # A5（1.5.0 阶段四）：同 /api/summary——服务器日历日为准，钳制不 400。
+                e_s = today
             start_ts = datetime.strptime(s_s, "%Y-%m-%d").timestamp()
             # end_ts = end_date 当日 24:00（但今天则到 now；§57-58 未来时段不入 expected）
             end_next = (datetime.strptime(e_s, "%Y-%m-%d") + timedelta(days=1)).timestamp()
@@ -4642,7 +4651,10 @@ def build_app(
             if start_s > end_s:
                 raise HTTPException(status_code=400, detail="start_date 不能晚于 end_date")
             if end_s > today:
-                raise HTTPException(status_code=400, detail="end_date 不能晚于今天")
+                # A5（1.5.0 阶段四）：服务器本机日历日为准——前端 meta.today 跨
+                # 时区可能滞后，未来 end_date 不再 400；钳制到今天并在响应 range
+                # 回显钳制值（前端以 meta.today 重新同步）。
+                end_s = today
             span = (datetime.strptime(end_s, "%Y-%m-%d") - datetime.strptime(start_s, "%Y-%m-%d")).days
             if span + 1 > 3650:
                 raise HTTPException(status_code=400, detail="时间范围最多 3650 天")
@@ -4741,7 +4753,8 @@ def build_app(
         if start_s > end_s:
             raise HTTPException(status_code=400, detail="start_date 不能晚于 end_date")
         if end_s > today:
-            raise HTTPException(status_code=400, detail="end_date 不能晚于今天")
+            # A5（1.5.0 阶段四）：同 /api/summary——服务器日历日为准，钳制不 400。
+            end_s = today
         cal_days = (datetime.strptime(end_s, "%Y-%m-%d") - datetime.strptime(start_s, "%Y-%m-%d")).days + 1
         if cal_days > 3650:
             raise HTTPException(status_code=400, detail="时间范围最多 3650 天")
@@ -4859,7 +4872,10 @@ def build_app(
             if start_s > end_s:
                 raise HTTPException(status_code=400, detail="start_date 不能晚于 end_date")
             if end_s > today:
-                raise HTTPException(status_code=400, detail="end_date 不能晚于今天")
+                # A5（1.5.0 阶段四）：服务器本机日历日为准——前端 meta.today 跨
+                # 时区可能滞后，未来 end_date 不再 400；钳制到今天并在响应 range
+                # 回显钳制值（前端以 meta.today 重新同步）。
+                end_s = today
             if (datetime.strptime(end_s, "%Y-%m-%d") - datetime.strptime(start_s, "%Y-%m-%d")).days + 1 > 3650:
                 raise HTTPException(status_code=400, detail="时间范围最多 3650 天")
         all_rows = db.get_daily_usage()

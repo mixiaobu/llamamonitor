@@ -147,23 +147,28 @@
     };
   }
 
+  // A11（1.5.0 阶段四）：数值回显禁用 `|| 默认`——它把显式 0 静默当默认值
+  // （如 poll_interval_seconds: 0 回显成 2，用户误以为配置生效）。仅"非有限
+  // 数"（undefined/缺失/false/""）才落默认；0 原样回显暴露配置问题。
+  function _numOr(v, d) { return (typeof v === "number" && isFinite(v)) ? v : d; }
+
   function fillForm(c) {
     $("setServerUrl").value = (c.llama_server && c.llama_server.url) || "";
     $("setMetricsPath").value = (c.llama_server && c.llama_server.metrics_path) || "";
-    $("setTimeoutSec").value = (c.llama_server && c.llama_server.timeout_seconds) || 3;
+    $("setTimeoutSec").value = _numOr(c.llama_server && c.llama_server.timeout_seconds, 3);
     // 1.3.0：推理后端 + API Key（密码框不落值，只回显"是否已设置"）
     var provider = (c.llama_server && c.llama_server.provider) || "auto";
     $("setProvider").value = provider;
     $("setApiKey").value = "";
     $("setApiKey").placeholder = c.llama_server && c.llama_server.api_key_set
       ? "已设置（留空保持不变）" : "留空表示不发送";
-    $("setPollInterval").value = (c.collector && c.collector.poll_interval_seconds) || 2;
-    $("setLiveRetention").value = (c.collector && c.collector.live_retention_hours) || 48;
-    $("setPerfRetention").value = (c.perf && c.perf.retention_days) || 180;
+    $("setPollInterval").value = _numOr(c.collector && c.collector.poll_interval_seconds, 2);
+    $("setLiveRetention").value = _numOr(c.collector && c.collector.live_retention_hours, 48);
+    $("setPerfRetention").value = _numOr(c.perf && c.perf.retention_days, 180);
     $("setGpuEnabled").checked = !!(c.gpu && c.gpu.enabled);
-    $("setGpuPoll").value = (c.gpu && c.gpu.poll_interval_seconds) || 2;
-    $("setGpuRetention").value = (c.gpu && c.gpu.history_retention_hours) || 48;
-    $("setRefreshInterval").value = (c.ui && c.ui.refresh_interval_seconds) || 2;
+    $("setGpuPoll").value = _numOr(c.gpu && c.gpu.poll_interval_seconds, 2);
+    $("setGpuRetention").value = _numOr(c.gpu && c.gpu.history_retention_hours, 48);
+    $("setRefreshInterval").value = _numOr(c.ui && c.ui.refresh_interval_seconds, 2);
     $("setDefaultRange").value = defaultRangeToValue(c.ui && c.ui.daily_default_days);
     $("setTheme").value = (c.ui && c.ui.theme) || "system";
     // 访问范围（web.host 经 scope 映射）
@@ -172,24 +177,24 @@
     $("setWebScope").value = scope === "custom" ? "__custom__" : scope;
     $("setWebHost").value = scope === "custom" ? host : host;
     $("webCustomHostRow").style.display = scope === "custom" ? "" : "none";
-    $("setWebPort").value = (c.web && c.web.port) || 8765;
+    $("setWebPort").value = _numOr(c.web && c.web.port, 8765);
     $("setDbPath").value = (c.database && c.database.path) || "";
     $("setWal").value = String(!!(c.database && c.database.wal));
     $("setLogLevel").value = (c.logging && c.logging.level) || "INFO";
-    $("setMaxLogSize").value = (c.logging && c.logging.max_size_mb) || 10;
-    $("setLogBackupCount").value = (c.logging && c.logging.backup_count) || 5;
+    $("setMaxLogSize").value = _numOr(c.logging && c.logging.max_size_mb, 10);
+    $("setLogBackupCount").value = _numOr(c.logging && c.logging.backup_count, 5);
     $("setBackupAuto").checked = !!(c.backup && c.backup.automatic);
-    $("setBackupInterval").value = (c.backup && c.backup.interval_hours) || 24;
-    $("setBackupKeep").value = (c.backup && c.backup.keep_count) || 14;
+    $("setBackupInterval").value = _numOr(c.backup && c.backup.interval_hours, 24);
+    $("setBackupKeep").value = _numOr(c.backup && c.backup.keep_count, 14);
     $("setUpdatesEnabled").checked = !!(c.updates && c.updates.check_enabled);
-    $("setUpdateInterval").value = (c.updates && c.updates.check_interval_hours) || 24;
+    $("setUpdateInterval").value = _numOr(c.updates && c.updates.check_interval_hours, 24);
     $("setUpdateAutoDownload").checked = !!(c.updates && c.updates.auto_download);
     $("setSysEnabled").checked = !!(c.system && c.system.enabled);
-    $("setSysPoll").value = (c.system && c.system.poll_interval_seconds) || 2;
-    $("setSysHistory").value = (c.system && c.system.history_interval_seconds) || 2;
-    $("setSysRetention").value = (c.system && c.system.history_retention_hours) || 48;
+    $("setSysPoll").value = _numOr(c.system && c.system.poll_interval_seconds, 2);
+    $("setSysHistory").value = _numOr(c.system && c.system.history_interval_seconds, 2);
+    $("setSysRetention").value = _numOr(c.system && c.system.history_retention_hours, 48);
     $("setSysAdvanced").checked = !(c.system && c.system.advanced_sensors === false);
-    $("setSysAdvPoll").value = (c.system && c.system.advanced_sensor_interval_seconds) || 2;
+    $("setSysAdvPoll").value = _numOr(c.system && c.system.advanced_sensor_interval_seconds, 2);
     if (c.paths) lastPaths = c.paths;
     updateDbPathHint();
     updateWebHostHint();

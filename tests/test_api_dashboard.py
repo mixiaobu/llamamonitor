@@ -279,11 +279,14 @@ class UsageSummaryApiTests(unittest.TestCase):
             # 派生字段
             self.assertEqual(data["days"][0]["logical_tokens"], 18)
             self.assertEqual(data["days"][0]["compute_tokens"], 13)
-            # 校验 400：只给一个 / 起>止 / 止>今天
+            # 校验 400：只给一个 / 起>止 / 非法日期（止>今天 已改钳制，见下）
             self.assertEqual(client.get("/api/daily", params={"start_date": d0}).status_code, 400)
             self.assertEqual(client.get("/api/daily", params={"start_date": d1, "end_date": d0}).status_code, 400)
             future = "2999-01-01"
-            self.assertEqual(client.get("/api/daily", params={"start_date": d0, "end_date": future}).status_code, 400)
+            # A5（1.5.0 阶段四）：未来 end_date 不再 400——钳制到服务器 today 并回显
+            r = client.get("/api/daily", params={"start_date": d0, "end_date": future})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.json()["range"]["end_date"], today)
             self.assertEqual(client.get("/api/daily", params={"start_date": "bad", "end_date": d1}).status_code, 400)
         finally:
             client.__exit__(None, None, None)

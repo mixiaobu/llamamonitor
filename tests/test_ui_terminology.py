@@ -577,5 +577,51 @@ class PollingV2Phase3ContractTests(unittest.TestCase):
         self.assertIn("LM.poll.setPage(name);", self.nav)
 
 
+class Phase4Batch1ContractTests(unittest.TestCase):
+    """1.5.0 阶段四首批回归防护：A4 舍入统一 2 位 / A5 今天钳制 /
+    A7 系统启动即采 / A9 GPU 传感器归类 / A11 数值回显 _numOr。
+    静态断言（与本文件既有风格一致）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = STATIC.parent
+        cls.server = (cls.root / "server.py").read_text(encoding="utf-8")
+        cls.hsp = (cls.root / "hardware_sensor_provider.py").read_text(encoding="utf-8")
+        cls.settings = (STATIC / "js" / "settings.js").read_text(encoding="utf-8")
+        cls.system = (STATIC / "js" / "system.js").read_text(encoding="utf-8")
+
+    def test_a4_rounding_unified_two_dp(self):
+        # A4：缓存复用率四处（slots/overview/usage-summary/range）统一 2 位；
+        # :321 功率百分比是不同指标，保留 1 位不在本断言范围。
+        self.assertNotIn("round(n_cache / n_prompt * 100.0, 1)", self.server)
+        self.assertNotIn("/ denom * 100.0, 1)", self.server)
+        self.assertIn("round(n_cache / n_prompt * 100.0, 2)", self.server)
+        self.assertIn("/ denom * 100.0, 2)", self.server)
+
+    def test_a5_future_end_clamped_not_400(self):
+        # A5：未来 end_date 钳制到服务器 today（跨时区前端滞后不再 400）
+        self.assertNotIn('detail="end_date 不能晚于今天"', self.server)
+        self.assertIn("end_s = today", self.server)
+
+    def test_a7_system_start_instant_sample(self):
+        # A7：系统启动即采一次（与 GPU poll_once 对称；DeadlineScheduler
+        # 首轮等一个周期，不补则启动后首个 interval 全 null）
+        self.assertIn("await _system_work()", self.server)
+
+    def test_a9_gpu_sensor_own_category(self):
+        # A9：GPU 传感器单列 gpu 类，不再混入 storage 计数
+        self.assertIn('"storage": 0, "gpu": 0', self.hsp)
+        self.assertIn('counts["gpu"] += 1', self.hsp)
+        self.assertIn('gpu: "GPU"', self.system)
+
+    def test_a11_settings_numor_guard(self):
+        # A11：数值回显 _numOr（显式 0 原样暴露），`|| 默认` 仅留字符串字段
+        self.assertIn("function _numOr(v, d)", self.settings)
+        self.assertIn('$("setPollInterval").value = _numOr(', self.settings)
+        self.assertNotIn(
+            '$("setPollInterval").value = (c.collector && c.collector.poll_interval_seconds) || 2;',
+            self.settings)
+
+
 if __name__ == "__main__":
     unittest.main()

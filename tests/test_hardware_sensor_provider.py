@@ -180,12 +180,14 @@ class FanPairingTests(unittest.TestCase):
                 _sensor("Motherboard", "voltage", "Vcore", 1.25, "V"),
                 _sensor("Storage", "temperature", "SSD Temp", 40.0, "°C"),
                 _sensor("Cooling", "fan", "Fan", 900.0, "RPM"),
+                _sensor("GPU", "temperature", "GPU Temp", 60.0, "°C"),
             ]})
             counts = p.snapshot()["counts"]
             self.assertEqual(counts["cpu"], 1)
             self.assertEqual(counts["motherboard"], 1)
             self.assertEqual(counts["storage"], 1)
             self.assertEqual(counts["cooling"], 1)
+            self.assertEqual(counts["gpu"], 1)  # A9：GPU 不再计入 storage
         finally:
             db.close()
 
