@@ -78,9 +78,14 @@
 | 方法 | 路径 | L | 说明 |
 |---|---|---|---|
 | GET | `/api/config` | ✓ | 当前配置（回环保护，AUDIT-SEC-001） |
-| PUT | `/api/config` | ✓ | 更新配置（写 config.json） |
+| PUT | `/api/config` | ✓ | 更新配置（1.5.0 事务化热生效：校验→应用→持久化，失败回滚；响应含分类清单） |
 | GET | `/api/config/defaults` | | 默认配置形状 |
 | POST | `/api/config/test-connection` | ✓ | 探测 llama-server /metrics 连通性 |
+
+PUT `/api/config` 响应（1.5.0+）：`{"success": true, "changed": [...], "hot_applied": [...], "frontend_applied": [...], "restart_fields": [...], "restart_required": bool, "error": {...}?}`。
+字段分三类：`hot_applied`（后端即时生效，如采集/遥测/GPU/系统间隔、Strata 连接受控热切换）、`frontend_applied`（前端即时生效，如 ui.refresh_interval_seconds、主题）、`restart_fields`（需重启，如 web.port、database.path、logging.*）。
+校验失败/写盘失败时事务回滚：内存与磁盘配置均不变，`changed` 为空并附 `error`（400 校验错误 / 500 写盘错误）。
+GET `/api/config` 响应含 `perf` 段（`{"retention_days": int}`，1.4.0 引入、1.5.0 起可在设置页修改）。
 
 ### GPU（只读）
 

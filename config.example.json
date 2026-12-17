@@ -10,6 +10,9 @@
     "poll_interval_seconds": 5,
     "live_retention_hours": 48
   },
+  "perf": {
+    "retention_days": 180
+  },
   "gpu": {
     "enabled": true,
     "poll_interval_seconds": 5,

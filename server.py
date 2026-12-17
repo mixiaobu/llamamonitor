@@ -76,6 +76,7 @@ from config import (
     validate_updates,
 )
 from db import CURRENT_SCHEMA_VERSION, Database, local_date
+from runtime_config import RuntimeConfigManager
 from update_service import UpdateError, UpdateService
 from version import APP_NAME, __version__
 
@@ -802,6 +803,15 @@ def build_app(
     auto_backup_enabled = bool(cfg_backup.automatic) if cfg_backup else True
     auto_backup_interval_h = cfg_backup.interval_hours if cfg_backup else 24.0
 
+    # ---- 1.5.0 阶段二：运行时配置管理器（PUT /api/config 事务化提交 + 热生效） ----
+    # 订阅者 = 各采集器的 apply_config_update（快照属性刷新）；gpu/system/sensors/
+    # runtime 活读 config，重绑引用即可。backup.automatic/interval_hours 在备份
+    # 循环内活读（见 _backup_periodic），backup.keep_count 在 PUT 端点热更实例属性。
+    config_manager = RuntimeConfigManager(loaded, db=db) if loaded is not None else None
+    if config_manager is not None:
+        for _sub in (collector, gpu, runtime, system, sensors):
+            config_manager.add_subscriber(_sub)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         # ---- 启动（Phase 11 顺序：DB 健康检查 -> 重启缺口检测 -> 首采 -> 服务） ----
@@ -948,43 +958,47 @@ def build_app(
             gpu_task = asyncio.create_task(_gpu_periodic())
 
         # 4) 自动备份后台任务：每 CHECK_INTERVAL 秒检查一次是否到期（只 stat 文件，
-        #    开销可忽略）；到期才真正备份（to_thread 不阻塞事件循环）
-        backup_task = None
-        if auto_backup_enabled:
-            async def _backup_periodic() -> None:
-                # AUDIT-DB-002：连续失败后退避到 1h（原实现每 60s 重试，备份盘长期
-                # 不可写时 backup_history 每天 1440 行 + 1440 条 error 事件无界累积）
-                consecutive_failures = 0
-                while True:
-                    sleep_s = CHECK_INTERVAL_SECONDS if consecutive_failures == 0 else 3600
-                    await asyncio.sleep(sleep_s)
-                    try:
-                        if await asyncio.to_thread(backup_mgr.is_due, auto_backup_interval_h):
-                            result = await asyncio.to_thread(backup_mgr.create_backup, "automatic")
-                            if result.success:
-                                if consecutive_failures > 0:
-                                    logger.info("自动备份恢复（此前连续失败 %d 次）", consecutive_failures)
-                                consecutive_failures = 0
-                                db.record_backup("automatic", result.path, result.size,
-                                                 result.verified, success=True,
-                                                 now=default_clock.now())
-                                db.record_event("backup_created", "info", "backup",
-                                                {"path": result.path, "type": "automatic",
-                                                 "rotated": result.rotated},
-                                                now=default_clock.now())
-                            else:
-                                consecutive_failures += 1
-                                db.record_backup("automatic", result.path, None, False,
-                                                 success=False, now=default_clock.now())
-                                db.record_event("backup_created", "error", "backup",
-                                                {"path": result.path, "type": "automatic",
-                                                 "error": result.error},
-                                                now=default_clock.now())
-                    except Exception:
-                        consecutive_failures += 1
-                        logger.warning("自动备份任务异常（不影响采集）", exc_info=True)
+        #    开销可忽略）；到期才真正备份（to_thread 不阻塞事件循环）。
+        #    1.5.0 阶段二：任务恒创建，automatic/interval_hours 循环内活读
+        #    （启用/停用自动备份与改间隔即时生效，无需重启）。
+        async def _backup_periodic() -> None:
+            # AUDIT-DB-002：连续失败后退避到 1h（原实现每 60s 重试，备份盘长期
+            # 不可写时 backup_history 每天 1440 行 + 1440 条 error 事件无界累积）
+            consecutive_failures = 0
+            while True:
+                sleep_s = CHECK_INTERVAL_SECONDS if consecutive_failures == 0 else 3600
+                await asyncio.sleep(sleep_s)
+                cfg_b = loaded.config.backup if loaded is not None else None
+                if cfg_b is not None and not cfg_b.automatic:
+                    continue  # 1.5.0 阶段二：自动备份已停用（热生效）
+                interval_h = cfg_b.interval_hours if cfg_b is not None else auto_backup_interval_h
+                try:
+                    if await asyncio.to_thread(backup_mgr.is_due, interval_h):
+                        result = await asyncio.to_thread(backup_mgr.create_backup, "automatic")
+                        if result.success:
+                            if consecutive_failures > 0:
+                                logger.info("自动备份恢复（此前连续失败 %d 次）", consecutive_failures)
+                            consecutive_failures = 0
+                            db.record_backup("automatic", result.path, result.size,
+                                             result.verified, success=True,
+                                             now=default_clock.now())
+                            db.record_event("backup_created", "info", "backup",
+                                            {"path": result.path, "type": "automatic",
+                                             "rotated": result.rotated},
+                                            now=default_clock.now())
+                        else:
+                            consecutive_failures += 1
+                            db.record_backup("automatic", result.path, None, False,
+                                             success=False, now=default_clock.now())
+                            db.record_event("backup_created", "error", "backup",
+                                            {"path": result.path, "type": "automatic",
+                                             "error": result.error},
+                                            now=default_clock.now())
+                except Exception:
+                    consecutive_failures += 1
+                    logger.warning("自动备份任务异常（不影响采集）", exc_info=True)
 
-            backup_task = asyncio.create_task(_backup_periodic())
+        backup_task = asyncio.create_task(_backup_periodic())
 
         # 5) Phase 13：启动后一次性自动更新检查（§69）——只在 check_enabled 且距上次
         #    检查 >= check_interval_hours 时访问 GitHub；网络错误绝不影响监控。
@@ -1301,6 +1315,10 @@ def build_app(
                 "poll_interval_seconds": cfg.collector.poll_interval_seconds,
                 "live_retention_hours": cfg.collector.live_retention_hours,
             },
+            # 1.5.0 阶段二（B6）：性能分析保留天数（perf_requests/config_changes 清理）
+            "perf": {
+                "retention_days": cfg.perf.retention_days,
+            },
             "gpu": {
                 "enabled": cfg.gpu.enabled,
                 "poll_interval_seconds": cfg.gpu.poll_interval_seconds,
@@ -1366,34 +1384,28 @@ def build_app(
         - 逐字段类型 + 范围校验（复用 config.py 的校验器）；
         - 保留原文件中的未知字段与用户未修改的字段（在原始 dict 上合并）；
         - 原子写入：临时文件 + fsync + os.replace（config.py 实现）。
-        保存不会热重载：除 ui.theme（纯前端显示）外都需要重启生效。
+
+        1.5.0 阶段二：事务化提交 + 热生效（runtime_config.RuntimeConfigManager）——
+        校验失败不写盘不动内存；写盘成功后原地替换内存段对象并通知采集器
+        （间隔/URL/超时/API Key 等即时生效）。响应新增 hot_applied /
+        frontend_applied / restart_fields 三分类（restart_required 语义不变）。
         """
         if loaded is None:
             raise HTTPException(status_code=404, detail="config not loaded")
-        if not isinstance(payload, dict):
-            return JSONResponse(status_code=400, content=_err("CONFIG_VALIDATION_ERROR", "请求体必须是 JSON 对象"))
-        existing = read_raw_config(loaded.path)
-        # 1.3.0：API Key 空值 = 保持不变。设置页密码框默认空白（值只进不落），
-        # 直接存空串会在每次保存时静默抹掉已设置的密钥；清空密钥走配置文件。
-        ls_upd = payload.get("llama_server")
-        if isinstance(ls_upd, dict) and ls_upd.get("api_key") == "":
-            del ls_upd["api_key"]
-        candidate, changed, errors = validate_updates(existing, payload)
-        if errors:
-            field = None
-            m = re.search(r"Invalid config value ([\w.]+)=", errors[0])
-            if m:
-                field = m.group(1)
-            logger.warning("配置更新被拒绝: %s", errors[0])
-            return JSONResponse(status_code=400, content=_err("CONFIG_VALIDATION_ERROR", errors[0], field))
-        atomic_write_json(loaded.path, candidate)
-        # 日志不记录配置内容（避免将来敏感配置泄漏），只记录变更字段
-        logger.info("Config saved: %d changed field(s): %s", len(changed), ", ".join(changed) if changed else "-")
-        restart_required = any(key != "ui.theme" for key in changed)
-        return JSONResponse(
-            status_code=200,
-            content={"success": True, "restart_required": restart_required, "changed": changed},
-        )
+        result = config_manager.commit(payload)
+        if not result.get("success"):
+            return JSONResponse(status_code=400, content=_err(
+                result.get("error_code", "CONFIG_VALIDATION_ERROR"),
+                result.get("message", "配置无效"),
+                result.get("field"),
+            ))
+        # backup.keep_count 热更（BackupManager 实例属性；轮换在下次备份时生效）
+        if "backup.keep_count" in result.get("changed", []):
+            try:
+                backup_mgr.keep_count = max(1, int(loaded.config.backup.keep_count))
+            except Exception:
+                logger.exception("backup.keep_count 热更失败（不影响提交）")
+        return JSONResponse(status_code=200, content=result)
 
     @app.post("/api/config/test-connection", dependencies=[Depends(_require_loopback)])
     async def api_test_connection(payload: dict) -> dict:

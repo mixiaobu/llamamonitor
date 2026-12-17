@@ -189,6 +189,16 @@ class HardwareSensorProvider:
                 logger.debug("sweep_orphans 单进程处理失败: %r", exc)
         return killed
 
+    def apply_config_update(self, new_cfg: "AppConfig", changed: list[str]) -> None:
+        """
+        1.5.0 阶段二：配置热生效（RuntimeConfigManager 提交成功后通知）。
+
+        传感器活读 self.config.system.*（advanced_sensor_interval_seconds 等），
+        段对象已原地替换；这里仅重绑 config 引用（测试注入场景）。
+        advanced_sensors 开关属重启类（bridge 启动期构建）。
+        """
+        self.config = new_cfg
+
     def stop(self) -> None:
         """
         优雅终止（幂等）：置 stop 标志 -> 关 Bridge stdin（Bridge 检测到 EOF 退出）

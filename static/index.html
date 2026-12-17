@@ -1675,7 +1675,7 @@
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <div class="setting-title">服务地址 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div>
+                <div class="setting-title">服务地址 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div>
                 <div class="setting-desc">基础地址，例如 http://127.0.0.1:9091，不包含接口路径。</div>
               </div>
               <div class="setting-control">
@@ -1684,14 +1684,14 @@
               <div class="field-error" id="setServerUrlErr" hidden></div>
             </div>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">Metrics 路径 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">llama.cpp 的 Prometheus 指标路径（默认 /metrics）；Strata 自动读取 /metrics（JSON）+ /status，此路径留空或 /metrics 均可。</div></div>
+              <div class="setting-info"><div class="setting-title">Metrics 路径 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">llama.cpp 的 Prometheus 指标路径（默认 /metrics）；Strata 自动读取 /metrics（JSON）+ /status，此路径留空或 /metrics 均可。</div></div>
               <div class="setting-control">
                 <input class="input w-l" id="setMetricsPath" type="text" spellcheck="false" aria-label="Metrics 路径">
               </div>
               <div class="field-error" id="setMetricsPathErr" hidden></div>
             </div>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">请求超时 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">读取监控接口的请求超时时间（1~30 秒）。</div></div>
+              <div class="setting-info"><div class="setting-title">请求超时 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">读取监控接口的请求超时时间（1~30 秒）。</div></div>
               <div class="setting-control">
                 <div class="input-suffix">
                   <input class="input w-s" id="setTimeoutSec" type="number" min="1" max="30" step="1" inputmode="numeric" aria-label="请求超时秒数">
@@ -1701,7 +1701,7 @@
               <div class="field-error" id="setTimeoutSecErr" hidden></div>
             </div>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">API Key <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">若服务端启用了 API Key 鉴权则填写（留空表示不发送）。只保存在本地配置，不进入日志与数据库。</div></div>
+              <div class="setting-info"><div class="setting-title">API Key <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">若服务端启用了 API Key 鉴权则填写（留空表示不发送）。只保存在本地配置，不进入日志与数据库。</div></div>
               <div class="setting-control">
                 <input class="input w-l" id="setApiKey" type="password" spellcheck="false" placeholder="留空表示不发送" aria-label="API Key" autocomplete="off">
               </div>
@@ -1720,7 +1720,7 @@
             <h2>指标采集</h2>
             <p class="settings-desc">从 llama-server 采集监控指标的周期与历史保留。</p>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">指标采样间隔 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">从 llama-server Metrics 读取数据的间隔（推荐 2–5 秒）。这是后台采样周期，不是页面刷新间隔。</div></div>
+              <div class="setting-info"><div class="setting-title">指标采样间隔 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">从 llama-server Metrics 读取数据的间隔（推荐 2–5 秒）。这是后台采样周期，不是页面刷新间隔。</div></div>
               <div class="setting-control">
                 <div class="input-suffix">
                   <input class="input w-s" id="setPollInterval" type="number" min="1" max="3600" step="1" inputmode="numeric" aria-label="指标采样间隔秒数">
@@ -1730,7 +1730,7 @@
               <div class="field-error" id="setPollIntervalErr" hidden></div>
             </div>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">短期历史保留 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">保留实时采样的历史（不影响每日统计）。</div></div>
+              <div class="setting-info"><div class="setting-title">短期历史保留 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">保留实时采样的历史（不影响每日统计）。</div></div>
               <div class="setting-control">
                 <div class="input-suffix">
                   <input class="input w-s" id="setLiveRetention" type="number" min="1" max="8760" step="1" inputmode="numeric" aria-label="短期历史保留小时数">
@@ -1738,6 +1738,16 @@
                 </div>
               </div>
               <div class="field-error" id="setLiveRetentionErr" hidden></div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-info"><div class="setting-title">性能分析保留 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">性能分析请求明细与配置变更事件的保留天数（每小时快照清理超期记录）。</div></div>
+              <div class="setting-control">
+                <div class="input-suffix">
+                  <input class="input w-s" id="setPerfRetention" type="number" min="1" max="3650" step="1" inputmode="numeric" aria-label="性能分析保留天数">
+                  <span class="suffix">天</span>
+                </div>
+              </div>
+              <div class="field-error" id="setPerfRetentionErr" hidden></div>
             </div>
           </div>
 
@@ -1789,7 +1799,7 @@
             </div>
             <div class="gpu-params" id="gpuParams">
               <div class="setting-row">
-                <div class="setting-info"><div class="setting-title">GPU 采样间隔 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">读取 nvidia-smi 的采样周期。</div></div>
+                <div class="setting-info"><div class="setting-title">GPU 采样间隔 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">读取 nvidia-smi 的采样周期。</div></div>
                 <div class="setting-control">
                   <div class="input-suffix">
                     <input class="input w-s" id="setGpuPoll" type="number" min="1" max="3600" step="1" inputmode="numeric" aria-label="GPU 采样间隔秒数">
@@ -1799,7 +1809,7 @@
                 <div class="field-error" id="setGpuPollErr" hidden></div>
               </div>
               <div class="setting-row">
-                <div class="setting-info"><div class="setting-title">短期历史保留 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">GPU 实时采样的保留时长。</div></div>
+                <div class="setting-info"><div class="setting-title">短期历史保留 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">GPU 实时采样的保留时长。</div></div>
                 <div class="setting-control">
                   <div class="input-suffix">
                     <input class="input w-s" id="setGpuRetention" type="number" min="1" max="8760" step="1" inputmode="numeric" aria-label="GPU 短期历史保留小时数">
@@ -1809,7 +1819,7 @@
                 <div class="field-error" id="setGpuRetentionErr" hidden></div>
               </div>
               <div class="setting-row">
-                <div class="setting-info"><div class="setting-title">监控的 GPU <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">未选择时监控所有已检测到的 GPU。</div></div>
+                <div class="setting-info"><div class="setting-title">监控的 GPU <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">未选择时监控所有已检测到的 GPU。</div></div>
                 <div class="setting-control gpu-device-list" id="gpuDeviceList">
                   <div class="gpu-device-head">
                     <span class="gpu-device-count" id="gpuDeviceCount">检测中…</span>
@@ -1854,7 +1864,7 @@
             </div>
             <div class="sys-params" id="sysParams">
               <div class="setting-row">
-                <div class="setting-info"><div class="setting-title">基础采样间隔 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">CPU / 内存 / 磁盘 / 网络 的实时采样周期。</div></div>
+                <div class="setting-info"><div class="setting-title">基础采样间隔 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">CPU / 内存 / 磁盘 / 网络 的实时采样周期。</div></div>
                 <div class="setting-control">
                   <div class="input-suffix">
                     <input class="input w-s" id="setSysPoll" type="number" min="1" max="3600" step="1" inputmode="numeric" aria-label="基础采样间隔秒数">
@@ -1864,7 +1874,7 @@
                 <div class="field-error" id="setSysPollErr" hidden></div>
               </div>
               <div class="setting-row">
-                <div class="setting-info"><div class="setting-title">历史写入间隔 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">将实时系统采样写入短期历史的间隔（采样更频繁，按此周期落库）。</div></div>
+                <div class="setting-info"><div class="setting-title">历史写入间隔 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">将实时系统采样写入短期历史的间隔（采样更频繁，按此周期落库）。</div></div>
                 <div class="setting-control">
                   <div class="input-suffix">
                     <input class="input w-s" id="setSysHistory" type="number" min="1" max="3600" step="1" inputmode="numeric" aria-label="历史写入间隔秒数">
@@ -1874,7 +1884,7 @@
                 <div class="field-error" id="setSysHistoryErr" hidden></div>
               </div>
               <div class="setting-row">
-                <div class="setting-info"><div class="setting-title">短期历史保留 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">系统实时采样的保留时长。</div></div>
+                <div class="setting-info"><div class="setting-title">短期历史保留 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">系统实时采样的保留时长。</div></div>
                 <div class="setting-control">
                   <div class="input-suffix">
                     <input class="input w-s" id="setSysRetention" type="number" min="1" max="8760" step="1" inputmode="numeric" aria-label="系统短期历史保留小时数">
@@ -1892,7 +1902,7 @@
             </div>
             <div class="sys-adv-params" id="sysAdvParams">
               <div class="setting-row">
-                <div class="setting-info"><div class="setting-title">高级传感器采样间隔 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">硬件传感器桥接输出的周期。</div></div>
+                <div class="setting-info"><div class="setting-title">高级传感器采样间隔 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">硬件传感器桥接输出的周期。</div></div>
                 <div class="setting-control">
                   <div class="input-suffix">
                     <input class="input w-s" id="setSysAdvPoll" type="number" min="1" max="3600" step="1" inputmode="numeric" aria-label="高级传感器采样间隔秒数">

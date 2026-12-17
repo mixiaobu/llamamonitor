@@ -134,7 +134,7 @@ class ConfigApiTests(unittest.TestCase):
         finally:
             client.__exit__(None, None, None)
 
-    # 3) 合法更新：changed / restart_required / 文件更新 / 未改字段保留
+    # 3) 合法更新：changed / 生效分类（1.5.0 阶段二）/ 文件更新 / 未改字段保留
     def test_put_valid_updates(self):
         client = self._start()
         try:
@@ -146,7 +146,12 @@ class ConfigApiTests(unittest.TestCase):
             data = r.json()
             self.assertTrue(data["success"])
             self.assertEqual(data["changed"], ["llama_server.url", "collector.poll_interval_seconds"])
-            self.assertTrue(data["restart_required"])
+            # 1.5.0 阶段二：url 与 poll_interval 均为后端热生效字段 -> 无需重启
+            self.assertFalse(data["restart_required"])
+            self.assertEqual(data["hot_applied"], ["llama_server.url", "collector.poll_interval_seconds"])
+            self.assertEqual(data["restart_fields"], [])
+            # 兼容字段仍存在
+            self.assertIn("frontend_applied", data)
 
             saved = json.loads(self.cfg_file.read_text(encoding="utf-8"))
             self.assertEqual(saved["llama_server"]["url"], "http://192.168.1.100:9091")
@@ -154,6 +159,40 @@ class ConfigApiTests(unittest.TestCase):
             # 未修改字段保留（1.0 起默认主题跟随系统）
             self.assertEqual(saved["web"]["port"], 8765)
             self.assertEqual(saved["ui"]["theme"], "system")
+        finally:
+            client.__exit__(None, None, None)
+
+    # 3b) 1.5.0 阶段二：需重启字段分类（web.port）+ 前端字段分类（ui.theme）
+    def test_put_restart_and_frontend_classification(self):
+        client = self._start()
+        try:
+            r = client.put("/api/config", json={"web": {"port": 9100}})
+            self.assertEqual(r.status_code, 200)
+            data = r.json()
+            self.assertTrue(data["restart_required"])
+            self.assertEqual(data["restart_fields"], ["web.port"])
+            self.assertEqual(data["hot_applied"], [])
+
+            r = client.put("/api/config", json={"ui": {"theme": "dark"}})
+            self.assertEqual(r.status_code, 200)
+            data = r.json()
+            self.assertFalse(data["restart_required"])
+            self.assertEqual(data["frontend_applied"], ["ui.theme"])
+        finally:
+            client.__exit__(None, None, None)
+
+    # 3c) 1.5.0 阶段二（B6）：GET /api/config 暴露 perf 段
+    def test_get_config_exposes_perf_section(self):
+        client = self._start()
+        try:
+            data = client.get("/api/config").json()
+            self.assertIn("perf", data)
+            self.assertEqual(data["perf"]["retention_days"], 180)
+            r = client.put("/api/config", json={"perf": {"retention_days": 30}})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.json()["hot_applied"], ["perf.retention_days"])
+            data = client.get("/api/config").json()
+            self.assertEqual(data["perf"]["retention_days"], 30)
         finally:
             client.__exit__(None, None, None)
 

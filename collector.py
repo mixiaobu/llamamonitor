@@ -242,6 +242,10 @@ class MetricsCollector:
         self.metrics_url = config.metrics_url
         self.interval = config.collector.poll_interval_seconds
         self.timeout = config.llama_server.timeout_seconds
+        # 1.5.0 阶段二：API Key（Authorization: Bearer；空 = 不发送，1.4.x 行为）
+        # + WARM 调度器引用（poll_interval 热更经 apply_config_update 改 sched.interval）
+        self.api_key = getattr(config.llama_server, "api_key", "") or ""
+        self._warm_sched = None
         self.db = db
         self.clock = clock or default_clock
         self.last_db_error: Exception | None = None
@@ -254,6 +258,7 @@ class MetricsCollector:
         # 新建连接的首个请求"有 ~1s 级开销，复用连接后单轮抓取从 ~1.5s 降到 ~10ms。
         self._http: httpx.AsyncClient | None = None
         self._http_loop = None
+        self._http_sig = None  # 客户端重建签名（timeout, api_key, metrics_url）——1.5.0 阶段二
         # ---- Phase 11：缺口 / 数据质量追踪（1.3.0 起由共享 GapTracker 承载；
         # ---- Strata 采集器使用同一实现，保证两个后端的缺口语义完全一致） ----
         self._gaps = GapTracker(self.interval, self.clock)
@@ -361,16 +366,22 @@ class MetricsCollector:
         self._gaps.close_open_gap(self.db, now_wall, core_reset, source="llama")
 
     def _get_client(self) -> httpx.AsyncClient:
-        """懒创建并复用 AsyncClient；事件循环变化（测试多 asyncio.run 场景）时重建。"""
+        """懒创建并复用 AsyncClient；事件循环变化（测试多 asyncio.run 场景）
+        或 timeout/api_key/metrics_url 热更（1.5.0 阶段二）时重建。"""
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             loop = None
-        if self._http is None or self._http_loop is not loop:
+        sig = (self.timeout, self.api_key, self.metrics_url)
+        if self._http is None or self._http_loop is not loop or self._http_sig != sig:
             # AUDIT-ASYNC-004：keepalive 过期时间必须显著大于采集间隔——默认 5s 与
             # 常见 5s 间隔相等，导致每轮 TCP 全重连（稳态 ~48 个 TIME_WAIT/小时）。
             # 下限 30s，并覆盖 interval 的 4 倍（interval 大时 keep-alive 仍然有效）。
             keepalive = max(30.0, self.interval * 4)
+            headers = {}
+            # 1.5.0 阶段二（C6）：llama.cpp 也发送 API Key（1.4.x 仅 Strata 发送）
+            if self.api_key:
+                headers["Authorization"] = f"Bearer {self.api_key}"
             self._http = httpx.AsyncClient(
                 timeout=self.timeout,
                 limits=httpx.Limits(keepalive_expiry=keepalive),
@@ -378,8 +389,10 @@ class MetricsCollector:
                 # 死代理（注册表 ProxyEnable=1 但客户端未运行）会把环回请求
                 # 全发到一个无人监听的 127.0.0.1:port，采集永远离线。
                 trust_env=trust_env_for(self.metrics_url),
+                headers=headers,
             )
             self._http_loop = loop
+            self._http_sig = sig
         return self._http
 
     async def aclose(self) -> None:
@@ -1017,6 +1030,7 @@ class MetricsCollector:
     async def _warm_loop(self) -> None:
         """WARM 循环：DB 落库（2s deadline）。"""
         sched = DeadlineScheduler(self.interval, self.clock, name="llama-warm")
+        self._warm_sched = sched  # 1.5.0 阶段二：poll_interval 热更引用（apply_config_update）
 
         async def _work() -> None:
             try:
@@ -1043,6 +1057,26 @@ class MetricsCollector:
         self._cold_tasks = []
         self._cold_inflight.clear()
         self._started = False
+
+    def apply_config_update(self, new_cfg: "AppConfig", changed: list[str]) -> None:
+        """
+        1.5.0 阶段二：配置热生效（RuntimeConfigManager 提交成功后通知）。
+
+        段对象已在共享 AppConfig 上原地替换（活读路径如 slots_url//health
+        base 自动看到新值）；self.config 同时重绑为 new_cfg（内容与共享
+        AppConfig 一致；测试注入场景下二者可能不是同一对象）。这里只刷新
+        __init__ 期快照属性。HTTP 客户端按 (timeout, api_key, metrics_url)
+        签名在下次 _get_client 时自动重建，无需显式动作。
+        """
+        self.config = new_cfg
+        self.metrics_url = new_cfg.metrics_url
+        self.interval = new_cfg.collector.poll_interval_seconds
+        self.timeout = new_cfg.llama_server.timeout_seconds
+        self.api_key = getattr(new_cfg.llama_server, "api_key", "") or ""
+        self._gaps.interval = self.interval
+        if self._warm_sched is not None:
+            # DeadlineScheduler.run 每轮读 self.interval -> 改属性即热生效
+            self._warm_sched.interval = self.interval
 
     def _is_usable_number(self, value) -> bool:
         """Counter 值是否可用：非 None、非 NaN/Inf、非负（负值视为不可解析）。"""

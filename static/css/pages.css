@@ -2478,7 +2478,7 @@ details.core-heat[open] summary::before { content: "▾ "; }
  Round-7 设置/关于精修
  ============================================================ */
 
-/* 生效方式 Badge（§8：需重启 = 小型标记；主题立即生效无 Badge；保存后生效无标记） */
+/* 生效方式 Badge（§8：需重启 = 小型标记；1.5.0 阶段二：热生效字段 = 绿色「即时生效」） */
 .eff-badge {
   display: inline-block;
   margin-left: var(--spacing-xs);
@@ -2491,6 +2491,13 @@ details.core-heat[open] summary::before { content: "▾ "; }
   line-height: 1.5;
   vertical-align: 1px;
   white-space: nowrap;
+}
+
+/* 1.5.0 阶段二：保存后立即生效（热生效）字段的 Badge 变体 */
+.eff-badge-hot {
+  border-color: var(--success);
+  color: var(--success);
+  background: var(--success-subtle);
 }
 
 /* 数值输入 Suffix（§34：单位不塞进 Description） */

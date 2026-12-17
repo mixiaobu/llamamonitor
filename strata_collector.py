@@ -60,7 +60,7 @@ import strata_perf
 import httpx
 
 from clock import Clock, default_clock
-from config import AppConfig, trust_env_for
+from config import AppConfig, build_metrics_url, trust_env_for
 from db import Database, local_date
 from endpoint_state import (
     EndpointRegistry,
@@ -167,7 +167,9 @@ class StrataCollector:
         self.interval = config.collector.poll_interval_seconds
         self.timeout = config.llama_server.timeout_seconds
         self.base_url = (config.llama_server.url or "").rstrip("/")
-        self.metrics_url = self.base_url + "/metrics"
+        # 1.5.0 阶段二（C7）：metrics 路径可配置（llama_server.metrics_path，默认 /metrics）
+        self.metrics_url = build_metrics_url(config.llama_server.url,
+                                             config.llama_server.metrics_path)
         self.api_key = getattr(config.llama_server, "api_key", "") or ""
         self.server_id = server_identity(config.llama_server.url)
         self.db = db
@@ -179,6 +181,7 @@ class StrataCollector:
         self.capabilities: dict = {}
         self._http: httpx.AsyncClient | None = None
         self._http_loop = None
+        self._http_sig = None  # 客户端重建签名（timeout, api_key, metrics_url）——1.5.0 阶段二
         self._round = 0
         self._reconnect_pending = True
         self._metrics = None  # 最近一次合法 /metrics dict（内存态）
@@ -303,7 +306,9 @@ class StrataCollector:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             loop = None
-        if self._http is None or self._http_loop is not loop:
+        # 1.5.0 阶段二：timeout/api_key/metrics_url 热更后按签名重建客户端
+        sig = (self.timeout, self.api_key, self.metrics_url)
+        if self._http is None or self._http_loop is not loop or self._http_sig != sig:
             keepalive = max(30.0, self.interval * 4)
             headers = {}
             if self.api_key:
@@ -315,6 +320,7 @@ class StrataCollector:
                 headers=headers,
             )
             self._http_loop = loop
+            self._http_sig = sig
         return self._http
 
     async def _fetch_text(self, path: str, limit: int,
@@ -467,6 +473,27 @@ class StrataCollector:
                 pass
             self._http = None
             self._http_loop = None
+
+    def apply_config_update(self, new_cfg: "AppConfig", changed: list[str]) -> None:
+        """
+        1.5.0 阶段二：配置热生效（RuntimeConfigManager 提交成功后通知）。
+
+        段对象已在共享 AppConfig 上原地替换（perf.retention_days 等活读
+        路径自动看到新值）；self.config 同时重绑为 new_cfg（内容与共享
+        AppConfig 一致）。这里刷新 __init__ 期快照属性。注意：llama_server.url
+        变化会同时更换 server_id（DB 归属标识）——新样本归新身份，历史行
+        保持旧身份（设计决策，见任务书）。
+        HTTP 客户端按 (timeout, api_key, metrics_url) 签名自动重建。
+        """
+        self.config = new_cfg
+        self.base_url = (new_cfg.llama_server.url or "").rstrip("/")
+        self.metrics_url = build_metrics_url(new_cfg.llama_server.url,
+                                             new_cfg.llama_server.metrics_path)
+        self.api_key = getattr(new_cfg.llama_server, "api_key", "") or ""
+        self.timeout = new_cfg.llama_server.timeout_seconds
+        self.interval = new_cfg.collector.poll_interval_seconds
+        self.server_id = server_identity(new_cfg.llama_server.url)
+        self._gaps.interval = self.interval
 
     def shutdown(self) -> None:
         if getattr(self, "_shutdown_done", False):

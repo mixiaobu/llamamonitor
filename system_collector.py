@@ -708,6 +708,16 @@ class SystemCollector:
                 self._set_available(False)
             await asyncio.sleep(self.config.system.poll_interval_seconds)
 
+    def apply_config_update(self, new_cfg: "AppConfig", changed: list[str]) -> None:
+        """
+        1.5.0 阶段二：配置热生效（RuntimeConfigManager 提交成功后通知）。
+
+        SystemCollector 活读 self.config.system.*（采样/历史间隔与保留），
+        段对象已原地替换；这里仅重绑 config 引用（测试注入场景）。
+        system.enabled / advanced_sensors 属重启类（循环/bridge 启动期决定）。
+        """
+        self.config = new_cfg
+
     def shutdown(self) -> None:
         """优雅停止：记 system_monitor_stop 事件。"""
         if getattr(self, "_shutdown_done", False):

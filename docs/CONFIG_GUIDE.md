@@ -13,8 +13,10 @@ TokenMonitor 的全部运行时配置位于 `config.json`，首次启动自动�
 项目根目录的 `config.example.json` 只是**参考模板**（包含全部可配置项和默认值），
 运行时不会读取它。
 
-> **修改配置后需要重启 TokenMonitor 才生效**（当前版本没有热重载）。
-> 设置页保存会提示 "设置已保存，部分更改将在重启 TokenMonitor 后生效。"
+> **1.5.0 起支持事务化热更新**：设置页保存（`PUT /api/config`）后大多数
+> 字段即时生效（校验→应用→持久化，失败整体回滚）；少数结构性字段
+> （`web.*`、`database.path`、`logging.*`、`updates.*`）仍需重启。
+> 保存 Toast 会按分类明示生效方式。直接手改 `config.json` 则一律需重启。
 
 ## 命令行参数（优先级最高）
 
@@ -52,10 +54,11 @@ TokenMonitor 的全部运行时配置位于 `config.json`，首次启动自动�
 | 段 | 关键字段 |
 | --- | --- |
 | `web` | `host`（默认 `127.0.0.1`，改 `0.0.0.0` 开放局域网只读访问）、`port`（默认 8765） |
-| `collector` | `interval_seconds`、`live_retention_hours`（实时采样保留） |
+| `collector` | `poll_interval_seconds`、`live_retention_hours`（实时采样保留） |
+| `perf` | `retention_days`（性能请求保留天数，默认 180，1.5.0 起设置页可改） |
 | `ui` | `theme`（system / light / dark，即时生效）、刷新间隔、默认统计范围 |
 | `gpu` | 启用开关、轮询间隔、历史保留时长、勾选监控的 GPU |
-| `system_monitor` | 启用开关、基础遥测 / 历史落库间隔、高级传感器开关 |
+| `system` | 启用开关、基础遥测 / 历史落库间隔、高级传感器开关 |
 | `backup` | 自动备份开关 / 间隔 / 保留份数 |
 | `logging` | 级别 / 滚动大小 / 保留份数 |
 | `updates` | 检查开关（默认关）/ 间隔 / 自动下载（只下载不安装） |

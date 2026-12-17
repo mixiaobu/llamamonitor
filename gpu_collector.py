@@ -518,6 +518,19 @@ class GpuCollector:
         # ECC 健康事件去重/冷却（§64-66）：uuid -> {key: (last_value, last_event_mono)}
         self._ecc_event_state: dict[str, dict] = {}
 
+    # ---------- 1.5.0 阶段二：配置热生效 ----------
+
+    def apply_config_update(self, new_cfg: "AppConfig", changed: list[str]) -> None:
+        """
+        配置热生效（RuntimeConfigManager 提交成功后通知）。
+
+        GpuCollector 活读 self.config.gpu.*（轮询间隔/保留/设备过滤），
+        段对象已在共享 AppConfig 上原地替换；这里仅重绑 config 引用
+        （测试注入场景下 subscriber 与 loaded.config 可能不是同一对象）。
+        gpu.enabled 属重启类（循环启动期决定），无需在此处理。
+        """
+        self.config = new_cfg
+
     # ---------- 能耗（Phase 11：monotonic 间隔 + 精确午夜分割） ----------
 
     def _split_energy_across_midnight(

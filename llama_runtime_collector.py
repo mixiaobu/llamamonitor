@@ -910,6 +910,16 @@ class LlamaRuntimeCollector:
         except Exception as exc:
             logger.warning("llama runtime 启动采集错误: %r", exc)
 
+    def apply_config_update(self, new_cfg: "AppConfig", changed: list[str]) -> None:
+        """
+        1.5.0 阶段二：配置热生效（RuntimeConfigManager 提交成功后通知）。
+
+        runtime collector 活读 self.config.llama_server.*（health/model/slot
+        低频探测的 URL/超时）；段对象已原地替换，这里仅重绑 config 引用
+        （测试注入场景）。llama_server.provider 属重启类（探测在启动期）。
+        """
+        self.config = new_cfg
+
     async def aclose(self) -> None:
         # 1.3.3：先停低频次子任务（shutdown），再关 SSE（受管单连接），再关 HTTP 客户端
         if self._subtasks:

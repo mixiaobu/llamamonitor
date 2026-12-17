@@ -98,6 +98,10 @@
         poll_interval_seconds: num("setPollInterval"),
         live_retention_hours: num("setLiveRetention"),
       },
+      // 1.5.0 阶段二（B6）：性能分析保留天数（perf_requests/config_changes 清理）
+      perf: {
+        retention_days: num("setPerfRetention"),
+      },
       gpu: {
         enabled: $("setGpuEnabled").checked,
         poll_interval_seconds: num("setGpuPoll"),
@@ -155,6 +159,7 @@
       ? "已设置（留空保持不变）" : "留空表示不发送";
     $("setPollInterval").value = (c.collector && c.collector.poll_interval_seconds) || 2;
     $("setLiveRetention").value = (c.collector && c.collector.live_retention_hours) || 48;
+    $("setPerfRetention").value = (c.perf && c.perf.retention_days) || 180;
     $("setGpuEnabled").checked = !!(c.gpu && c.gpu.enabled);
     $("setGpuPoll").value = (c.gpu && c.gpu.poll_interval_seconds) || 2;
     $("setGpuRetention").value = (c.gpu && c.gpu.history_retention_hours) || 48;
@@ -252,6 +257,8 @@
       } },
     { id: "setPollInterval", check: function (v) { if (v < 1 || v > 3600) return "范围 1~3600 秒"; return ""; } },
     { id: "setLiveRetention", check: function (v) { if (v < 1 || v > 8760) return "范围 1~8760 小时"; return ""; } },
+    // 1.5.0 阶段二：perf.retention_days（后端校验同范围 1~3650 天）
+    { id: "setPerfRetention", check: function (v) { if (v < 1 || v > 3650) return "范围 1~3650 天"; return ""; } },
     { id: "setGpuPoll", check: function (v) { if (v < 1 || v > 3600) return "范围 1~3600 秒"; return ""; } },
     { id: "setGpuRetention", check: function (v) { if (v < 1 || v > 8760) return "范围 1~8760 小时"; return ""; } },
     { id: "setRefreshInterval", check: function (v) { if (v < 1 || v > 3600) return "范围 1~3600 秒"; return ""; } },
@@ -433,10 +440,14 @@
       if (data && data.success) {
         initialConfig = readForm();
         settingsDirty = false;
-        // §50/§51：Toast 按生效方式区分（主题立即生效；其余需重启）
-        ui.toast(data.restart_required
-          ? "设置已保存，部分更改将在重启 TokenMonitor 后生效。"
-          : "设置已保存", "ok");
+        // §50/§51 + 1.5.0 阶段二：Toast 按生效方式区分——
+        // hot_applied/frontend_applied 即时生效；restart_fields 需重启。
+        var hotCount = (data.hot_applied || []).length + (data.frontend_applied || []).length;
+        var restartCount = (data.restart_fields || (data.restart_required ? data.changed : []) || []).length;
+        var msg = "设置已保存";
+        if (hotCount > 0) msg += "，" + hotCount + " 项更改已即时生效";
+        if (restartCount > 0) msg += "，" + restartCount + " 项更改将在重启 TokenMonitor 后生效";
+        ui.toast(msg + "。", restartCount > 0 ? "warn" : "ok");
       } else {
         ui.toast("保存失败：" + ((data && data.error && data.error.message) || "配置无效"), "err");
       }
@@ -478,7 +489,7 @@
      数值/文本字段 k 为组内键；特殊字段（主题/范围/勾选/地址）用 resolveFieldValue。 */
   var SECTION_FIELDS = {
     server: { setServerUrl: { g: "llama_server", k: "url" }, setMetricsPath: { g: "llama_server", k: "metrics_path" }, setTimeoutSec: { g: "llama_server", k: "timeout_seconds" } },
-    collector: { setPollInterval: { g: "collector", k: "poll_interval_seconds" }, setLiveRetention: { g: "collector", k: "live_retention_hours" } },
+    collector: { setPollInterval: { g: "collector", k: "poll_interval_seconds" }, setLiveRetention: { g: "collector", k: "live_retention_hours" }, setPerfRetention: { g: "perf", k: "retention_days" } },
     appearance: { setRefreshInterval: { g: "ui", k: "refresh_interval_seconds" }, setDefaultRange: { g: "ui", k: "daily_default_days" }, setTheme: { g: "ui", k: "theme" } },
     gpu: { setGpuEnabled: { g: "gpu", k: "enabled" }, setGpuPoll: { g: "gpu", k: "poll_interval_seconds" }, setGpuRetention: { g: "gpu", k: "history_retention_hours" } },
     system: { setSysEnabled: { g: "system", k: "enabled" }, setSysPoll: { g: "system", k: "poll_interval_seconds" }, setSysHistory: { g: "system", k: "history_interval_seconds" }, setSysRetention: { g: "system", k: "history_retention_hours" }, setSysAdvanced: { g: "system", k: "advanced_sensors" }, setSysAdvPoll: { g: "system", k: "advanced_sensor_interval_seconds" } },
