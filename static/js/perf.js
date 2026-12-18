@@ -162,7 +162,9 @@
   /* ---------- 时间范围 ---------- */
 
   /* 当前筛选窗口 → { start, end }（epoch 秒；null = 不限）。
-     自定义：起止日期各按本地日 00:00 起算，结束日含全天（+86399s）；
+     自定义：本地自然日左闭右开区间 [开始日 00:00, 次日 00:00)——后端
+     start_ts < end；1.6 审查修复：旧版 +86399s 会漏掉结束日 23:59:59.500
+     这类毫秒级请求。
      1.6 #9：先对起止日期排序再构造边界——旧版对时间戳对调，反选时
      起点落在晚日 23:59:59 而非早日 00:00。 */
   function bounds() {
@@ -170,7 +172,7 @@
       var sd = state.customStart || "", ed = state.customEnd || "";
       if (sd && ed && ed < sd) { var td = sd; sd = ed; ed = td; }
       var s = sd ? new Date(sd + "T00:00:00").getTime() / 1000 : null;
-      var e = ed ? new Date(ed + "T00:00:00").getTime() / 1000 + 86399 : null;
+      var e = ed ? new Date(ed + "T00:00:00").getTime() / 1000 + 86400 : null;
       return { start: s, end: e };
     }
     if (state.range === "all") return { start: null, end: null };
@@ -1429,8 +1431,9 @@
       + '——展示同筛选上次成功数据；点击"刷新"重试。</div>';
   }
 
-  /* 1.7：分析统计条——当前范围/样本数/配置数/Decode 中位/首 Token P95/草稿接受率
-     （与报告、CSV 同源：state.stats 服务端全量聚合；无数据时全 "—" + 提示） */
+  /* 1.7：分析统计条——当前范围/样本数/配置数/未归属/Decode 中位/首 Token P95/草稿接受率
+     （与报告、CSV 同源：state.stats 服务端全量聚合；无数据时全 "—" + 提示。
+      1.6 审查修复：配置数只计已识别档案；未归属请求数单独一格，仅 >0 时显示） */
   function renderStatsStrip() {
     var box = $("perfStatsStrip");
     if (!box) return;
@@ -1450,6 +1453,8 @@
     box.innerHTML = cell("当前范围", rangeLabel())
       + cell("样本数", fmtNum(st.n))
       + cell("配置数", fmtNum((st.profiles || []).length))
+      + ((st.unassigned && st.unassigned.n > 0)
+          ? cell("未归属", fmtNum(st.unassigned.n)) : "")
       + cell("Decode 中位", fmtNum(dt.median, 1) + " tok/s")
       + cell("首 Token P95", fmtNum(ft.p95, 2) + " s")
       + cell("草稿接受率", fmtPct(dr.rate));

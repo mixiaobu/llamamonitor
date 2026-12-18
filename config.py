@@ -371,6 +371,23 @@ def build_metrics_url(base_url: str, metrics_path: str) -> str:
     return base + path
 
 
+def metrics_fetch_path(base_url: str, metrics_path) -> str:
+    """
+    采集层发起请求时拼在 base_url 后的相对路径（1.6 审查修复：Strata HOT 轮
+    旧版硬编码 "/metrics"，从不跟随 llama_server.metrics_path）。
+
+    与 build_metrics_url 同一套规则：容忍 base 里已经带过 metrics path 的
+    旧式写法（此时返回空串，即直接请求 base_url，避免双拼）。
+    """
+    base = (base_url or "").rstrip("/")
+    path = str(metrics_path or "/metrics")
+    if not path.startswith("/"):
+        path = "/" + path
+    if base.endswith(path):
+        return ""
+    return path
+
+
 # ---------------------------------------------------------------------------
 # 合并 / 未知字段 / 校验
 # ---------------------------------------------------------------------------

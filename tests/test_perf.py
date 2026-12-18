@@ -313,6 +313,7 @@ class TestComputeStats(unittest.TestCase):
         s = compute_stats([])
         self.assertEqual(s["n"], 0)
         self.assertEqual(s["profiles"], [])
+        self.assertEqual(s["unassigned"]["n"], 0)  # 1.6：未归属计数契约
         self.assertEqual(s["context_buckets"], [])
         self.assertIsNone(s["decode_tok_s"]["mean"])
         for v in s["correlations"].values():
@@ -410,9 +411,11 @@ class TestComputeStats(unittest.TestCase):
         rows[1]["profile_id"] = 1
         rows[2]["profile_id"] = None
         s = compute_stats(rows)
-        self.assertEqual(len(s["profiles"]), 2)
-        # None（未知配置）排最后
-        self.assertIsNone(s["profiles"][1]["profile_id"])
+        # 1.6 审查修复：未知配置（None）不再进入 profiles，单独计入 unassigned——
+        # 已识别配置数/未归属请求数/样本数是三个独立统计
+        self.assertEqual(len(s["profiles"]), 1)
+        self.assertEqual(s["profiles"][0]["profile_id"], 1)
+        self.assertEqual(s["unassigned"]["n"], 1)
         self.assertEqual(s["profiles"][0]["n"], 2)
         self.assertEqual(s["profiles"][0]["first_ts"], T0)
         self.assertEqual(s["profiles"][0]["last_ts"], T0 + 1)
@@ -436,6 +439,39 @@ class TestPerfDb(unittest.TestCase):
         return {"server_id": "127.0.0.1:9091", "instance_id": "i1",
                 "request_id": rid, "profile_id": pid, "start_ts": start,
                 "end_ts": start + 1, "duration_s": 1.0}
+
+    def test_day_range_end_is_exclusive_with_milliseconds(self):
+        # 1.6 审查修复：自然日左闭右开 [开始日 00:00, 次日 00:00)——
+        # 结束日当天 23:59:59.500 必须包含；恰在次日 00:00:00.000 的不包含
+        from datetime import datetime
+        start = datetime(2025, 6, 15).timestamp()
+        end_next = datetime(2025, 6, 16).timestamp()
+        sid = "127.0.0.1:9091"
+        self.db.record_perf_request(self._row("late", start=end_next - 0.5))
+        self.db.record_perf_request(self._row("midnight", start=end_next))
+        self.db.record_perf_request(self._row("nextday", start=end_next + 1))
+        ids = {r["request_id"] for r in
+               self.db.get_perf_requests(sid, start, end_next)}
+        self.assertIn("late", ids)
+        self.assertNotIn("midnight", ids)
+        self.assertNotIn("nextday", ids)
+        # count 与列表口径一致（同一开区间条件）
+        self.assertEqual(self.db.count_perf_requests(sid, start, end_next),
+                         len(ids))
+        # 反向日期（start > end）→ 空集，不报错
+        self.assertEqual(self.db.get_perf_requests(sid, end_next, start), [])
+
+    def test_day_range_month_and_year_boundaries(self):
+        # 跨月/跨年：边界仍是本地自然日 00:00（左闭右开），无月末/年末特例
+        from datetime import datetime
+        start = datetime(2025, 12, 31).timestamp()
+        end_next = datetime(2026, 1, 1).timestamp()
+        sid = "127.0.0.1:9091"
+        self.db.record_perf_request(self._row("nye", start=end_next - 0.001))
+        self.db.record_perf_request(self._row("jan1", start=end_next))
+        ids = {r["request_id"] for r in
+               self.db.get_perf_requests(sid, start, end_next)}
+        self.assertEqual(ids, {"nye"})
 
     def test_record_perf_config_upsert_dedup(self):
         pid1 = self.db.record_perf_config("s1", "fp_a", {"kv": "q8_0"},
@@ -977,6 +1013,7 @@ class TestPerfApi(unittest.TestCase):
         st = body["stats"]
         self.assertEqual(st["n"], 0)
         self.assertEqual(st["profiles"], [])
+        self.assertEqual(st["unassigned"]["n"], 0)
 
 
 # ---------------------------------------------------------------------------

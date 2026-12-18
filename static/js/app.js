@@ -2172,7 +2172,7 @@
         // 具体标注优先于后端通用提示（后者恒为「当前无对应推理活动」）
         var lastAnno = (d.last_value != null)
           ? "上一次 " + F.formatTps(d.last_value) + " tok/s"
-            + (d.last_seconds_ago != null ? " · " + F.formatAgo(Math.max(1, Math.round(d.last_seconds_ago))) + "前" : "")
+            + (d.last_seconds_ago != null ? " · " + F.formatAgo(Math.max(1, Math.round(d.last_seconds_ago))) : "")
           : "";
         sub.textContent = lastAnno || d.tip || "当前无对应推理活动";
         sub.hidden = false;
@@ -3351,7 +3351,7 @@
       var leTime = $("stCCLastEventTime");
       if (leTime) {
         leTime.textContent = cc.last_at != null
-          ? "· " + F.formatAgo(Math.max(0, Math.round(Date.now() / 1000 - cc.last_at))) + " 前"
+          ? "· " + F.formatAgo(Math.max(0, Math.round(Date.now() / 1000 - cc.last_at)))
           : "";
       }
     } else {

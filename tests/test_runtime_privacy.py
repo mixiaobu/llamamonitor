@@ -383,6 +383,22 @@ class LlamaApiShapeTests(unittest.TestCase):
             db.close()
             td.cleanup()
 
+    def test_data_info_remote_paths_basename_any_separator(self):
+        # 1.6 审查修复：_expose_path 走 _basename_any——即使路径是 Windows 风格
+        # （反斜杠），在 Linux 上远程客户端也只看到文件名，不再整串泄漏
+        td, db, runtime, app = self._start()
+        try:
+            client = TestClient(app)
+            info = client.get("/api/data/info").json()
+            v = info.get("database_path")
+            self.assertTrue(v)
+            self.assertNotIn("\\", v)  # 反斜杠已按分隔符处理
+            self.assertNotIn("/", v)   # 只剩文件名
+            self.assertEqual(v, v.rsplit("/", 1)[-1].rsplit("\\", 1)[-1])
+        finally:
+            db.close()
+            td.cleanup()
+
     def test_slots_cache_reuse_percent(self):
         td, db, runtime, app = self._start()
         try:

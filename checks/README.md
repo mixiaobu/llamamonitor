@@ -9,6 +9,17 @@ node checks/check_frontend.cjs
 
 Python 脚本依赖仓库原有模块和测试工具，使用临时 SQLite、临时配置、回环模拟服务与进程内 FastAPI。建议 Python 3.12。非 Windows 平台只适配导入，不模拟注册表或桌面操作。Node 脚本使用内置模块和模拟控件，建议 Node 18 以上。没有向真实推理服务发送请求。不要把脚本放进正式安装包。
 
+## UI 巡检（统一入口：scripts/ui_audit.py）
+
+UI 巡检不在 checks/ 下重复造脚本——统一入口是仓库既有的 scripts/ui_audit.py（基于 Microsoft Edge CDP，只读连接被测实例；150% 缩放变体为 scripts/ui_audit_150.py）：
+
+```powershell
+.venv-final\Scripts\python.exe scripts\ui_audit.py check    # 自动检查矩阵（溢出/控件/网络/轮询/活动页校验）
+.venv-final\Scripts\python.exe scripts\ui_audit.py smoke    # 冒烟：启动 Edge、打开、截图、基础检查
+```
+
+需要 websocket-client（.venv-final 已捆绑）与本机 Microsoft Edge。运行前先用临时配置启动被测应用（--url 指定，默认 http://127.0.0.1:8790；工具使用独立临时 profile，不碰正式数据库）。完整子命令（baseline/check/interact/stress/version）与选项见脚本头部 docstring。
+
 ## 基线结果
 
 在 1.5.0 上，这两条命令应以非零退出码结束。它们是按期望行为编写的回归测试。失败是检测到相应偏差的信号，不能按失败行数推算独立缺陷数。

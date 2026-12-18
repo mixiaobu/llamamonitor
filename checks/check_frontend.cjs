@@ -276,3 +276,31 @@ test('perf analytics: report renders real tables and collapsible sections',()=>{
   assert.ok(html.includes('配置档案明细'),'the collapsible summary must keep the section title');
   assert.ok(!html.includes('| --- |'),'separator rows must not leak into the HTML');
 });
+
+// 1.6 审查修复：formatAgo 统一阶梯——输出已自带"前"，调用方不得再拼接
+{
+  const LM={};
+  vm.runInNewContext(fs.readFileSync('static/js/formatters.js','utf8'),
+    {LM, window:{LM}, document:{getElementById:()=>null,querySelectorAll:()=>[]}, console});
+  const F=LM.fmt;
+  test('formatAgo ladder: 刚刚/秒/分/时/昨天/天/无可用数据',()=>{
+    assert.equal(F.formatAgo(3),'刚刚');
+    assert.equal(F.formatAgo(35),'35 秒前');
+    assert.equal(F.formatAgo(24*60),'24 分钟前');
+    assert.equal(F.formatAgo(2*3600),'2 小时前');
+    assert.equal(F.formatAgo(86400),'昨天');
+    assert.equal(F.formatAgo(172799),'昨天');
+    assert.equal(F.formatAgo(172800),'2 天前');
+    assert.equal(F.formatAgo(null),'无可用数据');
+    assert.equal(F.formatAgo(undefined),'无可用数据');
+  });
+  test('formatAgo never doubles 前 and hours are integers',()=>{
+    for(const v of [5,35,1500,7200,5400,9000,47*3600,86400,259200]){
+      const s=F.formatAgo(v);
+      assert.ok(!s.includes('前前'),'double 前: '+s);
+    }
+    assert.equal(F.formatAgo(5400),'2 小时前');   // 1.5h → 整数
+    assert.equal(F.formatAgo(9000),'3 小时前');   // 2.5h → 整数
+    assert.equal(F.formatAgo(60),'1 分钟前');     // 边界：60s 进分钟档
+  });
+}

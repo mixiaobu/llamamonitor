@@ -443,5 +443,66 @@ class StrataOfflineToleranceTests(StrataCollectorTestBase):
         self.assertEqual(self.collector.server_state, STATE_WAITING)
 
 
+class MetricsPathTests(StrataCollectorTestBase):
+    """1.6 审查修复：HOT 轮实际请求路径必须跟随 llama_server.metrics_path。
+
+    旧版 _hot_round 硬编码 "/metrics"——配置 /strata/custom 后连接测试通过、
+    正式采集却永远 404。这里用 _fetch_text 间谍断言真实请求路径（fake 按
+    path 查表，等价于真实 HTTP 层 base_url + path 的请求目标）。
+    """
+
+    def _spy_paths(self):
+        requested = []
+        inner = self.collector._fetch_text
+
+        async def spy(path, limit, headers=None, timeout=None, endpoint=None):
+            requested.append(path)
+            return await inner(path, limit, headers, timeout, endpoint)
+
+        self.collector._fetch_text = spy
+        return requested
+
+    def _cfg_with_metrics_path(self, path):
+        cfg = make_config(url="http://127.0.0.1:9091", poll_interval=2.0)
+        cfg.llama_server.provider = "strata"
+        cfg.llama_server.metrics_path = path
+        return cfg
+
+    def test_custom_metrics_path_is_requested(self):
+        self.set_endpoint("/strata/custom", loadj("metrics_idle.json"))
+        self.collector.apply_config_update(
+            self._cfg_with_metrics_path("/strata/custom"),
+            ["llama_server.metrics_path"])
+        requested = self._spy_paths()
+        self.run_round()
+        self.assertIn("/strata/custom", requested)
+        self.assertNotIn("/metrics", requested)
+
+    def test_hot_reload_switches_metrics_path(self):
+        self.set_endpoint("/strata/custom2", loadj("metrics_idle.json"))
+        self.collector.apply_config_update(
+            self._cfg_with_metrics_path("/strata/custom2"),
+            ["llama_server.metrics_path"])
+        requested = self._spy_paths()
+        self.run_round()
+        self.assertIn("/strata/custom2", requested)
+        self.assertNotIn("/metrics", requested)
+
+    def test_default_metrics_path_still_requested(self):
+        # 默认 /metrics 行为不变（Strata 与 llama.cpp 兼容）
+        requested = self._spy_paths()
+        self.run_round()
+        self.assertIn("/metrics", requested)
+
+    def test_metrics_path_without_leading_slash_normalized(self):
+        self.set_endpoint("/strata/m1", loadj("metrics_idle.json"))
+        self.collector.apply_config_update(
+            self._cfg_with_metrics_path("strata/m1"),
+            ["llama_server.metrics_path"])
+        requested = self._spy_paths()
+        self.run_round()
+        self.assertIn("/strata/m1", requested)
+
+
 if __name__ == "__main__":
     unittest.main()

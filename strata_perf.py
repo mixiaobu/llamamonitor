@@ -492,6 +492,7 @@ def compute_stats(rows: list[dict] | None) -> dict:
             "correlations": _empty_correlations(),
             "anomalies": _empty_anomalies(),
             "profiles": [],
+            "unassigned": {"n": 0},
         }
 
     # 相关性（逐请求配对；缺失由 _pearson 自动跳过）
@@ -569,14 +570,15 @@ def compute_stats(rows: list[dict] | None) -> dict:
         "non_stop_finish": non_stop,
     }
 
-    # 按配置档案分组（None=未知配置；name 由 server 端 join）
+    # 按配置档案分组（1.6 审查修复：None=未知配置不再进入正式 profiles 列表——
+    # 已识别配置数/未归属请求数/样本数是三个独立统计，未知请求不得虚增配置数）
     groups: dict = {}
     for r in rows:
         pid = r.get("profile_id")
         key = int(pid) if pid is not None else None
         groups.setdefault(key, []).append(r)
     profiles = []
-    for key in sorted(groups, key=lambda k: (k is None, k)):
+    for key in sorted(k for k in groups if k is not None):
         sub = groups[key]
         blk = _core_block(sub)
         starts = [_num(r.get("start_ts")) for r in sub if _num(r.get("start_ts")) is not None]
@@ -587,6 +589,7 @@ def compute_stats(rows: list[dict] | None) -> dict:
             "last_ts": max(starts) if starts else None,
             **blk,
         })
+    unassigned_rows = groups.get(None) or []
 
     out = _core_block(rows)
     out["context_buckets"] = buckets
@@ -598,4 +601,5 @@ def compute_stats(rows: list[dict] | None) -> dict:
     }
     out["anomalies"] = anomalies
     out["profiles"] = profiles
+    out["unassigned"] = {"n": len(unassigned_rows)}
     return out

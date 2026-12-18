@@ -60,7 +60,7 @@ import strata_perf
 import httpx
 
 from clock import Clock, default_clock
-from config import AppConfig, build_metrics_url, trust_env_for
+from config import AppConfig, build_metrics_url, metrics_fetch_path, trust_env_for
 from db import Database, local_date
 from endpoint_state import (
     EndpointRegistry,
@@ -170,6 +170,9 @@ class StrataCollector:
         # 1.5.0 阶段二（C7）：metrics 路径可配置（llama_server.metrics_path，默认 /metrics）
         self.metrics_url = build_metrics_url(config.llama_server.url,
                                              config.llama_server.metrics_path)
+        # 1.6 审查修复：HOT 轮实际请求路径跟随 metrics_path（旧版硬编码 "/metrics"）
+        self.metrics_rel_path = metrics_fetch_path(self.base_url,
+                                                   config.llama_server.metrics_path)
         self.api_key = getattr(config.llama_server, "api_key", "") or ""
         self.server_id = server_identity(config.llama_server.url)
         self.db = db
@@ -492,6 +495,8 @@ class StrataCollector:
         self.base_url = (new_cfg.llama_server.url or "").rstrip("/")
         self.metrics_url = build_metrics_url(new_cfg.llama_server.url,
                                              new_cfg.llama_server.metrics_path)
+        self.metrics_rel_path = metrics_fetch_path(self.base_url,
+                                                   new_cfg.llama_server.metrics_path)
         self.api_key = getattr(new_cfg.llama_server, "api_key", "") or ""
         self.timeout = new_cfg.llama_server.timeout_seconds
         self.interval = new_cfg.collector.poll_interval_seconds
@@ -560,7 +565,7 @@ class StrataCollector:
         # 恢复探测按 15s 节流——不每秒重复请求已知 501 的端点
         if self.endpoints.get("metrics").should_poll(now_mono):
             metrics_text, metrics_ok, _ = await self._fetch_text(
-                "/metrics", MAX_METRICS_BYTES, timeout=HOT_TIMEOUT, endpoint="metrics")
+                self.metrics_rel_path, MAX_METRICS_BYTES, timeout=HOT_TIMEOUT, endpoint="metrics")
         else:
             metrics_text, metrics_ok = None, False
         metrics = parse_metrics_json(metrics_text) if metrics_ok else None
@@ -1592,7 +1597,7 @@ class StrataCollector:
         # 本方法阻塞多久都不影响 /metrics 的 1s 节奏（single-flight 保护）。
         try:
             text, ok, _ = await self._fetch_text(
-                "/metrics?format=prometheus", MAX_METRICS_BYTES,
+                f"{self.metrics_rel_path}?format=prometheus", MAX_METRICS_BYTES,
                 headers={"Accept": "text/plain"},
                 timeout=COLD_TIMEOUT, endpoint="prometheus")
         except asyncio.CancelledError:

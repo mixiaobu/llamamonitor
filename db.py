@@ -2849,6 +2849,10 @@ class Database:
 
         1.4.2 §5 新增筛选：finish（精确匹配结束原因）、instance_id（实例）、
         reuse（请求类型：fresh=无缓存复用 / reused=有缓存复用）。
+
+        1.6 审查修复：end_ts 为开区间上界（start_ts < end_ts）——前端自然日
+        范围传 [开始日 00:00, 次日 00:00)，结束日当天 23:59:59.500 这类
+        毫秒级请求不再被漏掉（旧版 <= 配 +86399s 会丢）。
         """
         conn = self._connect()
         where, args = [], []
@@ -2859,7 +2863,7 @@ class Database:
             where.append("start_ts >= ?")
             args.append(start_ts)
         if end_ts is not None:
-            where.append("start_ts <= ?")
+            where.append("start_ts < ?")
             args.append(end_ts)
         if profile_id is not None:
             where.append("profile_id = ?")
@@ -2898,7 +2902,7 @@ class Database:
             where.append("start_ts >= ?")
             args.append(start_ts)
         if end_ts is not None:
-            where.append("start_ts <= ?")
+            where.append("start_ts < ?")
             args.append(end_ts)
         if profile_id is not None:
             where.append("profile_id = ?")
@@ -3061,7 +3065,7 @@ class Database:
             where.append("start_ts >= ?")
             args.append(start_ts)
         if end_ts is not None:
-            where.append("start_ts <= ?")
+            where.append("start_ts < ?")
             args.append(end_ts)
         clause = (" WHERE " + " AND ".join(where)) if where else ""
         rows = conn.execute(

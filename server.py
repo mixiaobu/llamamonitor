@@ -736,6 +736,16 @@ def _client_is_loopback(request: Request) -> bool:
     return host in ("127.0.0.1", "::1")
 
 
+def _basename_any(path) -> str:
+    """兼容 Windows/Linux 两种分隔符的文件名提取（1.6 审查修复）。
+
+    Path(...).name 在 Linux 上不拆分反斜杠（"C:\\Models\\x.gguf" 会整串
+    泄漏给远程客户端）；model_path / 配置路径 / 数据库路径的远程脱敏
+    统一走这里。
+    """
+    return str(path or "").replace("\\", "/").rsplit("/", 1)[-1]
+
+
 def _expose_path(request: Request, full: str) -> str:
     """
     本地系统路径的远程泄露防护（Phase 10 补强）：
@@ -746,7 +756,7 @@ def _expose_path(request: Request, full: str) -> str:
     """
     if _client_is_loopback(request):
         return full
-    return Path(full).name
+    return _basename_any(full)
 
 
 def build_app(
@@ -1867,7 +1877,7 @@ def build_app(
             model = dict(info)
             # 完整路径只允许本机 Diagnostics 查看
             if model.get("model_path") and not _client_is_loopback(request):
-                model["model_path"] = Path(model["model_path"]).name
+                model["model_path"] = _basename_any(model["model_path"])
         return {
             "available": info is not None,
             "model": model,

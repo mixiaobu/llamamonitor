@@ -124,15 +124,18 @@
   }
 
   /** 相对时间（中文）。1.1.3 §33：≤5s 显示"刚刚"（避免"2秒前/3秒前"每轮跳动），
-  6-59s 才 X 秒前。 */
+  6-59s 才 X 秒前。1.6 审查修复：统一阶梯 刚刚/X 秒前/X 分钟前/X 小时前/昨天/
+  X 天前/无可用数据——输出已自带"前"，调用方不得再拼接（旧版调用点又拼"前"，
+  出现"24 分钟前前"/"35 秒前前"）。 */
   function formatAgo(sec) {
-    if (isBad(sec)) return "暂无数据";
+    if (isBad(sec)) return "无可用数据";
     sec = Number(sec);
     if (sec < 5) return "刚刚";
     if (sec < 60) return Math.round(sec) + " 秒前";
     if (sec < 3600) return Math.round(sec / 60) + " 分钟前";
-    if (sec < 86400) return (sec / 3600).toFixed(1) + " 小时前";
-    return (sec / 86400).toFixed(1) + " 天前";
+    if (sec < 86400) return Math.max(1, Math.round(sec / 3600)) + " 小时前";
+    if (sec < 172800) return "昨天";
+    return Math.round(sec / 86400) + " 天前";
   }
 
   function pad2(n) {
