@@ -66,13 +66,13 @@
     return '<svg xmlns="' + NS + '" viewBox="0 0 24 24" aria-hidden="true" focusable="false">' + p + "</svg>";
   }
 
-  /** 品牌标识（极简 LM 标识，accent 色由 CSS 提供）。 */
+  /** 品牌标识（极简 TM 标识，accent 色由 CSS 提供；1.6：LM→TM 品牌统一）。 */
   function brand() {
     return (
       '<svg xmlns="' + NS + '" viewBox="0 0 28 28" aria-hidden="true" focusable="false">' +
       '<rect x="1.5" y="1.5" width="25" height="25" rx="7" fill="none" stroke="currentColor" stroke-width="1.5"/>' +
       '<text x="14" y="18.2" text-anchor="middle" font-size="10.5" font-weight="600" fill="currentColor" ' +
-      'font-family="Segoe UI Variable Display, Segoe UI, sans-serif">LM</text></svg>'
+      'font-family="Segoe UI Variable Display, Segoe UI, sans-serif">TM</text></svg>'
     );
   }
 

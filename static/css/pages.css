@@ -2470,13 +2470,66 @@ details.core-heat[open] summary::before { content: "▾ "; }
   padding-top: var(--spacing-md);
   border-top: 1px solid var(--border-subtle);
 }
-/* 1.6 步骤三修复①：.ov-details 是 .page-header（flex row）里 .ph-head 的兄弟——
-   ≥1366px 不换行时被挤成右侧窄列（auto-fit 只出一列、左侧大片空白）。
-   改纵向排布：标题行与详情网格各占一整行。 */
+/* 1.6 步骤三修复①：详情网格纵向排布（标题行与详情网格各占一整行）。
+   1.6 阶段二：.ov-details 已随服务信息栏移出 .page-header（页头只留标题），
+   本规则保留为独立收纳面板样式。 */
 .ov-page-header { flex-direction: column; align-items: stretch; }
 /* 1.6 步骤三修复②：作者侧 display:grid 会盖过 UA 的 [hidden]{display:none}
    （与 components.css .btn 同款坑）——收纳态必须显式隐藏。 */
 .ov-details[hidden] { display: none; }
+
+/* ---- 1.6 阶段二/三：概览服务信息栏（独立卡片；五行布局①）----
+   页头统一：页头只留标题；状态/模型/上下文容量/最近成功采样 + 详情入口
+   收进本栏。窄内容区自动换行（flex-wrap），模型名 ellipsis 不撑宽。 */
+.ov-service-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-md);
+  flex-wrap: wrap;
+  padding: var(--spacing-sm) var(--spacing-lg);
+  margin-bottom: var(--section-gap);
+}
+.ov-ss-left {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-md);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.ov-ss-left .ss-name {
+  font-size: var(--font-size-body);
+  font-weight: var(--font-weight-semibold);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  min-width: 0;
+}
+.ov-ss-sep { width: 1px; height: 16px; background: var(--border-subtle); flex: none; }
+.ov-ss-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--spacing-xs);
+  min-width: 0;
+  font-size: var(--font-size-caption);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.ov-ss-item b { color: var(--text-primary); font-weight: var(--font-weight-semibold); }
+.ov-ss-item .ss-model {
+  max-width: 480px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ov-ss-right {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-md);
+  margin-left: auto;
+}
+.ov-service-bar .ov-details-toggle { margin-left: 0; }
 .ov-detail-item { display: flex; gap: 8px; min-width: 0; font-size: var(--font-size-body); }
 .ov-detail-wide { grid-column: 1 / -1; }
 .ov-detail-label { color: var(--text-secondary); flex: none; white-space: nowrap; }

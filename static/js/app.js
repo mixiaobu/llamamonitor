@@ -254,7 +254,8 @@
       } else if (state.provider === "strata" && data.strata) {
         var st = data.strata;
         if (st.model) parts.push(st.model);
-        if (st.context_window != null) parts.push(F.formatTokenCount(st.context_window) + " 上下文");
+        // 1.6 阶段二：上下文容量不再拼进模型行——服务信息栏有独立「上下文」项，
+        // 避免 Strata 模式同一数字出现两次。
       }
       ovModel.textContent = parts.join(" · ");
       ovModel.title = parts.join(" · ");

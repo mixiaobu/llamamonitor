@@ -25,9 +25,9 @@
   --font-size-card: 14px;       /* Card Title */
   --font-size-subtitle: 16px;   /* = Section Title */
   --font-size-title: 22px;      /* = Page Title */
-  --font-size-metric: 20px;     /* = 普通指标 */
-  --font-size-display: 26px;    /* = 普通大指标 */
-  --font-size-hero: 30px;       /* = 核心大指标 */
+  --font-size-metric: 20px;     /* = 普通指标（1.6 规范 18-22） */
+  --font-size-display: 26px;    /* = 普通大指标（1.6 规范 24-28） */
+  --font-size-hero: 28px;       /* = 核心大指标（1.6 规范上限 28，原 30 超规范） */
   --font-weight-regular: 400;
   --font-weight-semibold: 600;
   --font-weight-bold: 700;

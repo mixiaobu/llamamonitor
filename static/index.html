@@ -48,6 +48,8 @@
       <span class="brand-name">TokenMonitor</span>
     </div>
     <div class="nav-items">
+      <!-- 1.6 阶段二：导航分组标签（Win11 NavigationView 组头；compact 态隐藏） -->
+      <div class="nav-group-label">监控</div>
       <button class="nav-item" data-page="overview" title="概览">
         <span class="nav-icon" data-icon="overview"></span><span class="nav-label">概览</span></button>
       <!-- 1.1.4 精修：主导航统一两字（页面内标题保留专业全称，见各 page-title） -->
@@ -59,10 +61,12 @@
       <button class="nav-item" data-page="perf" title="性能分析">
         <span class="nav-icon" data-icon="perf"></span><span class="nav-label">分析</span></button>
       <!-- 1.1.4：桌面主侧边栏顺序——系统 先于 显卡（移动端底栏保持 显卡 先于 系统，见 .mobile-nav） -->
+      <div class="nav-group-label">硬件</div>
       <button class="nav-item" data-page="system" title="系统">
         <span class="nav-icon" data-icon="system"></span><span class="nav-label">系统</span></button>
       <button class="nav-item" data-page="gpu" title="显卡">
         <span class="nav-icon" data-icon="gpu"></span><span class="nav-label">显卡</span></button>
+      <div class="nav-group-label">记录</div>
       <button class="nav-item" data-page="history" title="历史">
         <span class="nav-icon" data-icon="history"></span><span class="nav-label">历史</span></button>
     </div>
@@ -125,26 +129,36 @@
   全正常时完整性收起。布局由内容区域宽度决定（容器查询），不靠视口断点。
   无大图/无趋势/无累计——那些属于用量与历史页） ================= -->
       <section class="page ov-page" id="page-overview">
+        <!-- 1.6 阶段二（页头统一）：页头只保留标题——模型名/采样时间/服务信息
+             移入下方独立服务信息栏（禁止标题旁堆积参数/模型名/时间戳）。 -->
         <div class="page-header ov-page-header">
           <div class="ph-head">
             <h1 class="page-title">概览</h1>
-            <span class="ss-main">
-              <span class="ss-name" id="ovServiceName">llama.cpp
-                <span id="ovServerState" class="status-badge paused"><span class="dot"></span><span class="status-text">检测中</span></span>
-              </span>
-              <span class="ss-model" id="ovModelLine"></span>
+          </div>
+        </div>
+
+        <!-- 1.6 阶段三（五行布局①）：服务信息栏——状态/当前模型/推理后端/上下文
+             容量/最近成功采样；详情（地址/引擎版本/模态/最大并发/模型文件）默认收纳。 -->
+        <div class="card ov-service-bar">
+          <span class="ov-ss-left">
+            <span class="ss-name" id="ovServiceName">llama.cpp
+              <span id="ovServerState" class="status-badge paused"><span class="dot"></span><span class="status-text">检测中</span></span>
             </span>
+            <span class="ov-ss-sep" aria-hidden="true"></span>
+            <span class="ov-ss-item">模型 <b class="ss-model" id="ovModelLine"></b></span>
+            <span class="ov-ss-item">上下文 <b class="ov-ss-value" id="ovContext">--</b></span>
+          </span>
+          <span class="ov-ss-right">
             <span class="ov-last-sample" id="ovLastSampleWrap" hidden>最近成功采样 <b id="ovLastSample">--</b></span>
             <button type="button" class="ov-details-toggle" id="ovDetailsToggle" aria-expanded="false" aria-controls="ovDetails">详情 ▾</button>
-          </div>
-          <div class="ov-details" id="ovDetails" hidden>
-            <div class="ov-detail-item"><span class="ov-detail-label">地址</span><span class="ov-detail-value" id="ovServerUrl">--</span></div>
-            <div class="ov-detail-item"><span class="ov-detail-label">引擎版本</span><span class="ov-detail-value" id="ovEngineVersion" title="">--</span></div>
-            <div class="ov-detail-item"><span class="ov-detail-label">模态</span><span class="ov-detail-value" id="ovModal">--</span></div>
-            <div class="ov-detail-item"><span class="ov-detail-label">最大并发</span><span class="ov-detail-value" id="ovSlots">--</span></div>
-            <div class="ov-detail-item"><span class="ov-detail-label">上下文窗口</span><span class="ov-detail-value" id="ovContext">--</span></div>
-            <div class="ov-detail-item ov-detail-wide"><span class="ov-detail-label">模型文件</span><span class="ov-detail-value" id="ovModelFile" title="">--</span></div>
-          </div>
+          </span>
+        </div>
+        <div class="ov-details" id="ovDetails" hidden>
+          <div class="ov-detail-item"><span class="ov-detail-label">地址</span><span class="ov-detail-value" id="ovServerUrl">--</span></div>
+          <div class="ov-detail-item"><span class="ov-detail-label">引擎版本</span><span class="ov-detail-value" id="ovEngineVersion" title="">--</span></div>
+          <div class="ov-detail-item"><span class="ov-detail-label">模态</span><span class="ov-detail-value" id="ovModal">--</span></div>
+          <div class="ov-detail-item"><span class="ov-detail-label">最大并发</span><span class="ov-detail-value" id="ovSlots">--</span></div>
+          <div class="ov-detail-item ov-detail-wide"><span class="ov-detail-label">模型文件</span><span class="ov-detail-value" id="ovModelFile" title="">--</span></div>
         </div>
 
         <!-- 1.5.0 B1 + 1.6：监测提醒——一条摘要行常显（最新严重度 + 标题 + 总数），
@@ -1092,9 +1106,12 @@
         <div class="page-header">
           <div class="ph-head">
             <h1 class="page-title">系统</h1>
-            <p class="page-subtitle"><span id="systemPageState" class="status-badge paused"><span class="dot"></span><span class="status-text">--</span></span></p>
           </div>
-          <div class="ph-actions"><div class="seg" id="systemRange" role="group" aria-label="系统历史范围"></div></div>
+          <!-- 1.6 阶段二（页头统一）：状态徽标从标题旁移入右侧动作区 -->
+          <div class="ph-actions">
+            <span id="systemPageState" class="status-badge paused"><span class="dot"></span><span class="status-text">--</span></span>
+            <div class="seg" id="systemRange" role="group" aria-label="系统历史范围"></div>
+          </div>
         </div>
 
         <!-- A. 系统概览（6 项；§22-§33；CPU 频率移除，移到 CPU 区） -->
@@ -1372,9 +1389,11 @@
         <div class="page-header">
           <div class="ph-head">
             <h1 class="page-title">GPU 监控</h1>
-            <p class="page-subtitle"><span id="gpuPageState" class="status-badge paused"><span class="dot"></span><span class="status-text">--</span></span><span id="gpuUnavailReason" class="stat-hint bad" style="display:none"></span></p>
           </div>
+          <!-- 1.6 阶段二（页头统一）：状态徽标+不可用原因从标题旁移入右侧动作区 -->
           <div class="ph-actions">
+            <span id="gpuPageState" class="status-badge paused"><span class="dot"></span><span class="status-text">--</span></span>
+            <span id="gpuUnavailReason" class="stat-hint bad" style="display:none"></span>
             <span id="gpuGpuCount" class="stat-hint" style="display:none"></span>
             <span id="gpuDriverVer" class="stat-hint" style="display:none"></span>
             <div class="seg" id="gpuRange" role="group" aria-label="GPU 历史范围" style="margin-left:var(--spacing-sm)"></div>

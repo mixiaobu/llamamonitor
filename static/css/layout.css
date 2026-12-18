@@ -78,6 +78,23 @@
   gap: 2px;
   flex: 1;
 }
+
+/* 1.6 阶段二：导航分组标签（监控/硬件/记录）。Win11 NavigationView 组头语言：
+  11px muted、上间距明显大于组内项间距；compact 态隐藏（只留图标）。 */
+.nav-group-label {
+  font-size: var(--font-size-micro);
+  color: var(--text-muted);
+  padding: var(--spacing-md) var(--spacing-md) var(--spacing-xs);
+  letter-spacing: 0.4px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.nav-items > .nav-group-label:first-child {
+  padding-top: var(--spacing-sm);
+}
+.app.compact .nav-group-label {
+  display: none;
+}
 .nav-items.bottom {
   flex: none;
   margin-top: var(--spacing-sm);
