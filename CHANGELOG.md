@@ -7,6 +7,130 @@
 > 互相视为"不同系列"：安装器降级保护按数值比较（1.0.0 > 0.13.x），从 1.0.0 安装
 > 0.13.x 会被识别为降级并拒绝（实测行为，非缺陷）。
 
+## [1.6.0] - 2026-12-19（验收进行中，暂未打 tag/发布）
+
+**版本范围**（任务书建议分组）：步骤三界面改版、公共样式、审查修复批、步骤四覆盖
+补齐与终批证据。提交：79104d4（概览改版）/ 42cd840（分析+用量）/ 86ae070（其余六页
++ 步骤四证据）/ 164e267（步骤四覆盖补齐）/ 5610ce2（审查修复批）/ d216dd6（问题6
+采集链口径）/ 90d8c86（阶段二公共规范）/ a0ec3a8（阶段三用量页全时间轴）。步骤一
+checks 包与步骤二正确性修复（1–9）+ 风险复核见 [1.5.1]。
+
+### 步骤三：页面改版（概览 / 分析 / 用量 / 性能）
+- **概览页**（79104d4）：单行页头（标题+操作+新鲜度同行）；服务状态卡
+  重构（在线态/版本/运行时长/来源）；推理状态突出当前阶段
+  （`inference.activity`：Prefill/Decode/排队/ draining + 空闲标注），
+  TPS 空闲不再假 0——streak 语义保留上次速率并附「上次 X tok/s · N 前」
+  （`last_value`/`last_seconds_ago`，monotonic 计时）；MTP 接受率附
+  分子/分母（`draft_tokens`/`accepted_tokens`）；统计窗口口径标签
+  （`window_label`：引擎实时速率 vs 采样窗口 Ns）；GPU+主机会话紧凑
+  行；监测提醒摘要收起可展开；详情收纳 `<details>`。修复两布局缺陷：
+  作者侧 `display` 覆盖 `[hidden]`、`.ov-details` flex 挤压。
+- **分析页**：四视图（直方图/时间线/配置对比/配置事件）+ 统计条
+  （请求数/P50/P95/成功率/吞吐）+ 表格全量展开（`.table-full`）+
+  每日报告（`buildReport` 口径与报告区一致；能效同窗积分见风险1）；
+  失败不清空+过期响应失效（filterKey+序号，见风险2）；加载更多
+  offset 累加修复（见 #8）。
+- **用量页**：标题栏改版（`#usageRangeTitle`「近 N 天 · M 天有数据」+
+  新鲜度徽标/数据更新时间/区间完整性入 `#urb-meta`；删除
+  `sumRangeLabel` 与 `us-comp-legend`/`us-insights` 旧块）；术语对齐
+  charts.js/表格（Prompt Token→输入 Token、生成 Token→输出 Token）；
+  汇总卡复用率 hint 改口径说明（输入+缓存复用为分母）；趋势区新增
+  「全部/仅计算」模式（复用率 ≥30% 显示；仅计算=输入/输出两段、
+  tooltip 显示实际计算 Token；`state.usageChartMode` 跨页保持）；
+  右栏日均 Token（÷ 有效数据 N 天）+峰值日；口径说明行
+  `#usageNoteRow`（缺口按钮→历史页 + 可能 Token 损失 + 恒定口径说明）。
+- **性能页**：主区重排为 KPI→实时推理状态→Token 吞吐率→延迟分布→运行时
+  状态→Slot 监控（任务书 :81「主区先看实时阶段/吞吐/延迟」）——「实时推理
+  状态」「延迟分布」两段从 `#strataOnly` 前置到吞吐区前后，改挂
+  `.js-strata-only`（`applyProviderLayout` 新增循环随 provider 显隐）；重复
+  数字去重：G 段删「处理中请求/等待请求」卡、C 段删「活跃 Slot / 总 Slot」
+  卡，顶部 KPI（`perfProcessing`/`perfQueued`/`perfActiveSlots`）唯一承载，
+  等待 KPI tooltip 注明唯一展示与 Strata 数据源优先级（Telemetry
+  work.active→live.running）；app.js 清理死写入端（`_stText("stRunning"`/
+  `"stWaiting"`、`$("rtSlots")` 分支与 `req`/`slots` 未用变量）。
+- **显卡页**：单卡拉满整行（`#gpuCards.is-single`）；卡片与 `gpuPick`
+  勾选联动（`syncGpuCardPick`：未勾选卡 `.is-off` 淡化、曲线不画它，
+  突出选中卡）；设备颜色与顺序保持稳定（既有调色板按设备索引）；
+  功率 W 与能耗 Wh/kWh 分行分单位展示。
+- **系统页**：采集异常与硬件不支持分开（`capLast` 记忆上次读数：曾有值
+  而现在缺失 =「上次读数 · 采集中」采集异常；从未有值 =「不支持」硬件
+  不支持，title 说明口径）；每核心热图/传感器/硬件清单按需展开。
+- **历史页**：顶部「筛选范围 + 受影响时长」摘要行（`updateHistoryRangeSummary`：
+  预设=标签时长、自定义=天数与起止日、全部=自监测开始；切范围即时反馈
+  不等数据返回）；缺口与事件分表；导出跟随当前范围；概览提醒条目/
+  「还有 N 项」可点击跳转历史并保留范围与筛选（`role=button`+tabindex+
+  Enter/Space 键盘可达，定位条件不重置）。
+- **分析页横幅归位**：能力横幅（`#perfUnsupported`）与刷新失败条
+  （`#perfStaleNote`）此前误置「推理性能」页节内——perf.js 的取数域
+  （configs/stats/hardware/events/requests）属「性能分析」页，失败发生在
+  分析页时横幅渲染在隐藏节内永远不可见；移入 `#page-perf` 节首，
+  `Step3` 契约测试新增节归属断言（`test_stale_note_element_exists`）。
+- **设置页**：分类内汇总「即时生效 / 需重启」——`renderSettingsEffSummary`
+  按逐项 eff 徽标动态注入汇总行（徽标为唯一事实源，不手写计数）；保存后
+  字段名级明细持久显示在保存栏（`renderSaveResultDetail` + `fieldLabelFor`
+  将配置路径 g.k 映射为 setting-title 文本：即时生效 / 待重启 / 热更失败
+  三段；Toast 只报数量、明细可复查）；未保存输入不清空（draft 机制保留）；
+  关于页新增「检查更新」入口（`btnAboutUpdate` → 设置页更新分区）。
+- **关于页**：版本/平台/诊断与更新按钮优先；目录、Schema、安装方式、
+  工作方式与隐私、许可（MIT，链接仓库 LICENSE）收纳进
+  `<details class="about-details">`（3 处）；分区头改「说明与许可」避免
+  与内层 summary 重复。
+- **通用规范**：字号沿用 tokens.css 层级；时间/百分比/功耗等宽数字
+  （tabular-nums）；键盘焦点与浅深主题对比保留；错误/空结果/未采集/
+  不支持/刷新失败五态文案分页明确；新增 CSS 只引用既有变量（不重新引入
+  `--font-weight-medium` 等未定义 token）。
+- **通用**：`[hidden]` 覆盖修复；元素截图全白=内层滚动容器折线捕获
+  伪影（以视口截图+DOM 文本审计为准）；契约测试
+  `UsagePageRedesignContractTests`（7 用例）与既有
+  `Risk3UsageBadgeContractTests` 三分支顺序兼容。
+
+### 审查修复批与问题 6 采集链口径（5610ce2 / d216dd6）
+
+- `formatAgo` 统一阶梯、Strata `metrics_path` 跟随配置（WARM 与 COLD
+  `?format=prometheus` 两路同改）、perf 日区间改左闭右开、远程地址路径掩码、
+  未归属统计。
+- 问题 6 采集链口径统一：fake 去标签对齐实机（tracked 计数器不再带标签）、
+  `checks/verify_intervals.py` 改真变 PUT 序列、采集周期文案修正（对齐 3s 下限）。
+
+### 步骤四：覆盖补齐（164e267）
+
+- 三卡（2×V100-PCIE-32GB + T400）/ 长模型名（~95 字符，health + v1/models fixture）/
+  3 秒采集间隔（collector/gpu/system 三链路）/ 750 条请求分页不重不漏——四个新测试；
+  全量回归 1051 OK。
+
+### 阶段二：公共设计规范统一（90d8c86）
+
+- 品牌 LM→TM、导航分组标签（监控/硬件/记录）、页头统一（概览独立服务信息栏 +
+  系统/显卡徽标移入右侧动作区）、hero 30→28px 入规范、CSS 变量引用清零
+  （`--font-weight-medium`→`semibold`）；frontend 18/18 + 契约 92 + mobile 25 全绿。
+
+### 阶段三：用量页趋势图全时间轴（a0ec3a8）
+
+- 三标题去重（删「使用汇总」区题）；趋势图全时间轴——日图按 range 展开缺失日
+  `_missing` 占位（不画柱、tooltip「未采集数据」，与用量 0 区分）；时图扩 0–23 全轴；
+  汇总卡/明细表仍用原始行；契约测试更新 + 新增阶段三断言。
+
+### 终批证据（本节）
+
+- `artifacts/ui-160-final/` 22 文件：九页 × 1366×768 与 ×390×844（含移动端展开态）、
+  用量页 1600×900 / 1920×1080 重拍、概览首屏检查 fold_overview + summary.json
+  （溢出矩阵）。首屏检查：服务状态/推理状态/今日用量 hero/Prompt·Decode TPS/
+  紧凑行全部位于首屏（1366×768，innerHeight=768）。
+
+### 验证（终批）
+
+- 全量 `unittest discover -s tests`：**1059 例 OK**、0 失败（1.5.0 基线 986 →
+  1047（阶段一）→ 1051（覆盖补齐）→ 1059（终批），本轮累计 +73）。
+- `checks/run_ui_audit.py` 40/40（后端 8/8、前端 18/18、术语 92 项、ui_audit 40/40、
+  mobile 25/25；终批产物 artifacts/ui-160-final，含首屏检查与 100/125/150% 缩放）。
+- 阶段一验证快照（1047 时代）：checks 三件套全绿；证据 `artifacts/ui-170-usage/`、
+  `ui-190-perf-reorder/`、`ui-180-sixpages/`、`ui-180-settings-about/`（DOM 审计：
+  无横向溢出、0 console error）。
+- 已知遗留：390px 各页节内 8px 横向溢出（设置页 16px——rail 横滚），docOverflow
+  全 0（无横向文档滚动）——page-header/rail 为既有模式，经阶段二页头统一推广到
+  全部页面，非本轮引入缺陷；Strata 链（9091）实机验证期间每 5–30s 已连接↔已断开
+  交替（GPU 争用 + timeout 3s 偏紧），版式证据不受影响。
+
 ## [1.5.1] - 2026-12-18（验收进行中，暂未打 tag/发布）
 
 **正确性修复（任务书第二步）**：9 项已复现缺陷 + 4 项源码风险复核。
@@ -95,86 +219,6 @@ Python 3.13.14（.venv-final）**，2026-12-18；原审计环境为 Linux。
   test_data_management 16 OK / test_windows_integration 21 OK**；
   Linux 侧失败主张在本机无法复现（无 Linux 环境），标记「待 Linux CI
   复核」。
-
-### 步骤三：页面改版（概览 / 分析 / 用量 / 性能）
-- **概览页**（79104d4）：单行页头（标题+操作+新鲜度同行）；服务状态卡
-  重构（在线态/版本/运行时长/来源）；推理状态突出当前阶段
-  （`inference.activity`：Prefill/Decode/排队/ draining + 空闲标注），
-  TPS 空闲不再假 0——streak 语义保留上次速率并附「上次 X tok/s · N 前」
-  （`last_value`/`last_seconds_ago`，monotonic 计时）；MTP 接受率附
-  分子/分母（`draft_tokens`/`accepted_tokens`）；统计窗口口径标签
-  （`window_label`：引擎实时速率 vs 采样窗口 Ns）；GPU+主机会话紧凑
-  行；监测提醒摘要收起可展开；详情收纳 `<details>`。修复两布局缺陷：
-  作者侧 `display` 覆盖 `[hidden]`、`.ov-details` flex 挤压。
-- **分析页**：四视图（直方图/时间线/配置对比/配置事件）+ 统计条
-  （请求数/P50/P95/成功率/吞吐）+ 表格全量展开（`.table-full`）+
-  每日报告（`buildReport` 口径与报告区一致；能效同窗积分见风险1）；
-  失败不清空+过期响应失效（filterKey+序号，见风险2）；加载更多
-  offset 累加修复（见 #8）。
-- **用量页**：标题栏改版（`#usageRangeTitle`「近 N 天 · M 天有数据」+
-  新鲜度徽标/数据更新时间/区间完整性入 `#urb-meta`；删除
-  `sumRangeLabel` 与 `us-comp-legend`/`us-insights` 旧块）；术语对齐
-  charts.js/表格（Prompt Token→输入 Token、生成 Token→输出 Token）；
-  汇总卡复用率 hint 改口径说明（输入+缓存复用为分母）；趋势区新增
-  「全部/仅计算」模式（复用率 ≥30% 显示；仅计算=输入/输出两段、
-  tooltip 显示实际计算 Token；`state.usageChartMode` 跨页保持）；
-  右栏日均 Token（÷ 有效数据 N 天）+峰值日；口径说明行
-  `#usageNoteRow`（缺口按钮→历史页 + 可能 Token 损失 + 恒定口径说明）。
-- **性能页**：主区重排为 KPI→实时推理状态→Token 吞吐率→延迟分布→运行时
-  状态→Slot 监控（任务书 :81「主区先看实时阶段/吞吐/延迟」）——「实时推理
-  状态」「延迟分布」两段从 `#strataOnly` 前置到吞吐区前后，改挂
-  `.js-strata-only`（`applyProviderLayout` 新增循环随 provider 显隐）；重复
-  数字去重：G 段删「处理中请求/等待请求」卡、C 段删「活跃 Slot / 总 Slot」
-  卡，顶部 KPI（`perfProcessing`/`perfQueued`/`perfActiveSlots`）唯一承载，
-  等待 KPI tooltip 注明唯一展示与 Strata 数据源优先级（Telemetry
-  work.active→live.running）；app.js 清理死写入端（`_stText("stRunning"`/
-  `"stWaiting"`、`$("rtSlots")` 分支与 `req`/`slots` 未用变量）。
-- **显卡页**：单卡拉满整行（`#gpuCards.is-single`）；卡片与 `gpuPick`
-  勾选联动（`syncGpuCardPick`：未勾选卡 `.is-off` 淡化、曲线不画它，
-  突出选中卡）；设备颜色与顺序保持稳定（既有调色板按设备索引）；
-  功率 W 与能耗 Wh/kWh 分行分单位展示。
-- **系统页**：采集异常与硬件不支持分开（`capLast` 记忆上次读数：曾有值
-  而现在缺失 =「上次读数 · 采集中」采集异常；从未有值 =「不支持」硬件
-  不支持，title 说明口径）；每核心热图/传感器/硬件清单按需展开。
-- **历史页**：顶部「筛选范围 + 受影响时长」摘要行（`updateHistoryRangeSummary`：
-  预设=标签时长、自定义=天数与起止日、全部=自监测开始；切范围即时反馈
-  不等数据返回）；缺口与事件分表；导出跟随当前范围；概览提醒条目/
-  「还有 N 项」可点击跳转历史并保留范围与筛选（`role=button`+tabindex+
-  Enter/Space 键盘可达，定位条件不重置）。
-- **分析页横幅归位**：能力横幅（`#perfUnsupported`）与刷新失败条
-  （`#perfStaleNote`）此前误置「推理性能」页节内——perf.js 的取数域
-  （configs/stats/hardware/events/requests）属「性能分析」页，失败发生在
-  分析页时横幅渲染在隐藏节内永远不可见；移入 `#page-perf` 节首，
-  `Step3` 契约测试新增节归属断言（`test_stale_note_element_exists`）。
-- **设置页**：分类内汇总「即时生效 / 需重启」——`renderSettingsEffSummary`
-  按逐项 eff 徽标动态注入汇总行（徽标为唯一事实源，不手写计数）；保存后
-  字段名级明细持久显示在保存栏（`renderSaveResultDetail` + `fieldLabelFor`
-  将配置路径 g.k 映射为 setting-title 文本：即时生效 / 待重启 / 热更失败
-  三段；Toast 只报数量、明细可复查）；未保存输入不清空（draft 机制保留）；
-  关于页新增「检查更新」入口（`btnAboutUpdate` → 设置页更新分区）。
-- **关于页**：版本/平台/诊断与更新按钮优先；目录、Schema、安装方式、
-  工作方式与隐私、许可（MIT，链接仓库 LICENSE）收纳进
-  `<details class="about-details">`（3 处）；分区头改「说明与许可」避免
-  与内层 summary 重复。
-- **通用规范**：字号沿用 tokens.css 层级；时间/百分比/功耗等宽数字
-  （tabular-nums）；键盘焦点与浅深主题对比保留；错误/空结果/未采集/
-  不支持/刷新失败五态文案分页明确；新增 CSS 只引用既有变量（不重新引入
-  `--font-weight-medium` 等未定义 token）。
-- **通用**：`[hidden]` 覆盖修复；元素截图全白=内层滚动容器折线捕获
-  伪影（以视口截图+DOM 文本审计为准）；契约测试
-  `UsagePageRedesignContractTests`（7 用例）与既有
-  `Risk3UsageBadgeContractTests` 三分支顺序兼容。
-- **验证**：全量 unittest **1047 tests OK**（基线 1044+3：新增
-  `Step3SettingsAboutContractTests` 3 用例——汇总行管道/保存明细字段映射/
-  关于页入口优先与详情收纳；此前 `PerfPageReorderContractTests` 3 用例）；
-  checks 三件套全绿（check_backend 8/8、check_frontend 16/16、
-  ui_audit_150 40/40）；视觉证据 `artifacts/ui-170-usage/`（1366×768/
-  390×844/仅计算态截图 + summary.json DOM 审计：无横向溢出、0 console
-  error、0 exception）、`artifacts/ui-190-perf-reorder/`（性能页重排后
-  1366×768 截图 + probe DOM 审计）、`artifacts/ui-180-sixpages/`（1366
-  六页截图 + DOM 摘要）、`artifacts/ui-180-settings-about/`（设置保存明细
-  实测截图/关于收起+展开/390 双宽度）。390px 关于页 8px 横向溢出与概览页
-  同值（page-header 既有模式，非本批引入；settings 16px 为 rail 横滚既有）。
 
 ## [1.5.0] - 2026-12-17
 
