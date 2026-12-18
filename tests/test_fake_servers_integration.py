@@ -555,5 +555,30 @@ class LlamaHealthStateTests(unittest.TestCase):
         self.assertEqual(c.server_state, "ready")
 
 
+class FakeMetricsFormatTests(unittest.TestCase):
+    """回归：fake llama.cpp /metrics 文本必须与真实抓取同构（主计数行无标签）。
+
+    get_metric_value(labels=None) 只匹配无标签行：若 fake 文本带 {model=...}
+    标签，_is_usable_counter_values 全部落空 -> invalid_metrics 缺口常开、
+    live_samples 永不落库（scripts/verify_intervals.py llama 阶段 0 行的根因，
+    1.6 问题6）。真实格式见 tests/fixtures/strata_v0177/*/metrics-prometheus.txt。
+    """
+
+    def test_fake_metrics_text_passes_usability_gate(self):
+        from collector import MetricsCollector
+        from fakeservers import _llamacpp_metrics_text
+        from metrics_parser import get_metric_value, parse_metrics
+        from stats import TRACKED_COUNTERS
+
+        cfg = make_config(url="http://127.0.0.1:1", poll_interval=2.0)
+        mc = MetricsCollector(cfg, db=None, clock=FakeClock(T0_WALL, T0_MONO))
+        parsed = parse_metrics(_llamacpp_metrics_text("m"))
+        self.assertTrue(mc._is_usable_counter_values(parsed))
+        readable = [n for n in TRACKED_COUNTERS
+                    if get_metric_value(parsed, n) is not None]
+        self.assertIn("llamacpp:prompt_tokens_total", readable)
+        self.assertIn("llamacpp:tokens_predicted_total", readable)
+
+
 if __name__ == "__main__":
     unittest.main()

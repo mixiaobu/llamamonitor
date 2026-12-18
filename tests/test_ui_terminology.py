@@ -655,9 +655,12 @@ class Issue3PollHotApplyContractTests(unittest.TestCase):
         self.assertIn('(restartCount > 0 || hotFailed.length > 0) ? "warn" : "ok"', self.settings)
 
     def test_poll_interval_desc_distinguishes_three_planes(self):
-        # 1.6 #3：采样间隔说明区分实时读取/历史写入（同轮同频）vs 界面刷新（前端轮询）
-        self.assertIn("同一轮内同时驱动实时采样读取与热历史落库", self.index)
-        self.assertIn("界面刷新频率由「界面刷新间隔」决定，不受此项影响", self.index)
+        # 1.6 问题6：说明与实际行为一致——此项=历史落库+Strata 请求采集周期；
+        # 实时读取固定 1s、界面刷新另项，均不随此项变化（旧文案误称"驱动实时采样读取"）
+        self.assertIn("采集周期与历史落库间隔", self.index)
+        self.assertIn("Strata 后端下还按此周期发起 /status、/slots、/health 等请求采集", self.index)
+        self.assertIn("实时指标读取固定 1 秒", self.index)
+        self.assertIn("界面刷新频率由「界面刷新间隔」决定", self.index)
 
 
 class Phase4Batch4ContractTests(unittest.TestCase):

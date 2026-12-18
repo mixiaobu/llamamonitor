@@ -348,21 +348,26 @@ class FakeStrataServer:
 
 def _llamacpp_metrics_text(model: str, prompt: int = 1000, output: int = 200,
                            cached: int = 100) -> str:
+    # 真实 llama.cpp /metrics 的主计数行**无标签**（见
+    # tests/fixtures/strata_v0177/*/metrics-prometheus.txt 实机抓取）；
+    # get_metric_value(labels=None) 只匹配无标签行——若带 {model=...} 标签，
+    # _is_usable_counter_values 全落空 -> invalid_metrics 缺口常开、永不落库。
+    # model 参数仅用于调用方选择计数器组，不再输出为标签。
     lines = [
         f"# TYPE llamacpp:prompt_tokens_total counter",
-        f'llamacpp:prompt_tokens_total{{model="{model}"}} {prompt}',
+        f'llamacpp:prompt_tokens_total {prompt}',
         f"# TYPE llamacpp:prompt_tokens_cached_total counter",
-        f'llamacpp:prompt_tokens_cached_total{{model="{model}"}} {cached}',
+        f'llamacpp:prompt_tokens_cached_total {cached}',
         "# TYPE llamacpp:tokens_predicted_total counter",
-        f'llamacpp:tokens_predicted_total{{model="{model}"}} {output}',
+        f'llamacpp:tokens_predicted_total {output}',
         "# TYPE llamacpp:prompt_seconds_total counter",
-        f'llamacpp:prompt_seconds_total{{model="{model}"}} 0.5',
+        f'llamacpp:prompt_seconds_total 0.5',
         "# TYPE llamacpp:tokens_predicted_seconds_total counter",
-        f'llamacpp:tokens_predicted_seconds_total{{model="{model}"}} 5.0',
+        f'llamacpp:tokens_predicted_seconds_total 5.0',
         "# TYPE llamacpp:requests_processing gauge",
-        f'llamacpp:requests_processing{{model="{model}"}} 1',
+        f'llamacpp:requests_processing 1',
         "# TYPE llamacpp:requests_deferred gauge",
-        f'llamacpp:requests_deferred{{model="{model}"}} 0',
+        f'llamacpp:requests_deferred 0',
     ]
     return "\n".join(lines) + "\n"
 

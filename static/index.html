@@ -1776,9 +1776,9 @@
 
           <div class="settings-card" id="sec-collector" data-sec="collector">
             <h2>指标采集</h2>
-            <p class="settings-desc">从 llama-server 采集监控指标的周期与历史保留。</p>
+            <p class="settings-desc">采集监控指标的周期与历史保留（Strata 与 llama.cpp 后端共用）。</p>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">指标采样间隔 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">从 llama-server Metrics 读取数据的间隔（推荐 2–5 秒）。同一轮内同时驱动实时采样读取与热历史落库；界面刷新频率由「界面刷新间隔」决定，不受此项影响。</div></div>
+              <div class="setting-info"><div class="setting-title">指标采样间隔 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">采集周期与历史落库间隔（推荐 2–5 秒）：每轮写入 Token 历史；Strata 后端下还按此周期发起 /status、/slots、/health 等请求采集（各端点另有独立节流）。实时指标读取固定 1 秒，界面刷新频率由「界面刷新间隔」决定，均不受此项影响。</div></div>
               <div class="setting-control">
                 <div class="input-suffix">
                   <input class="input w-s" id="setPollInterval" type="number" min="1" max="3600" step="1" inputmode="numeric" aria-label="指标采样间隔秒数">
