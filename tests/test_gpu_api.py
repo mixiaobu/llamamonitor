@@ -195,6 +195,29 @@ class GpuApiTests(unittest.TestCase):
         det_uuids = [x["uuid"] for x in d["detected"]]
         self.assertEqual(det_uuids, ["GPU-API-1", "GPU-API-2"])
 
+    def test_three_cards_two_v100_plus_t400(self):
+        """任务书步骤四「三卡」：2× Tesla V100-PCIE-32GB + 1× NVIDIA T400。
+        三张卡全部 detected、全部列出，名称/UUID/显存与 nvidia-smi 行一一对应
+        （同名不同 UUID 不合并——按 UUID 去重取最新的语义）。"""
+        v100 = "Tesla V100-PCIE-32GB"
+        row3 = "\n".join([
+            "0, GPU-3CARD-A, " + v100 + ", 1024, 32768, 45, 58, 58, 240.5, 350.0, 62, 1900, 9501, P0, 3, 16, 4, 16, 566.36, 0x0",
+            "1, GPU-3CARD-B, " + v100 + ", 2048, 32768, 50, 60, 60, 250.0, 350.0, 65, 1800, 9000, P0, 3, 16, 4, 16, 566.36, 0x0",
+            "2, GPU-3CARD-C, NVIDIA T400, 256, 4096, 38, 45, 45, 15.0, 50.0, 40, 1000, 6008, P5, 3, 16, 4, 16, 566.36, 0x0",
+        ])
+        client, _, db, gpu = self._start(gpu="auto", row=row3)
+        self.assertTrue(gpu.available)
+        d = client.get("/api/gpu/status").json()
+        self.assertTrue(d["available"])
+        self.assertEqual([g["uuid"] for g in d["gpus"]],
+                         ["GPU-3CARD-A", "GPU-3CARD-B", "GPU-3CARD-C"])
+        self.assertEqual([g["name"] for g in d["gpus"]],
+                         [v100, v100, "NVIDIA T400"])
+        self.assertEqual([g["memory_total_mb"] for g in d["gpus"]],
+                         [32768.0, 32768.0, 4096.0])
+        # detected 全集也是三张（设置页勾选数据源）
+        self.assertEqual(len(d["detected"]), 3)
+
     # ---------- /api/gpu/live + 降采样 ----------
 
     def test_live_grouped_and_downsampled(self):

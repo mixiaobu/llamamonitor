@@ -225,6 +225,27 @@ class ConfigFileTests(unittest.TestCase):
         self.assertFalse(loaded.has_errors)
         self.assertEqual(loaded.config.gpu.history_interval_seconds, 15.0)
 
+    def test_three_second_intervals_accepted_all_chains(self):
+        """任务书步骤四「采集间隔改 3 秒」：collector/gpu/system 三条采集链
+        的 poll+history（含 system 高级传感器）间隔=3s 全部通过校验
+        （合法区间 1~3600s，3s 是用户目标值，必须是合法配置而非回退默认）。"""
+        self.cfg_file.write_text(json.dumps({
+            "llama_server": {"url": "http://127.0.0.1:9"},
+            "collector": {"poll_interval_seconds": 3},
+            "gpu": {"poll_interval_seconds": 3, "history_interval_seconds": 3},
+            "system": {"poll_interval_seconds": 3, "history_interval_seconds": 3,
+                       "advanced_sensor_interval_seconds": 3},
+        }), encoding="utf-8")
+        loaded = cfgmod.load_config(self.cfg_file)
+        self.assertFalse(loaded.has_errors)
+        cfg = loaded.config
+        self.assertEqual(cfg.collector.poll_interval_seconds, 3.0)
+        self.assertEqual(cfg.gpu.poll_interval_seconds, 3.0)
+        self.assertEqual(cfg.gpu.history_interval_seconds, 3.0)
+        self.assertEqual(cfg.system.poll_interval_seconds, 3.0)
+        self.assertEqual(cfg.system.history_interval_seconds, 3.0)
+        self.assertEqual(cfg.system.advanced_sensor_interval_seconds, 3.0)
+
     def test_gpu_section_history_interval_invalid_falls_back(self):
         self.cfg_file.write_text(json.dumps({
             "llama_server": {"url": "http://127.0.0.1:9"},

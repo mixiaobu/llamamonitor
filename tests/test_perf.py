@@ -597,6 +597,23 @@ class TestPerfDb(unittest.TestCase):
         self.assertEqual(self.db.count_perf_requests(sid, None, None,
                                                      profile_id=pid_a), 1)
 
+    def test_750_requests_pagination_no_overlap(self):
+        """任务书步骤四「超过 700 条请求」：750 条入库——total 精确、
+        分页（250/页）遍历不重不漏、start_ts 倒序首页即最新。"""
+        sid = "127.0.0.1:9091"
+        for i in range(750):
+            self.assertTrue(self.db.record_perf_request(
+                self._row(f"r{i:04d}", start=T0 + i * 10)))
+        self.assertEqual(self.db.count_perf_requests(sid, None, None), 750)
+        seen: list = []
+        for off in (0, 250, 500, 750):
+            rows = self.db.get_perf_requests(sid, None, None, 250, off)
+            seen.extend(r["request_id"] for r in rows)
+        self.assertEqual(len(seen), 750)                    # 不重不漏
+        self.assertEqual(len(set(seen)), 750)
+        self.assertEqual(seen[0], "r0749")                  # 倒序：最新在最前
+        self.assertEqual(seen[-1], "r0000")
+
     def test_prune_perf_requests(self):
         self.db.record_perf_request(self._row("old", start=T0 - 400 * 86400))
         self.db.record_perf_request(self._row("new", start=T0))

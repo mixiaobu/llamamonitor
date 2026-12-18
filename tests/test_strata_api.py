@@ -127,6 +127,31 @@ class StatusEndpointTests(StrataApiTestBase):
         finally:
             client.__exit__(None, None, None)
 
+    def test_long_model_name_full_roundtrip(self):
+        """任务书步骤四「长模型名」：~95 字符 HF 长仓库名风格模型名，
+        /api/status 与 /api/overview 原样透传——后端不截断不省略
+        （显示层截断/换行是前端职责，见 app.js name_short/fmt）。"""
+        long_model = ("unsloth/Qwen3.5-397B-A17B-Instruct-GGUF-UD-Q8_K_XL"
+                      "-experimental-medium-variant-20251218-final")
+        self.assertGreater(len(long_model), 90)
+        client, _ = self._start(provider_payloads={
+            "/metrics": "metrics_idle.json",
+            "/status": "status_idle.json",
+            "/slots": "slots.json",
+            "/health": "health_long.json",
+            "/props": "props.json",
+            "/v1/models": "models_long.json",
+        })
+        try:
+            data = client.get("/api/status").json()
+            self.assertEqual(data["strata"]["model"], long_model)
+            overview = client.get("/api/overview").json()
+            service = overview.get("service", {})
+            self.assertEqual(service.get("model", {}).get("model_alias"),
+                             long_model)
+        finally:
+            client.__exit__(None, None, None)
+
     def test_status_busy_state(self):
         client, _ = self._start(provider_payloads={
             "/metrics": "metrics_generating.json",

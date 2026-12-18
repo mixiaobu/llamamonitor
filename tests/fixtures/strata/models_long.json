@@ -1,0 +1,24 @@
+{
+ "object": "list",
+ "data": [
+  {
+   "id": "unsloth/Qwen3.5-397B-A17B-Instruct-GGUF-UD-Q8_K_XL-experimental-medium-variant-20251218-final",
+   "object": "model",
+   "status": {
+    "value": "loaded"
+   },
+   "meta": {
+    "n_ctx": 262144
+   },
+   "architecture": {
+    "input_modalities": [
+     "text",
+     "image"
+    ],
+    "output_modalities": [
+     "text"
+    ]
+   }
+  }
+ ]
+}

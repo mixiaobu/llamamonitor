@@ -1,0 +1,9 @@
+{
+ "status": "ok",
+ "max_context": 262144,
+ "model": "unsloth/Qwen3.5-397B-A17B-Instruct-GGUF-UD-Q8_K_XL-experimental-medium-variant-20251218-final",
+ "images": true,
+ "api_key": false,
+ "loaded": true,
+ "service": "strata"
+}
