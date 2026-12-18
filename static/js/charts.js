@@ -373,14 +373,16 @@
   }
 
   /* ================================================================
- 图表 1：Daily Token Usage（Stacked Bar：Prompt / Cached / Output）
- 适度圆角、tooltip 含 Logical Total。
+ 图表 1：Daily Token Usage（Stacked Bar：输入 / 缓存复用 / 输出）
+ 适度圆角、tooltip 含总量行。mode="compute" 时仅画输入/输出两段
+ （1.7 任务书 :75"全部 / 仅计算"，缓存复用率高时避免掩盖输出量变化）。
  rows: /api/daily 行（date, prompt_tokens, cached_tokens, output_tokens, logical_tokens...）
  ================================================================ */
-  function renderUsageChart(containerId, id, rows) {
+  function renderUsageChart(containerId, id, rows, mode) {
     var c = chart(id);
     if (!c) return;
     var p = pal(), col = colors();
+    var computeOnly = mode === "compute";
     var hasData = rows && rows.length > 0;
     setEmpty(containerId, !hasData, "暂无历史",
       "TokenMonitor 将在采集指标时开始建立用量历史。");
@@ -399,18 +401,22 @@
               "<span>" + it.marker + it.seriesName + "</span><span style='font-variant-numeric:tabular-nums'>" +
               tokenTooltipValue(it.value) + "</span></div>";
           });
-          // Logical Total（tooltip 完整信息，
+          // 总量行：all 口径=Token 总量；compute 口径=实际计算 Token（1.7 任务书 :75）
           var day = null;
           for (var i = 0; i < rows.length; i++) if (rows[i].date === date) { day = rows[i]; break; }
           var logicalTotal = day ? (day.logical_tokens != null ? day.logical_tokens :
             (day.prompt_tokens || 0) + (day.cached_tokens || 0) + (day.output_tokens || 0)) : null;
+          var computeTotal = day ? (day.compute_tokens != null ? day.compute_tokens :
+            (day.prompt_tokens || 0) + (day.output_tokens || 0)) : null;
           lines += "<div style='display:flex;justify-content:space-between;gap:16px;border-top:1px solid " + p.split +
-            ";margin-top:4px;padding-top:4px'><span>Token 总量</span><span style='font-variant-numeric:tabular-nums'>" +
-            F.formatTokenCount(logicalTotal) + "</span></div>";
+            ";margin-top:4px;padding-top:4px'><span>" + (computeOnly ? "实际计算 Token" : "Token 总量") +
+            "</span><span style='font-variant-numeric:tabular-nums'>" +
+            F.formatTokenCount(computeOnly ? computeTotal : logicalTotal) + "</span></div>";
           return lines;
         },
       }),
-      legend: mobileLegend(p, ["Prompt Token", "缓存复用 Token", "生成 Token"]),
+      legend: mobileLegend(p, computeOnly ? ["输入 Token", "输出 Token"]
+        : ["输入 Token", "缓存复用 Token", "输出 Token"]),
       // 长范围（>31 天，如"本月/全部"）启用 dataZoom。
       // Round-8 §100-101：手机 only inside（不出占空间的 slider）。
       dataZoom: longRangeDataZoom(rows.length),
@@ -427,9 +433,22 @@
         axisLabel: baseAxisLabel(p, { formatter: function (v) { return F.formatTokenCount(v); } }),
         splitLine: { lineStyle: { color: p.split } },
       },
-      series: [
+      series: computeOnly ? [
         {
-          name: "Prompt Token", type: "bar", stack: "tok", barMaxWidth: bw,
+          name: "输入 Token", type: "bar", stack: "tok", barMaxWidth: bw,
+          itemStyle: { color: col.prompt, borderRadius: [0, 0, 0, 0] },
+          emphasis: { focus: "series" },
+          data: rows.map(function (r) { return r.prompt_tokens; }),
+        },
+        {
+          name: "输出 Token", type: "bar", stack: "tok", barMaxWidth: bw,
+          itemStyle: { color: col.output, borderRadius: [3, 3, 0, 0] },
+          emphasis: { focus: "series" },
+          data: rows.map(function (r) { return r.output_tokens; }),
+        },
+      ] : [
+        {
+          name: "输入 Token", type: "bar", stack: "tok", barMaxWidth: bw,
           itemStyle: { color: col.prompt, borderRadius: [0, 0, 0, 0] },
           emphasis: { focus: "series" },
           data: rows.map(function (r) { return r.prompt_tokens; }),
@@ -441,7 +460,7 @@
           data: rows.map(function (r) { return r.cached_tokens; }),
         },
         {
-          name: "生成 Token", type: "bar", stack: "tok", barMaxWidth: bw,
+          name: "输出 Token", type: "bar", stack: "tok", barMaxWidth: bw,
           itemStyle: { color: col.output, borderRadius: [3, 3, 0, 0] },
           emphasis: { focus: "series" },
           data: rows.map(function (r) { return r.output_tokens; }),
@@ -451,12 +470,14 @@
   }
   /* ================================================================
   图表 1b：今天逐小时 Token 趋势（1.1.4 Round 4）
-  stacked bar：Prompt / 缓存复用 / 生成，x 轴 0-23 时。
+  stacked bar：输入 / 缓存复用 / 输出，x 轴 0-23 时。mode="compute" 时
+  仅画输入/输出两段（1.7 任务书 :75，与日档同口径）。
   只画有样本的小时（后端返回的 hours 数组），缺失小时不插 0。 */
-  function renderUsageHourlyChart(containerId, id, payload) {
+  function renderUsageHourlyChart(containerId, id, payload, mode) {
     var c = chart(id);
     if (!c) return;
     var p = pal(), col = colors();
+    var computeOnly = mode === "compute";
     var hours = (payload && payload.hours) || [];
     var hasData = hours.length > 0;
     setEmpty(containerId, !hasData, "暂无逐小时数据",
@@ -480,12 +501,14 @@
               tokenTooltipValue(it.value) + "</span></div>";
           });
           lines += "<div style='display:flex;justify-content:space-between;gap:16px;border-top:1px solid " + p.split +
-            ";margin-top:4px;padding-top:4px'><span>Token 总量</span><span style='font-variant-numeric:tabular-nums'>" +
+            ";margin-top:4px;padding-top:4px'><span>" + (computeOnly ? "实际计算 Token" : "Token 总量") +
+            "</span><span style='font-variant-numeric:tabular-nums'>" +
             F.formatTokenCount(total) + "</span></div>";
           return lines;
         },
       }),
-      legend: mobileLegend(p, ["Prompt Token", "缓存复用 Token", "生成 Token"]),
+      legend: mobileLegend(p, computeOnly ? ["输入 Token", "输出 Token"]
+        : ["输入 Token", "缓存复用 Token", "输出 Token"]),
       grid: { left: 8, right: 8, top: 32, bottom: 4, containLabel: true },
       xAxis: {
         type: "category",
@@ -499,14 +522,21 @@
         axisLabel: baseAxisLabel(p, { formatter: function (v) { return F.formatTokenCount(v); } }),
         splitLine: { lineStyle: { color: p.split } },
       },
-      series: [
-        { name: "Prompt Token", type: "bar", stack: "tok", barMaxWidth: bw,
+      series: computeOnly ? [
+        { name: "输入 Token", type: "bar", stack: "tok", barMaxWidth: bw,
+          itemStyle: { color: col.prompt }, emphasis: { focus: "series" },
+          data: hours.map(function (h) { return h.prompt_tokens; }) },
+        { name: "输出 Token", type: "bar", stack: "tok", barMaxWidth: bw,
+          itemStyle: { color: col.output, borderRadius: [3, 3, 0, 0] }, emphasis: { focus: "series" },
+          data: hours.map(function (h) { return h.output_tokens; }) },
+      ] : [
+        { name: "输入 Token", type: "bar", stack: "tok", barMaxWidth: bw,
           itemStyle: { color: col.prompt }, emphasis: { focus: "series" },
           data: hours.map(function (h) { return h.prompt_tokens; }) },
         { name: "缓存复用 Token", type: "bar", stack: "tok", barMaxWidth: bw,
           itemStyle: { color: col.cached }, emphasis: { focus: "series" },
           data: hours.map(function (h) { return h.cached_tokens; }) },
-        { name: "生成 Token", type: "bar", stack: "tok", barMaxWidth: bw,
+        { name: "输出 Token", type: "bar", stack: "tok", barMaxWidth: bw,
           itemStyle: { color: col.output, borderRadius: [3, 3, 0, 0] }, emphasis: { focus: "series" },
           data: hours.map(function (h) { return h.output_tokens; }) },
       ],

@@ -978,5 +978,143 @@ class Risk3UsageBadgeContractTests(unittest.TestCase):
         self.assertIn("cursor: not-allowed", self.css)
 
 
+class PerfAnalyticsContractTests(unittest.TestCase):
+    """1.7 分析页任务书契约：四视图切换/统计条/表格基线/报告真实表格与折叠。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (STATIC / "index.html").read_text(encoding="utf-8")
+        cls.perfjs = (STATIC / "js" / "perf.js").read_text(encoding="utf-8")
+        cls.css = (STATIC / "css" / "pages.css").read_text(encoding="utf-8")
+
+    def test_view_containers_and_strip(self):
+        for eid in ("perfStatsStrip", "perfViewSeg", "perfViewCompare",
+                    "perfViewTimeline", "perfViewRequests", "perfViewReport"):
+            self.assertIn(f'id="{eid}"', self.html)
+        # 对比节常驻可见（未选满两份时节内引导，而非整节隐藏）
+        self.assertIn('<div class="section" id="perfCompareSection">', self.html)
+        # 非默认视图 HTML 默认隐藏（JS showView 亦按 state 同步一次）
+        self.assertIn('<div class="perf-view" id="perfViewTimeline" hidden>', self.html)
+        self.assertIn('<div class="perf-view" id="perfViewRequests" hidden>', self.html)
+        self.assertIn('<div class="perf-view" id="perfViewReport" hidden>', self.html)
+        # 长表/对比表挂移动端卡片兜底类
+        self.assertIn('mobile-card-table" id="perfRequestsWrap"', self.html)
+        self.assertIn('mobile-card-table" id="perfEventsWrap"', self.html)
+        self.assertIn('mobile-card-table" id="perfCompareWrap"', self.html)
+
+    def test_perf_js_contracts(self):
+        for frag in ("function showView", "function renderStatsStrip", "function toggleReq",
+                     "function reportHtml", "METRIC_DIR", "CMP_PRIORITY", "data-req-toggle",
+                     "data-copy-fp", "table-perf-req", "table-perf-tl", "table-perf-cmp",
+                     "table-perf-report", "_showView", "_toggleReq", "_reportHtml",
+                     "请求分布（按结束原因）"):
+            self.assertIn(frag, self.perfjs, frag)
+        # 分析页不再使用 daily-usage 专属 table-daily（固定列宽属于用量页表格）
+        self.assertNotIn('class="table-daily"', self.perfjs)
+
+    def test_css_contracts(self):
+        for frag in (".perf-view[hidden]", ".perf-stats-strip", ".table-perf td.al",
+                     ".perf-req-detail-grid", ".report-collapsible", ".cmp-details"):
+            self.assertIn(frag, self.css)
+
+
+class UsagePageRedesignContractTests(unittest.TestCase):
+    """1.7 步骤三用量页契约（任务书 :72-76）：区间标题栏（范围名+天数/连接状态/
+    更新时间/完整性独立标注）、术语对齐（输入/缓存复用/输出 Token）、
+    "全部/仅计算"切换（缓存复用率≥30%）、日均峰值移图表旁（分母明写）、
+    缺口说明行（点击跳监控历史）。静态断言（与本文件既有风格一致）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (STATIC / "index.html").read_text(encoding="utf-8")
+        cls.js = (STATIC / "js" / "app.js").read_text(encoding="utf-8")
+        cls.charts = (STATIC / "js" / "charts.js").read_text(encoding="utf-8")
+        cls.css = (STATIC / "css" / "pages.css").read_text(encoding="utf-8")
+        # 用量页 HTML 切片（page-usage 到下一页），术语断言只作用于该页
+        u0 = cls.html.index('id="page-usage"')
+        u1 = cls.html.index('id="page-performance"')
+        cls.usage_html = cls.html[u0:u1]
+
+    def test_range_title_bar(self):
+        # 任务书 :73：标题栏=范围名+天数；badge/更新时间/完整性独立标注
+        for eid in ("usageRangeTitle", "urtUpdated", "urtCoverage", "usageNoteRow"):
+            self.assertIn(f'id="{eid}"', self.usage_html)
+        self.assertIn('class="usage-range-bar"', self.usage_html)
+        self.assertIn('class="urb-meta"', self.usage_html)
+        # badge 全文唯一且已移入标题栏（ph-actions 不再承载）
+        self.assertEqual(self.html.count('id="usageFreshness"'), 1)
+        bar_at = self.usage_html.index('class="urb-meta"')
+        badge_at = self.usage_html.index('id="usageFreshness"')
+        self.assertLess(bar_at, badge_at)
+        # 旧 Section 动作位范围名标签已移除（JS 不再引用）
+        self.assertNotIn("sumRangeLabel", self.usage_html)
+        self.assertNotIn("sumRangeLabel", self.js)
+
+    def test_usage_terminology_aligned(self):
+        # 任务书 :74 + UI_TERMINOLOGY：输入 Token / 缓存复用 Token / 输出 Token
+        self.assertNotIn("Prompt Token", self.usage_html)
+        self.assertNotIn("生成 Token", self.usage_html)
+        for term in ("输入 Token", "缓存复用 Token", "输出 Token", "缓存复用率",
+                     "Token 总量", "实际计算"):
+            self.assertIn(term, self.usage_html, term)
+        # 图表图例与系列名同步（旧名不得残留）
+        self.assertNotIn('"Prompt Token"', self.charts)
+        self.assertNotIn('"生成 Token"', self.charts)
+        self.assertIn('"输入 Token"', self.charts)
+        self.assertIn('"输出 Token"', self.charts)
+        # 汇总卡构成条图例已删除（段 title 提示代替）
+        self.assertNotIn("us-comp-legend", self.usage_html)
+        self.assertIn("i.title = pt[2]", self.js)
+
+    def test_chart_mode_toggle(self):
+        # 任务书 :75：缓存复用率高（≥30%）时提供"全部 / 仅计算"
+        self.assertIn('id="usageChartMode"', self.usage_html)
+        self.assertIn("USAGE_CHART_MODE_THRESHOLD = 30", self.js)
+        self.assertIn("function syncChartModeToggle", self.js)
+        self.assertIn('usageChartMode: "all"', self.js)
+        self.assertIn('{ value: "compute", label: "仅计算" }', self.js)
+        # 模式传入两张图；compute 口径=输入/输出两段 + tooltip 总量行换名
+        self.assertIn('charts.renderUsageChart("chartUsageBox", "chartUsage", state.dailyData, state.usageChartMode)', self.js)
+        self.assertIn('charts.renderUsageHourlyChart("chartUsageBox", "chartUsage", state.todayHourly, state.usageChartMode)', self.js)
+        self.assertIn('var computeOnly = mode === "compute";', self.charts)
+        self.assertIn("实际计算 Token", self.charts)
+        self.assertIn("compute_tokens", self.charts)
+
+    def test_note_row_and_gap_jump(self):
+        # 任务书 :76：缺口/可能损失/口径合并独立说明行；缺口点击跳监控历史
+        self.assertIn('id="usageGapNote"', self.usage_html)
+        self.assertIn('id="usageLossNote"', self.usage_html)
+        self.assertIn("口径：总量=输入+缓存复用+输出；实际计算=输入+输出；复用率分母=输入+缓存复用", self.usage_html)
+        self.assertIn("'缺口 ' + F.formatDuration(s.gap_seconds)", self.js)
+        self.assertIn('gapNoteBtn.addEventListener("click", function () { LM.nav.showPage("history"); })', self.js)
+        # 旧洞察块四格（覆盖率/缺口/损失）已从汇总卡移除
+        for gone in ("sumCoverage", "sumGapLoss", 'id="sumGap"'):
+            self.assertNotIn(gone, self.usage_html)
+
+    def test_daily_avg_beside_chart_with_denominator(self):
+        # 任务书 :76：日均/峰值置于图表旁；日均分母（有效数据天数）明写
+        self.assertIn('class="usage-chart-row"', self.usage_html)
+        self.assertIn('class="ucr-rail"', self.usage_html)
+        self.assertIn('id="sumDailyAvgSub"', self.usage_html)
+        self.assertIn("'÷ 有效数据 ' + (s.valid_days != null ? s.valid_days : '--') + ' 天'", self.js)
+
+    def test_freshness_split_annotations(self):
+        # 任务书 :73：badge 只承载状态，时间入"数据更新"独立标注；
+        # 三分支顺序（离线/请求失败/正常）由 Risk3UsageBadgeContractTests 防护
+        self.assertIn('var updEl = $("urtUpdated");', self.js)
+        self.assertIn('"数据更新：" + F.formatAgo(ageS)', self.js)
+        self.assertIn("（失败）", self.js)
+        self.assertIn("'区间完整性：' + F.formatPercent(s.coverage_percent)", self.js)
+
+    def test_css_contracts(self):
+        for frag in (".usage-range-bar", ".urb-title", ".urb-meta", ".urb-item",
+                     ".usage-chart-row", ".ucr-rail", ".ucr-sub",
+                     ".usage-note-row", ".unr-gap.warn", ".unr-loss", ".unr-basis"):
+            self.assertIn(frag, self.css, frag)
+        # 已删除的旧块不得残留
+        self.assertNotIn(".us-comp-legend", self.css)
+        self.assertNotIn(".us-insights", self.css)
+
+
 if __name__ == "__main__":
     unittest.main()

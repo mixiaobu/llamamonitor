@@ -96,6 +96,40 @@ Python 3.13.14（.venv-final）**，2026-12-18；原审计环境为 Linux。
   Linux 侧失败主张在本机无法复现（无 Linux 环境），标记「待 Linux CI
   复核」。
 
+### 步骤三：页面改版（概览 / 分析 / 用量）
+- **概览页**（79104d4）：单行页头（标题+操作+新鲜度同行）；服务状态卡
+  重构（在线态/版本/运行时长/来源）；推理状态突出当前阶段
+  （`inference.activity`：Prefill/Decode/排队/ draining + 空闲标注），
+  TPS 空闲不再假 0——streak 语义保留上次速率并附「上次 X tok/s · N 前」
+  （`last_value`/`last_seconds_ago`，monotonic 计时）；MTP 接受率附
+  分子/分母（`draft_tokens`/`accepted_tokens`）；统计窗口口径标签
+  （`window_label`：引擎实时速率 vs 采样窗口 Ns）；GPU+主机会话紧凑
+  行；监测提醒摘要收起可展开；详情收纳 `<details>`。修复两布局缺陷：
+  作者侧 `display` 覆盖 `[hidden]`、`.ov-details` flex 挤压。
+- **分析页**：四视图（直方图/时间线/配置对比/配置事件）+ 统计条
+  （请求数/P50/P95/成功率/吞吐）+ 表格全量展开（`.table-full`）+
+  每日报告（`buildReport` 口径与报告区一致；能效同窗积分见风险1）；
+  失败不清空+过期响应失效（filterKey+序号，见风险2）；加载更多
+  offset 累加修复（见 #8）。
+- **用量页**：标题栏改版（`#usageRangeTitle`「近 N 天 · M 天有数据」+
+  新鲜度徽标/数据更新时间/区间完整性入 `#urb-meta`；删除
+  `sumRangeLabel` 与 `us-comp-legend`/`us-insights` 旧块）；术语对齐
+  charts.js/表格（Prompt Token→输入 Token、生成 Token→输出 Token）；
+  汇总卡复用率 hint 改口径说明（输入+缓存复用为分母）；趋势区新增
+  「全部/仅计算」模式（复用率 ≥30% 显示；仅计算=输入/输出两段、
+  tooltip 显示实际计算 Token；`state.usageChartMode` 跨页保持）；
+  右栏日均 Token（÷ 有效数据 N 天）+峰值日；口径说明行
+  `#usageNoteRow`（缺口按钮→历史页 + 可能 Token 损失 + 恒定口径说明）。
+- **通用**：`[hidden]` 覆盖修复；元素截图全白=内层滚动容器折线捕获
+  伪影（以视口截图+DOM 文本审计为准）；契约测试
+  `UsagePageRedesignContractTests`（7 用例）与既有
+  `Risk3UsageBadgeContractTests` 三分支顺序兼容。
+- **验证**：全量 unittest **1041 tests OK**（基线 1034+7）；checks
+  三件套全绿（check_backend 8/8、check_frontend 12/12→含新增分析/
+  用量行为断言、ui_audit_150 40/40）；视觉证据
+  `artifacts/ui-170-usage/`（1366×768/390×844/仅计算态截图 +
+  summary.json DOM 审计：无横向溢出、0 console error、0 exception）。
+
 ## [1.5.0] - 2026-12-17
 
 **功能完善、热配置与实时刷新改造**：中央调度器 v2（polling.js 页面级

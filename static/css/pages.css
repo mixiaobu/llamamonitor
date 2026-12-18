@@ -738,6 +738,98 @@
   margin: var(--spacing-md) 0 var(--spacing-sm);
 }
 
+/* 1.7 分析页：统计条 / 视图切换 / 表格基线 / 请求明细行 / 报告折叠 */
+.perf-stats-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--spacing-sm);
+  margin-bottom: var(--spacing-md);
+}
+.perf-stat-cell {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.15));
+  border-radius: 6px;
+  padding: var(--spacing-sm) var(--spacing-md);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.psc-label {
+  font-size: var(--font-size-caption);
+  color: var(--text-secondary);
+}
+.psc-value {
+  font-size: var(--font-size-body);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.perf-strip-hint { grid-column: 1 / -1; }
+.perf-view-seg { margin-bottom: var(--spacing-md); }
+/* display 会覆盖 hidden 属性的 UA 样式，必须显式兜底（1.4.0 同款教训） */
+.perf-view[hidden] { display: none; }
+/* 表格基线：时间/配置左对齐（.al），数字列沿用 .table-full 右对齐 */
+.table-perf td.al,
+.table-perf th.al { text-align: left; }
+.table-perf-tl { table-layout: fixed; min-width: 620px; }
+.table-perf-tl th:nth-child(1),
+.table-perf-tl td:nth-child(1) { width: 160px; }
+.table-perf-tl th:nth-child(5),
+.table-perf-tl td:nth-child(5) { width: 96px; }
+.table-perf-req { min-width: 880px; }
+.table-perf-cmp { min-width: 420px; }
+.table-perf-report { min-width: 560px; }
+.perf-req-exp {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: var(--font-size-caption);
+  padding: 0 var(--spacing-sm) 0 0;
+}
+.perf-req-exp:hover { color: var(--text-primary, var(--accent)); }
+.perf-req-detail td { background: var(--bg-subtle, rgba(127, 127, 127, 0.08)); }
+.perf-req-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: var(--spacing-sm);
+  padding: var(--spacing-sm) 0;
+}
+.prd-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.prd-label {
+  font-size: var(--font-size-caption);
+  color: var(--text-secondary);
+}
+.prd-value {
+  font-size: var(--font-size-caption);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.cmp-details,
+.report-collapsible { margin: var(--spacing-sm) 0; }
+.cmp-details summary,
+.report-collapsible summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: var(--font-size-body);
+  padding: var(--spacing-xs, 2px) 0;
+}
+.report-collapsible-body { padding-left: var(--spacing-sm); }
+.cmp-fp {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  flex-wrap: wrap;
+  margin: var(--spacing-xs, 2px) 0 var(--spacing-sm);
+}
+.cmp-fp code {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--font-size-caption);
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
 /* C. 运行时状态（5 项，与摘要同构；§74-§76） */
 .runtime-grid {
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -1898,36 +1990,57 @@ details.core-heat[open] summary::before { content: "▾ "; }
 .us-comp-track i.prompt { background: #4da3ff; }
 .us-comp-track i.cached { background: #7a8194; }
 .us-comp-track i.output { background: #4cc38a; }
-.us-comp-legend {
+/* 1.7 步骤三（任务书 :73）：构成条图例已删除——统计标签与图表图例说明口径，
+   段 title 提示精确值；洞察块（日均/峰值/覆盖率/缺口）拆分：日均/峰值移
+   图表旁（.ucr-rail），覆盖率/缺口/损失移区间标题栏与说明行（见下）。 */
+
+/* 1.7 任务书 :73：区间标题栏——范围名 + N 天有数据；连接状态 / 数据更新
+   时间 / 区间完整性各自独立标注（badge 从 ph-actions 移入，id/class 不变） */
+.usage-range-bar {
   display: flex;
-  gap: var(--spacing-lg);
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--spacing-md);
+  flex-wrap: wrap;
+  margin: var(--spacing-md) 0 var(--spacing-sm);
+}
+.urb-title {
+  margin: 0;
+  font-size: var(--font-size-display);
+  font-weight: var(--font-weight-semibold);
+  color: var(--text-primary);
+  letter-spacing: 0.01em;
+}
+.urb-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-md);
   flex-wrap: wrap;
 }
-.us-comp-key {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.urb-item {
   font-size: var(--font-size-caption);
   color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.us-comp-key .dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  display: inline-block;
-}
-.us-comp-key .dot.prompt { background: #4da3ff; }
-.us-comp-key .dot.cached { background: #7a8194; }
-.us-comp-key .dot.output { background: #4cc38a; }
 
-/* 洞察行：日均 / 峰值日 / 采集覆盖率 / 采集缺口（4 列，窄屏 2 列） */
-.us-insights {
+/* 1.7 任务书 :75-76：趋势图与日均/峰值并排（图表占主宽，侧栏定宽；
+   ≤1099px 单列，侧栏转横排） */
+.usage-chart-row {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--spacing-md) var(--spacing-xl);
+  grid-template-columns: minmax(0, 1fr) 220px;
+  gap: var(--spacing-lg);
+  align-items: start;
 }
-.us-insight { min-width: 0; }
-.us-insight .ui-label {
+.usage-chart-row .chart-box { min-width: 0; }
+.ucr-rail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-lg);
+  padding: var(--spacing-md) 0;
+}
+.ucr-item { min-width: 0; }
+.ucr-item .ui-label {
   display: flex;
   align-items: center;
   gap: var(--spacing-sm);
@@ -1935,24 +2048,55 @@ details.core-heat[open] summary::before { content: "▾ "; }
   color: var(--text-secondary);
   margin-bottom: 2px;
 }
-.us-insight .ui-value {
+.ucr-item .ui-value {
   font-size: var(--font-size-metric);
   font-weight: var(--font-weight-semibold);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.us-insight .ui-loss {
+.ucr-sub {
   font-size: var(--font-size-caption);
   color: var(--text-secondary);
   margin-top: 2px;
 }
-.us-insight .ui-loss.warn { color: var(--warning); }
 @media (max-width: 1099px) {
-  .us-insights { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .usage-chart-row { grid-template-columns: minmax(0, 1fr); }
+  .ucr-rail { flex-direction: row; gap: var(--spacing-xl); padding: 0; }
 }
-@media (max-width: 480px) {
-  .us-insights { grid-template-columns: minmax(0, 1fr); }
+
+/* 1.7 任务书 :76：缺口 / 可能损失 / 口径合并为独立说明行；缺口按钮点击
+   跳监控历史（app.js 绑定 LM.nav.showPage("history")） */
+.usage-note-row {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  flex-wrap: wrap;
+  margin: 0 0 var(--spacing-md);
+  font-size: var(--font-size-caption);
+  color: var(--text-secondary);
+}
+.unr-gap {
+  border: 1px solid var(--border-default);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--font-size-caption);
+  padding: 2px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.unr-gap:hover { border-color: var(--accent); color: var(--text-primary); }
+.unr-gap.warn { color: var(--warning); border-color: var(--warning); }
+.unr-loss { color: var(--warning); }
+.unr-basis {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 760px) {
+  .unr-basis { white-space: normal; }
 }
 /* 4 格明细：窄屏 2 列（复用 stat-grid auto-fit 之外显式收口） */
 @media (max-width: 480px) {

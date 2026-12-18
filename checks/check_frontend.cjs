@@ -22,8 +22,8 @@ function mount(file) {
     });
     return controls.get(id);
   };
-  let choose;
-  const LM = {fmt:{},ui:{segmented(el,values,init,fn){choose=fn}},api:{
+  const segCbs = {};
+  const LM = {fmt:{},ui:{segmented(el,values,init,fn){segCbs[(el&&el.id)||'?']=fn}},api:{
     async get(path) {
       const u = new URL(path,'http://localhost');
       const q = u.searchParams;
@@ -46,7 +46,7 @@ function mount(file) {
     for (const fn of target.handlers[type]||[]) await fn({target});
     await tick();
   }
-  return {LM,calls,element,range:v=>choose(v),change};
+  return {LM,calls,element,range:v=>segCbs['perfRange'](v),seg:(id,v)=>segCbs[id](v),change};
 }
 
 for (const [id,value] of Object.entries({
@@ -207,4 +207,72 @@ test('risk3: segmented disabled option ignores clicks and setDisabled re-enables
   seg.setDisabled('hour',true);
   hourBtn.handlers.click[0]();
   assert.equal(picked,'hour','disabled option must keep the current selection');
+});
+
+test('perf analytics: view switching shows exactly one view',async()=>{
+  const a=mount('perf');
+  a.LM.perf.show();
+  await tick(); await tick();
+  assert.equal(a.element('perfViewCompare').hidden,false,'compare view must be the default');
+  assert.equal(a.element('perfViewTimeline').hidden,true,'timeline view must start hidden');
+  a.seg('perfViewSeg','timeline');
+  assert.equal(a.element('perfViewTimeline').hidden,false,'timeline view must show after switching');
+  assert.equal(a.element('perfViewCompare').hidden,true,'compare view must hide after switching');
+  assert.equal(a.element('perfViewRequests').hidden,true);
+  assert.equal(a.element('perfViewReport').hidden,true);
+  a.seg('perfViewSeg','compare');
+  assert.equal(a.element('perfViewCompare').hidden,false,'switching back must restore compare view');
+});
+
+test('perf analytics: stats strip mirrors the stats payload',async()=>{
+  const a=mount('perf');
+  const prof=(id,name)=>({profile_id:id,name:name,n:7,first_ts:1700000000,last_ts:1700000600,
+    decode_tok_s:{mean:12.3,median:12.3,p95:13},first_token_s:{mean:1.2,median:1.2,p95:1.25},
+    drafts:{rate:0.42,coverage:0.5},hit_rate:{mean:0.5},tokens:{output:35},cache_reuse_rate:0.6});
+  a.LM.api.get=async(p)=>{
+    const u=new URL(p,'http://localhost');
+    if(u.pathname==='/api/perf/stats')return{stats:{n:7,profiles:[prof(1,'A'),prof(2,'B')],
+      tokens:{output:70},cache_reuse_rate:0.6,drafts:{rate:0.42},
+      decode_tok_s:{mean:12.3,median:12.3,p95:13},first_token_s:{mean:1.2,median:1.2,p95:1.25},
+      queue_s:{mean:0.1,median:0.1},context_buckets:[],correlations:{},
+      anomalies:{finish_counts:{stop:7},zero_output:0,zero_decode:0,ttft_outliers_gt_10s:0,non_stop_finish:0}}};
+    if(u.pathname==='/api/perf/requests')return{total:7,requests:[{request_id:'x1',start_ts:1700000000,
+      finish:'stop',output_tokens:5,profile_id:1,duration_s:2,prompt_tokens:10,prompt_new:4,
+      cached_tokens:6,decode_tok_s:12,first_token_s:1.2,queue_s:0.1,drafts_offered:8,drafts_accepted:4,hit_rate:0.5}]};
+    if(u.pathname==='/api/perf/configs')return{configs:[{id:1,name:'A',config:{spec:2}},{id:2,name:'B',config:{spec:4}}]};
+    return{};
+  };
+  a.LM.perf.show();
+  await tick(); await tick();
+  const strip=a.element('perfStatsStrip').innerHTML;
+  assert.ok(strip.includes('样本数'),'strip must label the sample count');
+  assert.ok(strip.includes('>7<'),'strip must show the sample count from stats');
+  assert.ok(strip.includes('12.3'),'strip must show the decode median');
+  assert.ok(strip.includes('42.0%'),'strip must show the draft acceptance rate');
+});
+
+test('perf analytics: request row expands to detail and collapses back',async()=>{
+  const a=mount('perf');
+  a.LM.perf.show();
+  await tick(); await tick();
+  const wrap=a.element('perfRequestsWrap');
+  assert.ok(wrap.innerHTML.includes('data-req-toggle'),'rows must carry an expansion toggle');
+  assert.ok(!wrap.innerHTML.includes('perf-req-detail'),'detail row must start collapsed');
+  a.LM.perf._toggleReq('r0');
+  assert.ok(wrap.innerHTML.includes('perf-req-detail'),'detail row must appear after toggling');
+  assert.ok(wrap.innerHTML.includes('新输入'),'detail must show new input tokens');
+  assert.ok(wrap.innerHTML.includes('推理恢复'),'detail must show reasoning recovery');
+  a.LM.perf._toggleReq('r0');
+  assert.ok(!wrap.innerHTML.includes('perf-req-detail'),'toggling again must collapse the detail row');
+});
+
+test('perf analytics: report renders real tables and collapsible sections',()=>{
+  const a=mount('perf');
+  const md='# T\n\n## 摘要\n\n- x\n\n| 指标 | A |\n| --- | --- |\n| n | 1 |\n\n## 配置档案明细\n\n### A\n\n- 模型：m\n';
+  const html=a.LM.perf._reportHtml(md);
+  assert.ok(html.includes('<table'),'markdown tables must render as real <table>');
+  assert.ok(html.includes('<thead>'),'tables must have a thead');
+  assert.ok(html.includes('<details'),'long report sections must collapse');
+  assert.ok(html.includes('配置档案明细'),'the collapsible summary must keep the section title');
+  assert.ok(!html.includes('| --- |'),'separator rows must not leak into the HTML');
 });

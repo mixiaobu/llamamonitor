@@ -348,11 +348,6 @@
 
           </div>
           <div class="ph-actions range-actions">
-            <!-- 1.5.0 B13：数据新鲜度 badge（数据源 /api/status last_update，
-                 全局状态轮询驱动；离线 -> 保留历史值 + 标注） -->
-            <span class="freshness-badge" id="usageFreshness" hidden>
-              <span class="fb-dot"></span><span class="fb-text">实时</span>
-            </span>
             <div class="seg" id="usageRange" role="group" aria-label="时间范围"></div>
             <!-- 自定义范围：日历图标按钮（不是第 6 段），点开起止日期弹层 -->
             <button class="btn range-custom" id="usageRangeCustom" type="button"
@@ -373,93 +368,103 @@
           </div>
         </div>
 
-        <!-- 使用汇总（卡片恒为所选范围汇总；范围名显示在 Section 动作位
-  sumRangeLabel：今日/近 7 天/本月（2026-09）/全部/自定义…，今天标注“今天 · 截至 HH:MM”；
-  卡片恒为范围汇总而非全生命周期累计） -->
+        <!-- 1.7 步骤三（任务书 :73）：区间标题栏——范围名 + “N 天有数据”；
+             连接状态 / 数据更新时间 / 区间完整性各自独立标注（badge 从 ph-actions
+             移入此处，id/class 不变，renderUsageFreshness 继续驱动） -->
+        <div class="usage-range-bar">
+          <h2 class="urb-title" id="usageRangeTitle">所选范围</h2>
+          <div class="urb-meta">
+            <!-- 1.5.0 B13：数据新鲜度 badge（数据源 /api/status last_update，
+                 全局状态轮询驱动；离线 -> 保留历史值 + 标注） -->
+            <span class="freshness-badge" id="usageFreshness" hidden>
+              <span class="fb-dot"></span><span class="fb-text">实时</span>
+            </span>
+            <span class="urb-item" id="urtUpdated" hidden>数据更新：--</span>
+            <span class="urb-item" id="urtCoverage" hidden>区间完整性：--</span>
+          </div>
+        </div>
+
+        <!-- 使用汇总（卡片恒为所选范围汇总；范围名与有数据天数显示在上方区间标题栏） -->
         <div class="section">
           <div class="section-header">
             <span class="sh-title">使用汇总</span>
-            <span class="sh-actions"><span class="sh-sub" id="sumRangeLabel">所选范围</span></span>
           </div>
           <div class="section-body">
             <div class="card us-summary">
               <!-- 主值：Token 总量（含缓存复用）/ 实际计算 Token（不含缓存复用） -->
               <div class="us-hero">
                 <div class="stat">
-                  <div class="stat-label">Token 总量 <span class="info-tip-slot" data-tip="派生指标：Prompt Token + 缓存复用 Token + 生成 Token。"></span></div>
+                  <div class="stat-label">Token 总量 <span class="info-tip-slot" data-tip="派生指标：输入 Token + 缓存复用 Token + 输出 Token。"></span></div>
                   <div class="stat-value" id="sumHeroLogical" title="">--</div>
                   <div class="stat-hint" id="sumHeroLogicalSub">含缓存复用</div>
                 </div>
                 <div class="stat">
-                  <div class="stat-label">实际计算 Token <span class="info-tip-slot" data-tip="派生指标：Prompt Token + 生成 Token（不含缓存复用）。"></span></div>
+                  <div class="stat-label">实际计算 Token <span class="info-tip-slot" data-tip="派生指标：输入 Token + 输出 Token（不含缓存复用）。"></span></div>
                   <div class="stat-value mid" id="sumHeroCompute" title="">--</div>
                   <div class="stat-hint" id="sumHeroComputeSub">不含缓存复用</div>
                 </div>
               </div>
-              <!-- 4 格明细（Prompt / 缓存复用 / 生成 / 缓存复用率） -->
+              <!-- 4 格明细（输入 / 缓存复用 / 输出 / 缓存复用率；1.7 术语对齐 UI_TERMINOLOGY） -->
               <div class="card-section-gap">
                 <div class="stat-grid us-grid4">
-                  <div class="stat"><div class="stat-label">Prompt Token</div><div class="stat-value small" id="sumPrompt">--</div></div>
+                  <div class="stat"><div class="stat-label">输入 Token</div><div class="stat-value small" id="sumPrompt">--</div></div>
                   <div class="stat"><div class="stat-label">缓存复用 Token</div><div class="stat-value small" id="sumCached">--</div></div>
-                  <div class="stat"><div class="stat-label">生成 Token</div><div class="stat-value small" id="sumOutput">--</div></div>
+                  <div class="stat"><div class="stat-label">输出 Token</div><div class="stat-value small" id="sumOutput">--</div></div>
                   <div class="stat">
-                    <div class="stat-label">缓存复用率 <span class="info-tip-slot" data-tip="缓存复用 Token / (Prompt Token + 缓存复用 Token)，即 KV Cache 复用比例。"></span></div>
+                    <div class="stat-label">缓存复用率 <span class="info-tip-slot" data-tip="缓存复用 Token / (输入 Token + 缓存复用 Token)，即 KV Cache 复用比例。"></span></div>
                     <div class="stat-value small" id="sumReuseRate">--</div>
                   </div>
                 </div>
               </div>
-              <!-- Token 构成条（6–8px 堆叠：Prompt / 缓存复用 / 生成） -->
+              <!-- Token 构成条（6–8px 堆叠：输入 / 缓存复用 / 输出；1.7：图例删除——
+                   统计标签与图表图例已说明口径，颜色与图表一致，段 title 提示精确值） -->
               <div class="card-section-gap">
-                <div class="us-comp" aria-hidden="true">
+                <div class="us-comp">
                   <div class="us-comp-track" id="sumCompTrack"></div>
-                  <div class="us-comp-legend">
-                    <span class="us-comp-key"><i class="dot prompt"></i>Prompt</span>
-                    <span class="us-comp-key"><i class="dot cached"></i>缓存复用</span>
-                    <span class="us-comp-key"><i class="dot output"></i>生成</span>
-                  </div>
-                </div>
-              </div>
-              <!-- 洞察：日均 / 峰值日 / 采集覆盖率 / 采集缺口 -->
-              <div class="card-section-gap">
-                <div class="us-insights">
-                  <div class="us-insight">
-                    <div class="ui-label">日均 Token <span class="info-tip-slot" data-tip="Token 总量 ÷ 有效数据天数（范围内有实际采样记录的天）。"></span></div>
-                    <div class="ui-value" id="sumDailyAvg">--</div>
-                  </div>
-                  <div class="us-insight">
-                    <div class="ui-label">峰值日</div>
-                    <div class="ui-value" id="sumPeakDay">--</div>
-                  </div>
-                  <div class="us-insight">
-                    <div class="ui-label">采集覆盖率 <span class="info-tip-slot" data-tip="范围窗口内有效时间 / 总时间的加权占比（按时间窗加权，非逐日算术平均）。"></span></div>
-                    <div class="ui-value" id="sumCoverage">--</div>
-                  </div>
-                  <div class="us-insight">
-                    <div class="ui-label">采集缺口</div>
-                    <div class="ui-value" id="sumGap">--</div>
-                    <div class="ui-loss" id="sumGapLoss"></div>
-                  </div>
                 </div>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- Token 使用趋势：日 / 时 两档（小时档仅"今天"范围可用，来自 live 采样） -->
+        <!-- Token 使用趋势（1.7 任务书 :75）：日 / 时 两档；缓存占比高时提供
+             “全部 / 仅计算”切换；日均与峰值移至图表旁（:76） -->
         <div class="section">
           <div class="section-header">
             <span class="sh-title">Token 使用趋势</span>
             <span class="sh-actions">
+              <div class="seg" id="usageChartMode" role="group" aria-label="图表口径" hidden></div>
               <div class="seg" id="usageTrendRange" role="group" aria-label="趋势粒度"></div>
               <span class="sh-sub" id="usageTrendHint"></span>
             </span>
           </div>
           <div class="section-body">
-            <div class="card chart-box" id="chartUsageBox">
-              <div class="chart" id="chartUsage" data-chart="chartUsage"></div>
-              <div class="chart-empty-overlay"></div>
+            <div class="usage-chart-row">
+              <div class="card chart-box" id="chartUsageBox">
+                <div class="chart" id="chartUsage" data-chart="chartUsage"></div>
+                <div class="chart-empty-overlay"></div>
+              </div>
+              <!-- 1.7 任务书 :76：日均与峰值置于图表旁；日均分母（有效数据天数）明写 -->
+              <div class="ucr-rail">
+                <div class="ucr-item">
+                  <div class="ui-label">日均 Token <span class="info-tip-slot" data-tip="Token 总量 ÷ 有效数据天数（范围内有实际采样记录的天）。"></span></div>
+                  <div class="ui-value" id="sumDailyAvg">--</div>
+                  <div class="ucr-sub" id="sumDailyAvgSub"></div>
+                </div>
+                <div class="ucr-item">
+                  <div class="ui-label">峰值日</div>
+                  <div class="ui-value" id="sumPeakDay">--</div>
+                </div>
+              </div>
             </div>
           </div>
+        </div>
+
+        <!-- 1.7 任务书 :76：缺口 / 可能损失 / 口径合并为独立说明行；点击跳监控历史 -->
+        <div class="usage-note-row" id="usageNoteRow">
+          <button class="unr-gap" id="usageGapNote" type="button" title="跳转到监控历史查看缺口与事件">缺口 --</button>
+          <span class="unr-loss" id="usageLossNote" hidden>· 可能 Token 损失</span>
+          <span class="unr-basis">口径：总量=输入+缓存复用+输出；实际计算=输入+输出；复用率分母=输入+缓存复用</span>
         </div>
 
         <div class="section">
@@ -474,7 +479,7 @@
               <table class="table-full table-daily">
                 <thead><tr>
                   <th>日期</th><th>Token 总量</th><th>实际计算</th>
-                  <th>Prompt Token</th><th>缓存复用 Token</th><th>生成 Token</th>
+                  <th>输入 Token</th><th>缓存复用 Token</th><th>输出 Token</th>
                   <th>缓存复用率</th><th>采集覆盖率</th><th>缺口</th>
                 </tr></thead>
                 <tbody id="dailyTbody"><tr><td colspan="9" class="na">暂无数据。</td></tr></tbody>
@@ -1000,77 +1005,89 @@
           </div>
         </div>
 
-        <div class="section">
-          <div class="section-header">
-            <span class="sh-title">配置档案</span>
-            <span class="sh-actions">
-              <button class="btn subtle small" id="perfRefreshBtn" type="button">刷新</button>
-            </span>
-          </div>
-          <div class="section-body">
-            <div class="stat-hint" id="perfConfigsHint">勾选两份档案进行参数对比；「名称 / 备注」可内联编辑。</div>
-            <div id="perfConfigs" class="perf-config-list"></div>
-          </div>
-        </div>
+        <!-- 1.7：分析统计条 + 四视图切换（配置对比/配置时间线/请求历史/性能报告） -->
+        <div class="perf-stats-strip" id="perfStatsStrip"></div>
+        <div class="seg perf-view-seg" id="perfViewSeg" role="group" aria-label="分析视图"></div>
 
-        <div class="section">
-          <div class="section-header">
-            <span class="sh-title">配置时间线</span>
-            <span class="sh-actions"><span class="stat-hint" id="perfEventsHint"></span></span>
+        <div class="perf-view" id="perfViewCompare">
+          <div class="section">
+            <div class="section-header">
+              <span class="sh-title">配置档案</span>
+              <span class="sh-actions">
+                <button class="btn subtle small" id="perfRefreshBtn" type="button">刷新</button>
+              </span>
+            </div>
+            <div class="section-body">
+              <div class="stat-hint" id="perfConfigsHint">勾选两份档案进行参数对比；「名称 / 备注」可内联编辑。</div>
+              <div id="perfConfigs" class="perf-config-list"></div>
+            </div>
           </div>
-          <div class="section-body">
-            <div class="table-wrap" id="perfEventsWrap"></div>
-          </div>
-        </div>
 
-        <div class="section" id="perfCompareSection" hidden>
-          <div class="section-header">
-            <span class="sh-title">参数对比</span>
-            <span class="sh-actions" id="perfCompareMeta"></span>
-          </div>
-          <div class="section-body">
-            <div class="table-wrap" id="perfCompareWrap"></div>
-          </div>
-        </div>
-
-        <div class="section">
-          <div class="section-header">
-            <span class="sh-title">请求历史</span>
-            <span class="sh-actions">
-              <select class="select small" id="perfFinishFilter" aria-label="按结束原因筛选">
-                <option value="">全部结束原因</option>
-                <option value="stop">stop</option>
-                <option value="length">length</option>
-                <option value="aborted">aborted</option>
-              </select>
-              <input class="input small" type="text" id="perfInstanceFilter" placeholder="实例 ID" aria-label="按实例筛选" style="width:110px">
-              <select class="select small" id="perfReuseFilter" aria-label="按缓存复用筛选">
-                <option value="">复用不限</option>
-                <option value="reused">有缓存复用</option>
-                <option value="fresh">无缓存复用</option>
-              </select>
-              <select class="select small" id="perfProfileFilter" aria-label="按配置档案筛选"></select>
-              <button class="btn subtle small" id="perfCsvBtn" type="button" title="按当前范围与档案筛选导出 CSV">导出 CSV</button>
-            </span>
-          </div>
-          <div class="section-body">
-            <div class="table-wrap" id="perfRequestsWrap"></div>
-            <div class="stat-hint" id="perfRequestsHint"></div>
-            <div class="btn-row" style="margin-top:var(--spacing-sm)">
-              <button class="btn subtle small" id="perfMoreBtn" type="button" hidden>加载更多</button>
+          <div class="section" id="perfCompareSection">
+            <div class="section-header">
+              <span class="sh-title">参数对比</span>
+              <span class="sh-actions" id="perfCompareMeta"></span>
+            </div>
+            <div class="section-body">
+              <div class="table-wrap mobile-card-table" id="perfCompareWrap"></div>
             </div>
           </div>
         </div>
 
-        <div class="section">
-          <div class="section-header">
-            <span class="sh-title">性能报告</span>
-            <span class="sh-actions">
-              <select class="select small" id="perfBaselineFilter" aria-label="基线配置（同窗对比）"></select>
-            </span>
+        <div class="perf-view" id="perfViewTimeline" hidden>
+          <div class="section">
+            <div class="section-header">
+              <span class="sh-title">配置时间线</span>
+              <span class="sh-actions"><span class="stat-hint" id="perfEventsHint"></span></span>
+            </div>
+            <div class="section-body">
+              <div class="table-wrap mobile-card-table" id="perfEventsWrap"></div>
+            </div>
           </div>
-          <div class="section-body">
-            <div class="card perf-report" id="perfReport"></div>
+        </div>
+
+        <div class="perf-view" id="perfViewRequests" hidden>
+          <div class="section">
+            <div class="section-header">
+              <span class="sh-title">请求历史</span>
+              <span class="sh-actions">
+                <select class="select small" id="perfFinishFilter" aria-label="按结束原因筛选">
+                  <option value="">全部结束原因</option>
+                  <option value="stop">stop</option>
+                  <option value="length">length</option>
+                  <option value="aborted">aborted</option>
+                </select>
+                <input class="input small" type="text" id="perfInstanceFilter" placeholder="实例 ID" aria-label="按实例筛选" style="width:110px">
+                <select class="select small" id="perfReuseFilter" aria-label="按缓存复用筛选">
+                  <option value="">复用不限</option>
+                  <option value="reused">有缓存复用</option>
+                  <option value="fresh">无缓存复用</option>
+                </select>
+                <select class="select small" id="perfProfileFilter" aria-label="按配置档案筛选"></select>
+                <button class="btn subtle small" id="perfCsvBtn" type="button" title="按当前范围与档案筛选导出 CSV">导出 CSV</button>
+              </span>
+            </div>
+            <div class="section-body">
+              <div class="table-wrap mobile-card-table" id="perfRequestsWrap"></div>
+              <div class="stat-hint" id="perfRequestsHint"></div>
+              <div class="btn-row" style="margin-top:var(--spacing-sm)">
+                <button class="btn subtle small" id="perfMoreBtn" type="button" hidden>加载更多</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="perf-view" id="perfViewReport" hidden>
+          <div class="section">
+            <div class="section-header">
+              <span class="sh-title">性能报告</span>
+              <span class="sh-actions">
+                <select class="select small" id="perfBaselineFilter" aria-label="基线配置（同窗对比）"></select>
+              </span>
+            </div>
+            <div class="section-body">
+              <div class="card perf-report" id="perfReport"></div>
+            </div>
           </div>
         </div>
       </section>

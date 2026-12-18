@@ -90,6 +90,8 @@
     moreLoading: false, // 1.6 #8：load-more 在途标志（防并发重复加载）
     profileFilter: "",
     compare: [],
+    view: "compare",    // 1.7：当前分析视图（compare/timeline/requests/report）
+    expandedReqs: {},   // 1.7：已展开请求行的 key 集合（reqKey）
     stats: null,       // /api/perf/stats 的 stats 块（服务端全量聚合）
     truncated: false,  // 统计行数达到 50000 上限被截断
     baseline: "",       // 1.6 #9：基线档案 id（""=不传，后端按 1.4.2 语义回退）
@@ -550,14 +552,68 @@
     return (d >= 0 ? "+" : "") + d.toFixed(1) + "%";
   }
 
+  /* 1.7：参数差异展示优先级——上下文/KV 与投机参数在前，其余按 CFG_LABELS 顺序 */
+  var CMP_PRIORITY = ["context", "kv", "kv_resident", "spec", "mtp_max", "spec_min_p", "drafting", "lookup"];
+  function cmpRank(key) {
+    var at = CMP_PRIORITY.indexOf(key);
+    return at < 0 ? CMP_PRIORITY.length + 1 : at;
+  }
+
+  /* 1.7：指标方向语义——"up"=越高越好、"down"=越低越好、null=中性（不判改善/退化） */
+  var METRIC_DIR = {
+    "样本数": null,
+    "Decode 均值 tok/s": "up",
+    "Decode 中位 tok/s": "up",
+    "Decode P95 tok/s": "up",
+    "首 Token 均值 s": "down",
+    "首 Token P95 s": "down",
+    "排队均值 s": "down",
+    "草稿接受率（加权）": "up",
+    "草稿覆盖率": "up",
+    "命中率均值": "up",
+    "输出 Token": null,
+    "缓存复用率": "up",
+  };
+  /* 率类指标 Δ 用百分点（pp），其余用相对 % */
+  var METRIC_PP = { "草稿接受率（加权）": 1, "草稿覆盖率": 1, "命中率均值": 1, "缓存复用率": 1 };
+  function ppVal(label, p) {
+    switch (label) {
+      case "草稿接受率（加权）": return p.drafts.rate;
+      case "草稿覆盖率": return p.drafts.coverage;
+      case "命中率均值": return p.hit_rate.mean;
+      case "缓存复用率": return p.cache_reuse_rate;
+      default: return null;
+    }
+  }
+  function deltaMark(d, dir, isPp) {
+    var txt = (d >= 0 ? "+" : "") + d.toFixed(1) + (isPp ? " pp" : "%");
+    if (!dir || Math.abs(d) < 0.05) return txt + " 持平";
+    var better = dir === "up" ? d > 0 : d < 0;
+    return txt + (better ? " ↑改善" : " ↓退化");
+  }
+  function deltaCell(label, pa, pb) {
+    if (!pa || !pb || label === "样本数") return "—";
+    if (METRIC_PP[label]) {
+      var va = ppVal(label, pa), vb = ppVal(label, pb);
+      if (va === null || va === undefined || vb === null || vb === undefined) return "—";
+      return deltaMark((vb - va) * 100, METRIC_DIR[label], true);
+    }
+    var m = /([+-]?[\d.]+)\s*%/.exec(deltaOf(label, pa, pb));
+    if (!m) return "—";
+    return deltaMark(Number(m[1]), METRIC_DIR[label], false);
+  }
+
   function renderCompare() {
     var sec = $("perfCompareSection");
     var wrap = $("perfCompareWrap");
     var meta = $("perfCompareMeta");
     if (!sec || !wrap) return;
+    // 1.7：节常驻可见——未选满两份时给出「如何开始对比」引导（而非整节隐藏）
+    sec.hidden = false;
     if (state.compare.length !== 2) {
-      sec.hidden = true;
-      wrap.innerHTML = "";
+      if (meta) meta.textContent = "";
+      wrap.innerHTML = '<div class="stat-hint">勾选上方任意两份配置档案即可开始对比——'
+        + "优先展示上下文 / KV / 投机参数差异，并附同窗性能对比、样本量与可比性提示。</div>";
       return;
     }
     var a = null, b = null;
@@ -565,30 +621,39 @@
       if (c.id === state.compare[0]) a = c;
       if (c.id === state.compare[1]) b = c;
     });
-    if (!a || !b) { sec.hidden = true; return; }
-    sec.hidden = false;
+    if (!a || !b) {
+      if (meta) meta.textContent = "";
+      wrap.innerHTML = '<div class="stat-hint">所选档案已不在列表中，请重新勾选两份档案。</div>';
+      return;
+    }
     if (meta) {
-      meta.textContent = "A：" + (a.name || "#" + a.id) + " vs B：" + (b.name || "#" + b.id);
+      // 1.7：首行展示名称或模型（任务书：对比首行展示名称/模型）
+      var na = a.name || (a.config && a.config.model) || ("#" + a.id);
+      var nb = b.name || (b.config && b.config.model) || ("#" + b.id);
+      meta.textContent = "A：" + na + " vs B：" + nb;
     }
     var ca = a.config || {}, cb = b.config || {};
-    var rows = "";
+    /* 参数差异：按优先级排序（上下文 / KV / 投机参数在前） */
+    var diffRows = [];
     var diffs = 0;
     CFG_LABELS.forEach(function (pair) {
       var k = pair[0];
-      var va = ca[k], vb = cb[k];
-      var sa = fmtCfgVal(va), sb = fmtCfgVal(vb);
+      var sa = fmtCfgVal(ca[k]), sb = fmtCfgVal(cb[k]);
       if (sa === sb) return;
       diffs++;
-      rows += "<tr><td>" + esc(pair[1]) + "</td><td>" + esc(sa) + "</td><td>" + esc(sb) + "</td></tr>";
+      diffRows.push({ rank: cmpRank(k), html: '<tr><td class="al" data-label="参数">' + esc(pair[1])
+        + '</td><td class="al" data-label="A">' + esc(sa) + '</td><td class="al" data-label="B">' + esc(sb) + "</td></tr>" });
     });
+    diffRows.sort(function (x, y) { return x.rank - y.rank; });
+    var rows = diffRows.map(function (r) { return r.html; }).join("");
     var html =
       '<div class="perf-subhead">参数差异</div>'
-      + '<table class="table-daily"><thead><tr><th>参数</th><th>A</th><th>B</th></tr></thead><tbody>'
+      + '<table class="table-full table-perf-cmp"><thead><tr><th class="al">参数</th><th class="al">A</th><th class="al">B</th></tr></thead><tbody>'
       + (rows || '<tr><td colspan="3">两份档案参数完全一致</td></tr>')
       + "</tbody></table>"
-      + '<div class="stat-hint">差异参数 ' + diffs + " 项（仅列出值不同者）。</div>";
+      + '<div class="stat-hint">差异参数 ' + diffs + " 项（仅列出值不同者；上下文 / KV / 投机参数优先展示）。</div>";
 
-    /* 1.4.1：性能对比（当前筛选范围内的服务端聚合） */
+    /* 性能对比：4 列（指标/A/B/变化），方向语义 + 样本量（任务书） */
     var pa = profileStat(a.id), pb = profileStat(b.id);
     html += '<div class="perf-subhead">性能对比（' + esc(rangeLabel()) + "）</div>";
     if (!pa && !pb) {
@@ -611,15 +676,14 @@
       var rows2 = "";
       metrics.forEach(function (m) {
         var sa = m[1](pa), sb = m[1](pb);
-        var d = "—";
-        if (pa && pb && m[0] !== "样本数") {
-          d = deltaOf(m[0], pa, pb);
-        }
-        rows2 += "<tr><td>" + esc(m[0]) + "</td><td>" + esc(sa) + "</td><td>" + esc(sb)
-          + "</td><td>" + esc(d) + "</td></tr>";
+        rows2 += '<tr><td class="al" data-label="指标">' + esc(m[0]) + '</td><td data-label="A">' + esc(sa)
+          + '</td><td data-label="B">' + esc(sb) + '</td><td data-label="变化">' + esc(deltaCell(m[0], pa, pb)) + "</td></tr>";
       });
-      html += '<table class="table-daily"><thead><tr><th>指标</th><th>A</th><th>B</th><th>Δ (B vs A)</th></tr></thead><tbody>'
+      html += '<table class="table-full table-perf-cmp"><thead><tr><th class="al">指标</th><th>A</th><th>B</th><th>变化（B vs A）</th></tr></thead><tbody>'
         + rows2 + "</tbody></table>";
+      // 1.7：样本量说明（任务书：对比必须展示样本量）
+      html += '<div class="stat-hint">样本量：A n=' + (pa ? pa.n : 0) + " · B n=" + (pb ? pb.n : 0)
+        + "（服务端全量聚合，与当前筛选同口径；n&lt;5 仅供参考）。</div>";
     }
 
     /* 可比性提示（任务书 §4：样本不足或条件不可比时明确提示） */
@@ -637,10 +701,38 @@
       if (ea !== eb) {
         notes.push("引擎版本不同（" + ea + " / " + eb + "），性能差异可能来自引擎升级。");
       }
+      // 1.7：上下文长度与缓存分布差异（任务书：可比性提示）
+      if (fmtCfgVal(ca.context) !== fmtCfgVal(cb.context)) {
+        notes.push("上下文窗口不同（" + fmtCfgVal(ca.context) + " / " + fmtCfgVal(cb.context)
+          + "），KV 占用与 prefill 规模不可直接比较。");
+      }
+      var kra = pa.cache_reuse_rate, krb = pb.cache_reuse_rate;
+      if (kra !== null && kra !== undefined && krb !== null && krb !== undefined
+        && Math.abs(kra - krb) > 0.2) {
+        notes.push("缓存复用分布不同（A " + fmtPct(kra) + " / B " + fmtPct(krb)
+          + "），Decode / Prefill 速度受前缀缓存命中率影响。");
+      }
     }
     notes.push("相关不等于因果：两个窗口的负载、上下文长度与并发可能不同；"
       + "参数对比未控制变量，结论请结合实际压测验证。");
     html += notes.map(function (t) { return '<div class="stat-hint">⚠ ' + esc(t) + "</div>"; }).join("");
+
+    /* 1.7：完整指纹与原始配置——默认折叠，指纹可复制（任务书：对比视图含完整指纹与原始配置） */
+    html += '<details class="cmp-details"><summary>完整指纹与原始配置</summary>';
+    [["A", a], ["B", b]].forEach(function (pair2) {
+      var tag = pair2[0], c = pair2[1];
+      var cfg2 = c.config || {};
+      html += '<div class="perf-subhead">' + tag + "：" + esc(c.name || ("#" + c.id)) + "</div>";
+      html += '<div class="cmp-fp"><code>' + esc(c.fingerprint || "—") + "</code>"
+        + '<button class="btn subtle small" data-copy-fp="' + esc(c.fingerprint || "") + '" type="button">复制指纹</button></div>';
+      html += '<table class="table-full table-perf-cmp"><thead><tr><th class="al">参数</th><th class="al">值</th></tr></thead><tbody>';
+      CFG_LABELS.forEach(function (p2) {
+        html += '<tr><td class="al" data-label="参数">' + esc(p2[1]) + '</td><td class="al" data-label="值">'
+          + esc(fmtCfgVal(cfg2[p2[0]])) + "</td></tr>";
+      });
+      html += "</tbody></table>";
+    });
+    html += "</details>";
     wrap.innerHTML = html;
   }
 
@@ -681,6 +773,34 @@
     return name || ("#" + id);
   }
 
+  /* 1.7：请求行展开——默认 7 列（时间/配置/输入/输出/生成速度/首Token延迟/结束原因），
+     点击时间列按钮展开明细行（新输入/缓存/排队/Draft/专家命中/推理恢复/时长） */
+  function reqKey(r) {
+    if (r.request_id !== null && r.request_id !== undefined && r.request_id !== "") return String(r.request_id);
+    return String(r.start_ts) + ":" + String(r.profile_id) + ":" + String(r.output_tokens);
+  }
+  function toggleReq(key) {
+    if (state.expandedReqs[key]) delete state.expandedReqs[key];
+    else state.expandedReqs[key] = true;
+    renderRequests();
+  }
+  function reqDetailRow(r) {
+    var cells = [
+      ["新输入", fmtNum(r.prompt_new)],
+      ["缓存复用", fmtNum(r.cached_tokens) + (r.prompt_tokens ? "（" + fmtPct(r.cached_tokens / r.prompt_tokens) + "）" : "")],
+      ["排队", r.queue_s === null || r.queue_s === undefined ? "—" : Number(r.queue_s).toFixed(2) + " s"],
+      ["时长", fmtDur(r.duration_s)],
+      ["Draft 数", r.drafts_offered ? fmtNum(r.drafts_offered) + "（接受 " + fmtPct(r.drafts_accepted / r.drafts_offered) + "）" : "—"],
+      ["专家命中", fmtPct(r.hit_rate)],
+      ["推理恢复", reasoningCell(r)],
+    ];
+    return '<tr class="perf-req-detail"><td colspan="7"><div class="perf-req-detail-grid">'
+      + cells.map(function (c) {
+          return '<div class="prd-cell"><span class="prd-label">' + esc(c[0]) + '</span><span class="prd-value">' + esc(c[1]) + "</span></div>";
+        }).join("")
+      + "</div></td></tr>";
+  }
+
   function renderRequests() {
     var wrap = $("perfRequestsWrap");
     var hint = $("perfRequestsHint");
@@ -696,27 +816,23 @@
     }
     var rows = "";
     state.requests.forEach(function (r) {
+      var key = reqKey(r);
+      var open = !!state.expandedReqs[key];
       rows += "<tr>"
-        + "<td>" + esc(fmtTs(r.start_ts)) + "</td>"
-        + "<td>" + esc(profileName(r.profile_id)) + "</td>"
-        + "<td>" + esc(fmtDur(r.duration_s)) + "</td>"
-        + "<td>" + esc(r.finish || "—") + "</td>"
-        + "<td>" + esc(fmtNum(r.prompt_tokens)) + "（新 " + esc(fmtNum(r.prompt_new))
-        + " / 缓存 " + esc(fmtNum(r.cached_tokens)) + "）</td>"
+        + '<td class="al"><button class="perf-req-exp" data-req-toggle="' + esc(key) + '" type="button" aria-label="' + (open ? "收起明细" : "展开明细") + '">' + (open ? "▾" : "▸") + "</button>" + esc(fmtTs(r.start_ts)) + "</td>"
+        + '<td class="al">' + esc(profileName(r.profile_id)) + "</td>"
+        + "<td>" + esc(fmtNum(r.prompt_tokens)) + "</td>"
         + "<td>" + esc(fmtNum(r.output_tokens)) + "</td>"
         + "<td>" + esc(fmtNum(r.decode_tok_s, 1)) + "</td>"
         + "<td>" + esc(r.first_token_s === null || r.first_token_s === undefined ? "—" : Number(r.first_token_s).toFixed(2) + " s") + "</td>"
-        + "<td>" + esc(r.queue_s === null || r.queue_s === undefined ? "—" : Number(r.queue_s).toFixed(2) + " s") + "</td>"
-        + "<td>" + esc(r.drafts_offered ? fmtPct(r.drafts_accepted / r.drafts_offered) : "—") + "</td>"
-        + "<td>" + esc(fmtPct(r.hit_rate)) + "</td>"
-        + "<td>" + esc(reasoningCell(r)) + "</td>"
+        + "<td>" + esc(r.finish || "—") + "</td>"
         + "</tr>";
+      if (open) rows += reqDetailRow(r);
     });
     wrap.innerHTML =
-      '<table class="table-daily"><thead><tr>'
-      + "<th>开始时间</th><th>配置</th><th>时长</th><th>结束</th>"
-      + "<th>Prompt（新/缓存）</th><th>输出</th><th>Decode tok/s</th>"
-      + "<th>首 Token</th><th>排队</th><th>草稿接受</th><th>命中率</th><th>推理质量</th>"
+      '<table class="table-full table-perf-req"><thead><tr>'
+      + '<th class="al">时间</th><th class="al">配置</th><th>输入</th><th>输出</th>'
+      + "<th>生成速度 tok/s</th><th>首 Token 延迟</th><th>结束原因</th>"
       + "</tr></thead><tbody>" + rows + "</tbody></table>";
     if (hint) {
       hint.textContent = "共 " + state.total + " 条，已显示 " + state.requests.length + " 条。"
@@ -773,14 +889,14 @@
     var rows = "";
     state.events.forEach(function (e) {
       rows += "<tr>"
-        + "<td>" + esc(fmtTs(e.ts, true)) + "</td>"
-        + "<td><code>" + esc(String(e.fingerprint || "").slice(0, 12)) + "…</code></td>"
-        + "<td>" + esc(e.source || "—") + "</td>"
-        + "<td>" + esc(e.profile_id === null || e.profile_id === undefined ? "—" : profileName(e.profile_id)) + "</td>"
-        + "<td>" + esc(e.request_count === null || e.request_count === undefined ? "—" : fmtNum(e.request_count)) + "</td>"
+        + '<td data-label="时间">' + esc(fmtTs(e.ts, true)) + "</td>"
+        + '<td data-label="配置指纹"><code>' + esc(String(e.fingerprint || "").slice(0, 12)) + "…</code></td>"
+        + '<td data-label="来源">' + esc(e.source || "—") + "</td>"
+        + '<td data-label="对应档案">' + esc(e.profile_id === null || e.profile_id === undefined ? "—" : profileName(e.profile_id)) + "</td>"
+        + '<td data-label="回填请求数">' + esc(e.request_count === null || e.request_count === undefined ? "—" : fmtNum(e.request_count)) + "</td>"
         + "</tr>";
     });
-    wrap.innerHTML = '<table class="table-daily"><thead><tr>'
+    wrap.innerHTML = '<table class="table-full table-perf-tl"><thead><tr>'
       + "<th>时间</th><th>配置指纹</th><th>来源</th><th>对应档案</th><th>回填请求数</th>"
       + "</tr></thead><tbody>" + rows + "</tbody></table>";
     if (hint) {
@@ -996,6 +1112,23 @@
       lines.push("- 非正常结束（非 stop）：" + (an.non_stop_finish || 0) + " 条");
       lines.push("");
 
+      /* 1.7：请求分布——结束原因表（与 stats.anomalies.finish_counts 同源） */
+      lines.push("## 请求分布（按结束原因）");
+      lines.push("");
+      var finishTotal = 0;
+      Object.keys(an.finish_counts || {}).forEach(function (k) { finishTotal += an.finish_counts[k] || 0; });
+      if (!finishTotal) {
+        lines.push("无可用数据。");
+      } else {
+        lines.push("| 结束原因 | 数量 | 占比 |");
+        lines.push("| --- | --- | --- |");
+        Object.keys(an.finish_counts || {}).forEach(function (k) {
+          var c2 = an.finish_counts[k] || 0;
+          lines.push("| " + k + " | " + c2 + " | " + (finishTotal ? fmtPct(c2 / finishTotal) : "—") + " |");
+        });
+      }
+      lines.push("");
+
       /* 基线对比（1.4.2 §5：选定档案时的同窗全量基线；1.6 #9：选定
          baseline_id 时仅该档案；服务端同口径计算） */
       if (state.baselineStats) {
@@ -1165,28 +1298,82 @@
     return lines.join("\n");
   }
 
-  function renderReport() {
-    var box = $("perfReport");
-    if (!box) return;
-    var md = buildReport();
-    // 极简 Markdown → HTML（标题/列表/表格/行内 code），不引入第三方库
-    var html = esc(md)
+  /* 1.7：报告 UI 渲染——buildReport 的 Markdown 是唯一数据源（UI 与导出共用，
+     样本量/统计天然对得上）；UI 侧把连续表格行分组还原为真实 <table>（复用
+     table-full 基线：sticky 表头/数字右对齐），长明细节（配置档案明细/配置
+     时间线）默认折叠；导出文件仍是标准 Markdown 表格，不引入第三方库。 */
+  function inlineMd(s) {
+    return esc(s)
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>");
+  }
+  function mdCells(line) {
+    return line.replace(/^\|\s?/, "").replace(/\s?\|$/, "").split("|").map(function (c) { return c.trim(); });
+  }
+  function mdTableHtml(block) {
+    var head = null, body = [];
+    block.forEach(function (ln) {
+      var cells = mdCells(ln);
+      if (cells.length && cells.every(function (c) { return /^:?-{2,}:?$/.test(c); })) return; // 分隔行 | --- |
+      if (!head) { head = cells; return; }
+      body.push(cells);
+    });
+    if (!head) return "";
+    var html = '<div class="table-wrap"><table class="table-full table-perf-report"><thead><tr>';
+    head.forEach(function (h) { html += "<th>" + inlineMd(h) + "</th>"; });
+    html += "</tr></thead><tbody>";
+    body.forEach(function (cells) {
+      html += "<tr>";
+      cells.forEach(function (c) { html += "<td>" + inlineMd(c) + "</td>"; });
+      html += "</tr>";
+    });
+    return html + "</tbody></table></div>";
+  }
+  /* 单行/短段 Markdown → HTML（标题/列表/引用/行内 code；不引入第三方库） */
+  function reportInline(seg) {
+    return esc(seg)
       .replace(/^### (.*)$/gm, "<h4>$1</h4>")
       .replace(/^## (.*)$/gm, "<h3>$1</h3>")
       .replace(/^# (.*)$/gm, "<h3>$1</h3>")
       .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-      .replace(/^&gt; (.*)$/gm, "<div class=\"stat-hint\">$1</div>")
+      .replace(/^&gt; (.*)$/gm, '<div class="stat-hint">$1</div>')
       .replace(/`([^`]+)`/g, "<code>$1</code>")
-      .replace(/^\| (.*) \|$/gm, function (m, inner) {
-        // 表格行 → 管道分隔（极简渲染保持可读；导出文件仍是标准 MD 表格）
-        return "<div class=\"perf-report-tr\">" + inner.split(" | ").map(function (cell) {
-          return /^-+$/.test(cell.trim()) ? null : "<span>" + cell.trim() + "</span>";
-        }).filter(Boolean).join(" · ") + "</div>";
-      })
-      .replace(/^- (.*)$/gm, "<div class=\"perf-report-li\">$1</div>")
+      .replace(/^- (.*)$/gm, '<div class="perf-report-li">$1</div>')
       .replace(/\n[ \t]*\n+/g, "\n") // 压缩空行，避免 <br> 串出大段空白
       .replace(/\n/g, "<br>");
-    box.innerHTML = html;
+  }
+  /* 长明细节默认折叠（任务书：报告长内容折叠）；### 子标题保留在折叠体内 */
+  var REPORT_COLLAPSE_PREFIXES = ["配置档案明细", "配置时间线"];
+  function reportHtml(md) {
+    var lines = String(md).split("\n");
+    var out = [];
+    var i = 0;
+    while (i < lines.length) {
+      var ln = lines[i];
+      if (/^\|/.test(ln)) {
+        var block = [];
+        while (i < lines.length && /^\|/.test(lines[i])) { block.push(lines[i]); i++; }
+        out.push(mdTableHtml(block));
+        continue;
+      }
+      var hm = /^(##|###)\s+(.*)$/.exec(ln);
+      if (hm && hm[1] === "##" && REPORT_COLLAPSE_PREFIXES.some(function (p) { return hm[2].indexOf(p) === 0; })) {
+        var bodyLines = [];
+        i++;
+        while (i < lines.length && !/^#{1,2}\s/.test(lines[i])) { bodyLines.push(lines[i]); i++; }
+        out.push('<details class="report-collapsible"><summary>' + inlineMd(hm[2])
+          + '</summary><div class="report-collapsible-body">' + reportInline(bodyLines.join("\n")) + "</div></details>");
+        continue;
+      }
+      out.push(reportInline(ln));
+      i++;
+    }
+    return out.join("");
+  }
+  function renderReport() {
+    var box = $("perfReport");
+    if (!box) return;
+    box.innerHTML = reportHtml(buildReport());
   }
 
   function exportReport() {
@@ -1242,9 +1429,50 @@
       + '——展示同筛选上次成功数据；点击"刷新"重试。</div>';
   }
 
+  /* 1.7：分析统计条——当前范围/样本数/配置数/Decode 中位/首 Token P95/草稿接受率
+     （与报告、CSV 同源：state.stats 服务端全量聚合；无数据时全 "—" + 提示） */
+  function renderStatsStrip() {
+    var box = $("perfStatsStrip");
+    if (!box) return;
+    var st = state.stats;
+    function cell(label, value) {
+      return '<div class="perf-stat-cell"><span class="psc-label">' + esc(label)
+        + '</span><span class="psc-value">' + esc(value) + "</span></div>";
+    }
+    if (!st || !st.n) {
+      box.innerHTML = cell("当前范围", rangeLabel()) + cell("样本数", "—")
+        + cell("配置数", "—") + cell("Decode 中位", "—") + cell("首 Token P95", "—")
+        + cell("草稿接受率", "—")
+        + '<div class="stat-hint perf-strip-hint">当前筛选范围内无请求数据。</div>';
+      return;
+    }
+    var dt = st.decode_tok_s || {}, ft = st.first_token_s || {}, dr = st.drafts || {};
+    box.innerHTML = cell("当前范围", rangeLabel())
+      + cell("样本数", fmtNum(st.n))
+      + cell("配置数", fmtNum((st.profiles || []).length))
+      + cell("Decode 中位", fmtNum(dt.median, 1) + " tok/s")
+      + cell("首 Token P95", fmtNum(ft.p95, 2) + " s")
+      + cell("草稿接受率", fmtPct(dr.rate));
+  }
+
+  /* 1.7：视图切换——只显示当前视图容器（.perf-view[hidden] 兜底见 pages.css） */
+  var VIEW_CONTAINERS = {
+    compare: "perfViewCompare", timeline: "perfViewTimeline",
+    requests: "perfViewRequests", report: "perfViewReport",
+  };
+  function showView(v) {
+    if (!VIEW_CONTAINERS[v]) return;
+    state.view = v;
+    Object.keys(VIEW_CONTAINERS).forEach(function (k) {
+      var el = $(VIEW_CONTAINERS[k]);
+      if (el) el.hidden = (k !== v);
+    });
+  }
+
   function renderAll() {
     renderUnsupported();
     renderStaleNote(); // 1.6 风险2
+    renderStatsStrip(); // 1.7
     renderConfigs();
     renderCompare();
     renderProfileFilter();
@@ -1264,6 +1492,16 @@
         refresh();
       });
     }
+    /* 1.7：视图切换（配置对比/配置时间线/请求历史/性能报告） */
+    if (LM.ui && LM.ui.segmented) {
+      LM.ui.segmented($("perfViewSeg"), [
+        { value: "compare", label: "配置对比" },
+        { value: "timeline", label: "配置时间线" },
+        { value: "requests", label: "请求历史" },
+        { value: "report", label: "性能报告" },
+      ], state.view, function (v) { showView(v); });
+    }
+    showView(state.view); // 1.7：初始视图以 state 为准同步一次（不依赖 HTML hidden 属性）
     var ps = $("perfStart"), pe = $("perfEnd");
     if (ps) ps.addEventListener("change", function () {
       state.customStart = ps.value || "";
@@ -1316,6 +1554,28 @@
       window.location.href = "/api/perf/requests.csv" + (qs ? "?" + qs : "");
       LM.ui.toast("CSV 导出已开始", "success");
     });
+    /* 1.7：请求行展开（事件委托——表格 innerHTML 重建不丢监听） */
+    var rw = $("perfRequestsWrap");
+    if (rw) rw.addEventListener("click", function (ev) {
+      var btn = ev.target && ev.target.closest ? ev.target.closest("[data-req-toggle]") : null;
+      if (btn) toggleReq(btn.getAttribute("data-req-toggle"));
+    });
+    /* 1.7：指纹复制（委托挂在对比容器——innerHTML 重建不丢监听） */
+    var cw = $("perfCompareWrap");
+    if (cw) cw.addEventListener("click", function (ev) {
+      var btn = ev.target && ev.target.closest ? ev.target.closest("[data-copy-fp]") : null;
+      if (!btn) return;
+      var fp = btn.getAttribute("data-copy-fp") || "";
+      if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(fp).then(function () {
+          LM.ui.toast("指纹已复制", "success");
+        }, function () {
+          LM.ui.toast("复制失败，请手动选择", "warning");
+        });
+      } else {
+        LM.ui.toast("当前环境不支持自动复制", "warning");
+      }
+    });
   }
 
   function show() {
@@ -1337,5 +1597,7 @@
   // 1.5.0 B4：refreshAuto 供 app.js "perfAuto" poller 调用（不重置分页/筛选）
   // 1.6 风险1：_energyEstimate 导出仅供 check_frontend 单测（纯函数，无 DOM 依赖）
   // 1.6 风险2：_state 导出仅供 check_frontend 行为测试（failedDomains/statsSeq）
-  LM.perf = { show: show, refresh: refresh, refreshAuto: refreshAuto, _energyEstimate: energyEstimate, _state: state };
+  // 1.7：_showView/_toggleReq/_reportHtml 导出仅供 check_frontend 行为测试
+  LM.perf = { show: show, refresh: refresh, refreshAuto: refreshAuto, _energyEstimate: energyEstimate, _state: state,
+    _showView: showView, _toggleReq: toggleReq, _reportHtml: reportHtml };
 })();

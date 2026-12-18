@@ -35,6 +35,7 @@
     usageSummary: null,    // /api/usage-summary 区间聚合（使用汇总卡数字来源）
     customRange: null,     // custom 模式的 {start_date, end_date}（服务器本机日历日）
     trendGran: "day",      // 趋势粒度：day（按天）| hour（按小时，今天）
+    usageChartMode: "all", // 1.7 任务书 :75：趋势图口径 all（全部 Token）| compute（仅实际计算）
     todayHourly: null,     // /api/today-hourly（今天逐小时桶）
     todayHourlyFetched: false, // 今天范围下小时档是否已拉过一次（避免重复请求）
     usageFresh: { ok: false, failedAt: null }, // 1.6 风险3：usage-summary 请求级成败（badge 证据）
@@ -86,6 +87,7 @@
   /* 用量页控件句柄（loadConfig 创建后写入；setDailyRangeMode 回写选中态用） */
   var usageRangeSeg = null;  // 时间范围分段（今天/7天/30天/本月/全部）
   var usageTrendSeg = null;  // 趋势粒度分段（按天/按小时）
+  var usageChartModeSeg = null; // 1.7 任务书 :75：图表口径分段（全部/仅计算，缓存复用率≥30% 才显示）
   var customPopoverOpen = false;
   /* 推理性能页控件句柄（loadConfig 创建后写入） */
   var perfTpsSeg = null;   // Token 吞吐率范围分段（15分钟/1小时/6小时/24小时）
@@ -361,10 +363,13 @@
   }
 
   function renderUsageSummary() {
-    var labelEl = sumRangeLabel;
-    if (!labelEl) return;
-    labelEl.textContent = rangeLabel() +
-      (state.dailyData.length ? '（' + state.dailyData.length + ' 天有数据）' : '（无数据）');
+    /* 1.7 任务书 :73：区间标题栏"近 7 天 · 2 天有数据"——范围名与有数据天数
+       合并为标题栏；连接状态/更新时间/区间完整性在标题栏右侧独立标注。 */
+    var titleEl = $("usageRangeTitle");
+    if (titleEl) {
+      titleEl.textContent = rangeLabel() +
+        (state.dailyData.length ? ' · ' + state.dailyData.length + ' 天有数据' : ' · 无数据');
+    }
     var s = state.usageSummary;
     if (!s) return;
     var t = s.totals || {};
@@ -377,30 +382,48 @@
     setStatValue('sumOutput', F.formatTokenCount(t.output_tokens));
     setStatValue('sumReuseRate', s.cache_reuse_rate_percent != null
       ? F.formatPercent(s.cache_reuse_rate_percent) : F.NA);
-    // Token 构成条（6–8px 堆叠；总长 0 时不渲染分段）
+    // Token 构成条（6–8px 堆叠；总长 0 时不渲染分段；1.7：图例删除，段 title 提示精确值）
     var track = sumCompTrack;
     if (track) {
       var total = (t.prompt_tokens || 0) + (t.cached_tokens || 0) + (t.output_tokens || 0);
       track.innerHTML = '';
       if (total > 0) {
-        var parts = [[t.prompt_tokens || 0, 'prompt'], [t.cached_tokens || 0, 'cached'], [t.output_tokens || 0, 'output']];
+        var parts = [[t.prompt_tokens || 0, 'prompt', '输入 Token'],
+                     [t.cached_tokens || 0, 'cached', '缓存复用 Token'],
+                     [t.output_tokens || 0, 'output', '输出 Token']];
         parts.forEach(function (pt) {
           if (!pt[0]) return;
           var i = document.createElement('i');
           i.className = pt[1];
           i.style.width = (pt[0] / total * 100).toFixed(3) + '%';
+          i.title = pt[2] + ' ' + F.formatTokenCountFull(pt[0]) +
+            '（' + F.formatPercent(pt[0] / total * 100) + '）';
           track.appendChild(i);
         });
       }
     }
-    // 洞察：日均（÷ 有效数据天数）/ 峰值日（MM-DD · value）/ 加权覆盖率 / 缺口
+    // 区间完整性（标题栏第三标注；按时间窗加权，非逐日算术平均）
+    var covItem = $("urtCoverage");
+    if (covItem) {
+      if (s.coverage_percent != null) {
+        covItem.hidden = false;
+        covItem.textContent = '区间完整性：' + F.formatPercent(s.coverage_percent);
+      } else { covItem.hidden = true; }
+    }
+    // 日均与峰值（置于图表旁，1.7 任务书 :76）；日均分母（有效数据天数）明写
     var avgEl = sumDailyAvg;
     if (avgEl) {
       if (s.daily_avg_logical != null) {
         avgEl.textContent = F.formatTokenCount(s.daily_avg_logical) + ' / 天';
         avgEl.title = 'Token 总量 ' + F.formatTokenCountFull(t.logical_tokens) +
           ' ÷ 有效数据 ' + s.valid_days + ' 天';
-      } else { avgEl.textContent = F.NA; avgEl.title = ''; }
+        var avgSub = $("sumDailyAvgSub");
+        if (avgSub) avgSub.textContent = '÷ 有效数据 ' + (s.valid_days != null ? s.valid_days : '--') + ' 天';
+      } else {
+        avgEl.textContent = F.NA; avgEl.title = '';
+        var avgSub0 = $("sumDailyAvgSub");
+        if (avgSub0) avgSub0.textContent = '';
+      }
     }
     var peakEl = sumPeakDay;
     if (peakEl) {
@@ -409,19 +432,52 @@
         peakEl.title = s.peak_day.date + '（' + F.formatTokenCountFull(s.peak_day.logical_tokens) + '）';
       } else { peakEl.textContent = F.NA; peakEl.title = ''; }
     }
-    var covEl = sumCoverage;
-    if (covEl) covEl.textContent = s.coverage_percent != null
-      ? F.formatPercent(s.coverage_percent) : F.NA;
-    var gapEl = sumGap, lossEl = sumGapLoss;
-    if (gapEl) {
-      gapEl.textContent = s.gap_seconds > 0 ? F.formatDuration(s.gap_seconds) +
-        (s.gap_count ? '（' + s.gap_count + ' 段）' : '') : '无';
+    // 缺口/可能损失并入独立说明行（1.7 任务书 :76）；点击跳监控历史
+    var gapBtn = $("usageGapNote");
+    if (gapBtn) {
+      gapBtn.textContent = s.gap_seconds > 0
+        ? '缺口 ' + F.formatDuration(s.gap_seconds) + (s.gap_count ? ' · ' + s.gap_count + ' 段' : '')
+        : '无缺口';
+      gapBtn.classList.toggle('warn', !!(s.gap_seconds > 0));
     }
-    if (lossEl) {
-      if (s.possible_token_loss) {
-        lossEl.textContent = '可能 Token 丢失';
-        lossEl.className = 'ui-loss warn';
-      } else { lossEl.textContent = ''; lossEl.className = 'ui-loss'; }
+    var lossNote = $("usageLossNote");
+    if (lossNote) lossNote.hidden = !s.possible_token_loss;
+    // 1.7 任务书 :75：缓存复用率高（≥30%）时显示"全部 / 仅计算"切换
+    syncChartModeToggle();
+  }
+
+  /* 1.7 任务书 :75："全部 / 仅计算"图表口径切换——缓存复用率 ≥30% 才显示
+     （缓存块大时会掩盖输出量变化）。模式存 state.usageChartMode，供
+     charts.renderUsageChart/HourlyChart 使用；低于阈值隐藏并复位 all。 */
+  var USAGE_CHART_MODE_THRESHOLD = 30;
+  function syncChartModeToggle() {
+    var segEl = $("usageChartMode");
+    if (!segEl) return;
+    var s = state.usageSummary;
+    var rr = s && s.cache_reuse_rate_percent;
+    var show = rr != null && rr >= USAGE_CHART_MODE_THRESHOLD;
+    if (show) {
+      if (segEl.hidden) {
+        segEl.hidden = false;
+        if (!usageChartModeSeg) {
+          usageChartModeSeg = ui.segmented(segEl, [
+            { value: "all", label: "全部" },
+            { value: "compute", label: "仅计算" },
+          ], state.usageChartMode || "all", function (v) {
+            state.usageChartMode = v;
+            renderUsageTrend();
+          });
+        }
+      } else if (usageChartModeSeg) {
+        usageChartModeSeg.set(state.usageChartMode || "all");
+      }
+    } else {
+      if (!segEl.hidden) segEl.hidden = true;
+      if (state.usageChartMode !== "all") {
+        state.usageChartMode = "all";
+        if (usageChartModeSeg) usageChartModeSeg.set("all");
+        renderUsageTrend();
+      }
     }
   }
 
@@ -2785,29 +2841,47 @@
     if (!badge) return;
     var text = badge.querySelector(".fb-text");
     if (!text) return;
+    var updEl = $("urtUpdated");
     if (state.online === false) {
       badge.hidden = false;
       badge.className = "freshness-badge offline";
       text.textContent = "服务器不可用 · 历史值";
+      if (updEl) {
+        updEl.hidden = false;
+        updEl.textContent = "数据更新：" + (state.lastUpdateTs != null
+          ? F.formatAgo(Math.max(0, Date.now() / 1000 - state.lastUpdateTs)) : "--");
+      }
       return;
     }
     /* 1.6 风险3：status 正常 ≠ 图表请求成功——usage-summary 失败（超时/5xx）
-       时展示失败时刻与"展示上次值"；离线+历史可读已由上一分支覆盖 */
+       时展示失败时刻与"展示上次值"；离线+历史可读已由上一分支覆盖。
+       1.7：badge 只承载状态文案，失败时刻移入"数据更新"独立标注 */
     var uf = state.usageFresh;
     if (uf && uf.ok === false && uf.failedAt != null) {
       badge.hidden = false;
       badge.className = "freshness-badge delayed";
       var ft = new Date(uf.failedAt * 1000);
-      text.textContent = "用量汇总刷新失败 · " + _pad2(ft.getHours()) + ":" +
-        _pad2(ft.getMinutes()) + ":" + _pad2(ft.getSeconds()) + " · 展示上次值";
+      text.textContent = "用量汇总刷新失败 · 展示上次值";
+      if (updEl) {
+        updEl.hidden = false;
+        updEl.textContent = "数据更新：" + _pad2(ft.getHours()) + ":" +
+          _pad2(ft.getMinutes()) + ":" + _pad2(ft.getSeconds()) + "（失败）";
+      }
       return;
     }
-    if (state.lastUpdateTs == null) { badge.hidden = true; return; }
+    if (state.lastUpdateTs == null) {
+      badge.hidden = true;
+      if (updEl) updEl.hidden = true;
+      return;
+    }
     var ageS = Math.max(0, Date.now() / 1000 - state.lastUpdateTs);
     var st = fresh.state(ageS * 1000, state.pollIntervalSec || 2);
     badge.hidden = false;
     badge.className = "freshness-badge " + fresh.css(st);
-    text.textContent = fresh.label(st) + " · " + F.formatAgo(ageS);
+    /* 1.7 任务书 :73：连接状态与数据更新时间分开标注——badge 只承载状态，
+       时间入独立标注（原一行合并，状态与时间在同一条上互相挤占） */
+    text.textContent = fresh.label(st);
+    if (updEl) { updEl.hidden = false; updEl.textContent = "数据更新：" + F.formatAgo(ageS); }
   }
 
   /* ================= Usage 页：图表 + 每日表 ================= */
@@ -2961,7 +3035,7 @@
       if (!state.todayHourly) {
         charts.setEmpty("chartUsageBox", true, "暂无逐小时数据", "");
       } else {
-        charts.renderUsageHourlyChart("chartUsageBox", "chartUsage", state.todayHourly);
+        charts.renderUsageHourlyChart("chartUsageBox", "chartUsage", state.todayHourly, state.usageChartMode);
       }
       if (!state.todayHourlyFetched) {
         state.todayHourlyFetched = true;
@@ -2971,7 +3045,7 @@
     }
     // 非小时档（或非今天范围）：按天堆叠
     if (hint) hint.textContent = state.dailyData.length > 31 ? "可拖动缩放" : "";
-    charts.renderUsageChart("chartUsageBox", "chartUsage", state.dailyData);
+    charts.renderUsageChart("chartUsageBox", "chartUsage", state.dailyData, state.usageChartMode);
   }
 
   function refreshTodayHourly() {
@@ -2979,7 +3053,7 @@
       .then(function (d) {
         state.todayHourly = d;
         if (state.trendGran === "hour") {
-          charts.renderUsageHourlyChart("chartUsageBox", "chartUsage", state.todayHourly);
+          charts.renderUsageHourlyChart("chartUsageBox", "chartUsage", state.todayHourly, state.usageChartMode);
         }
       })
       .catch(function (e) { console.warn("today-hourly failed:", e.message || e); });
@@ -3940,6 +4014,9 @@
             renderUsageTrend();
           })
         : null;
+      // 1.7 任务书 :76：缺口说明行点击 -> 跳监控历史页看缺口与事件
+      var gapNoteBtn = $("usageGapNote");
+      if (gapNoteBtn) gapNoteBtn.addEventListener("click", function () { LM.nav.showPage("history"); });
       // 自定义时间范围（日历图标按钮 + 弹层）
       initCustomRange();
       var gpuRangeEl = $("gpuRange");
