@@ -396,14 +396,23 @@
         formatter: function (params) {
           var date = params[0] ? params[0].axisValue : "";
           var lines = "<div style='font-weight:600;margin-bottom:4px'>" + date + "</div>";
+          // 1.6 阶段三（任务书：缺失数据不能直接填充为 0）：范围内无采集的日期
+          // 由 expandDailyRowsToRange 补 _missing 占位行——显示「未采集数据」而非 0；
+          // 有采集但用量为 0 的日期保留 0 值（两者语义不同）。占位行值为 0
+          // （保证 axis tooltip 触发），语义靠标记区分而非数值。
+          var day = null;
+          for (var i = 0; i < rows.length; i++) if (rows[i].date === date) { day = rows[i]; break; }
+          var missing = !!(day && day._missing);
           (params || []).forEach(function (it) {
             lines += "<div style='display:flex;justify-content:space-between;gap:16px'>" +
               "<span>" + it.marker + it.seriesName + "</span><span style='font-variant-numeric:tabular-nums'>" +
-              tokenTooltipValue(it.value) + "</span></div>";
+              (missing ? "--" : tokenTooltipValue(it.value)) + "</span></div>";
           });
+          if (missing) {
+            lines += "<div style='color:" + p.axisWeak + ";margin-top:4px'>未采集数据</div>";
+            return lines;
+          }
           // 总量行：all 口径=Token 总量；compute 口径=实际计算 Token（1.7 任务书 :75）
-          var day = null;
-          for (var i = 0; i < rows.length; i++) if (rows[i].date === date) { day = rows[i]; break; }
           var logicalTotal = day ? (day.logical_tokens != null ? day.logical_tokens :
             (day.prompt_tokens || 0) + (day.cached_tokens || 0) + (day.output_tokens || 0)) : null;
           var computeTotal = day ? (day.compute_tokens != null ? day.compute_tokens :
@@ -438,32 +447,34 @@
           name: "输入 Token", type: "bar", stack: "tok", barMaxWidth: bw,
           itemStyle: { color: col.prompt, borderRadius: [0, 0, 0, 0] },
           emphasis: { focus: "series" },
-          data: rows.map(function (r) { return r.prompt_tokens; }),
+          // 1.6 阶段三：_missing 占位日 → 0 值（柱高 0 视觉等同不画柱；时间轴占位，
+          // tooltip 由 _missing 标记显示「未采集数据」）
+          data: rows.map(function (r) { return r._missing ? 0 : r.prompt_tokens; }),
         },
         {
           name: "输出 Token", type: "bar", stack: "tok", barMaxWidth: bw,
           itemStyle: { color: col.output, borderRadius: [3, 3, 0, 0] },
           emphasis: { focus: "series" },
-          data: rows.map(function (r) { return r.output_tokens; }),
+          data: rows.map(function (r) { return r._missing ? 0 : r.output_tokens; }),
         },
       ] : [
         {
           name: "输入 Token", type: "bar", stack: "tok", barMaxWidth: bw,
           itemStyle: { color: col.prompt, borderRadius: [0, 0, 0, 0] },
           emphasis: { focus: "series" },
-          data: rows.map(function (r) { return r.prompt_tokens; }),
+          data: rows.map(function (r) { return r._missing ? 0 : r.prompt_tokens; }),
         },
         {
           name: "缓存复用 Token", type: "bar", stack: "tok", barMaxWidth: bw,
           itemStyle: { color: col.cached },
           emphasis: { focus: "series" },
-          data: rows.map(function (r) { return r.cached_tokens; }),
+          data: rows.map(function (r) { return r._missing ? 0 : r.cached_tokens; }),
         },
         {
           name: "输出 Token", type: "bar", stack: "tok", barMaxWidth: bw,
           itemStyle: { color: col.output, borderRadius: [3, 3, 0, 0] },
           emphasis: { focus: "series" },
-          data: rows.map(function (r) { return r.output_tokens; }),
+          data: rows.map(function (r) { return r._missing ? 0 : r.output_tokens; }),
         },
       ],
     }, true);
@@ -483,8 +494,22 @@
     setEmpty(containerId, !hasData, "暂无逐小时数据",
       "采集后自动生成今天逐小时曲线。");
     if (!hasData) return;
-    var bw = barWidthFor(hours.length);
+    // 1.6 阶段三（任务书：时间轴完整体现所选范围）：小时轴扩为 0–23 全天，
+    // 无样本小时补 null 占位（不画柱）——缺失小时不再因压缩而视觉相邻；
+    // tooltip 对全空小时显示「未采集数据」而非 0。
+    var _byHour = {};
+    hours.forEach(function (h) { _byHour[h.hour] = h; });
+    var full = [];
+    for (var _h = 0; _h < 24; _h++) {
+      // 占位小时值用 0 而非 null：ECharts axis tooltip 在全 null 数据点不触发，
+      // 0 值柱高为 0（视觉等同不画柱），tooltip 由 _missing 标记区分语义。
+      full.push(_byHour[_h] || { hour: _h, _missing: true,
+        prompt_tokens: 0, cached_tokens: 0, output_tokens: 0 });
+    }
     var hourLabel = function (h) { return (h < 10 ? "0" : "") + h + ":00"; };
+    var _rowByLabel = {};
+    full.forEach(function (h) { _rowByLabel[hourLabel(h.hour)] = h; });
+    var bw = barWidthFor(full.length);
     c.setOption({
       animation: false,
       tooltip: Object.assign(baseTooltip(), {
@@ -493,13 +518,21 @@
         formatter: function (params) {
           var label = params[0] ? params[0].axisValue : "";
           var lines = "<div style='font-weight:600;margin-bottom:4px'>" + label + "</div>";
+          // 1.6 阶段三：无样本小时（_missing 占位）显示「未采集数据」而非 0——
+          // 占位行值为 0（保证 axis tooltip 触发），语义靠标记区分而非数值。
+          var _row = _rowByLabel[label];
+          var missing = !!(_row && _row._missing);
           var total = 0;
           (params || []).forEach(function (it) {
             if (it.value != null) total += it.value;
             lines += "<div style='display:flex;justify-content:space-between;gap:16px'>" +
               "<span>" + it.marker + it.seriesName + "</span><span style='font-variant-numeric:tabular-nums'>" +
-              tokenTooltipValue(it.value) + "</span></div>";
+              (missing ? "--" : tokenTooltipValue(it.value)) + "</span></div>";
           });
+          if (missing) {
+            lines += "<div style='color:" + p.axisWeak + ";margin-top:4px'>未采集数据</div>";
+            return lines;
+          }
           lines += "<div style='display:flex;justify-content:space-between;gap:16px;border-top:1px solid " + p.split +
             ";margin-top:4px;padding-top:4px'><span>" + (computeOnly ? "实际计算 Token" : "Token 总量") +
             "</span><span style='font-variant-numeric:tabular-nums'>" +
@@ -512,8 +545,8 @@
       grid: { left: 8, right: 8, top: 32, bottom: 4, containLabel: true },
       xAxis: {
         type: "category",
-        data: hours.map(function (h) { return hourLabel(h.hour); }),
-        axisLabel: categoryDateAxisLabel(p, id, hours.length),
+        data: full.map(function (h) { return hourLabel(h.hour); }),
+        axisLabel: categoryDateAxisLabel(p, id, full.length),
         axisLine: { lineStyle: { color: p.split } },
         axisTick: { show: false },
       },
@@ -525,20 +558,20 @@
       series: computeOnly ? [
         { name: "输入 Token", type: "bar", stack: "tok", barMaxWidth: bw,
           itemStyle: { color: col.prompt }, emphasis: { focus: "series" },
-          data: hours.map(function (h) { return h.prompt_tokens; }) },
+          data: full.map(function (h) { return h.prompt_tokens; }) },
         { name: "输出 Token", type: "bar", stack: "tok", barMaxWidth: bw,
           itemStyle: { color: col.output, borderRadius: [3, 3, 0, 0] }, emphasis: { focus: "series" },
-          data: hours.map(function (h) { return h.output_tokens; }) },
+          data: full.map(function (h) { return h.output_tokens; }) },
       ] : [
         { name: "输入 Token", type: "bar", stack: "tok", barMaxWidth: bw,
           itemStyle: { color: col.prompt }, emphasis: { focus: "series" },
-          data: hours.map(function (h) { return h.prompt_tokens; }) },
+          data: full.map(function (h) { return h.prompt_tokens; }) },
         { name: "缓存复用 Token", type: "bar", stack: "tok", barMaxWidth: bw,
           itemStyle: { color: col.cached }, emphasis: { focus: "series" },
-          data: hours.map(function (h) { return h.cached_tokens; }) },
+          data: full.map(function (h) { return h.cached_tokens; }) },
         { name: "输出 Token", type: "bar", stack: "tok", barMaxWidth: bw,
           itemStyle: { color: col.output, borderRadius: [3, 3, 0, 0] }, emphasis: { focus: "series" },
-          data: hours.map(function (h) { return h.output_tokens; }) },
+          data: full.map(function (h) { return h.output_tokens; }) },
       ],
     }, true);
   }

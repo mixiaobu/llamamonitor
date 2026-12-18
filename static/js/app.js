@@ -32,6 +32,7 @@
     dailyRange: 30,        // Usage 页当前范围天数（all 模式不使用）
     dailyRangeMode: "7d", //today | 7d | 30d | month | all | custom（默认 7 天）
     dailyRangeMeta: null,  // /api/daily 的 range 元数据（mode/start/end/today/server_now_hhmm）
+    dailyRowsFull: null,   // 1.6 阶段三：按 range 全日期展开的日行（缺失日补 _missing 占位），仅供趋势图
     usageSummary: null,    // /api/usage-summary 区间聚合（使用汇总卡数字来源）
     customRange: null,     // custom 模式的 {start_date, end_date}（服务器本机日历日）
     trendGran: "day",      // 趋势粒度：day（按天）| hour（按小时，今天）
@@ -3067,11 +3068,40 @@
     }
   }
 
+  /* 1.6 阶段三（任务书：时间轴完整体现所选范围）：把日行按 range 全日期展开。
+  范围内无采集的日期补 _missing 占位行（趋势图不画柱、tooltip 显示「未采集数据」），
+  与「用量为 0」（行存在、值为 0）区分。展开结果仅供趋势图——汇总卡/明细表/
+  「N 天有数据」仍用原始行。meta 缺失、日期非法或范围 >800 天时原样返回（防图表爆炸）。 */
+  function expandDailyRowsToRange(rows, meta) {
+    if (!meta || !meta.start_date || !meta.end_date) return rows;
+    var start = new Date(meta.start_date + "T00:00:00");
+    var end = new Date(meta.end_date + "T00:00:00");
+    if (isNaN(start.getTime()) || isNaN(end.getTime()) || end < start) return rows;
+    var dayMs = 86400000;
+    var dayCount = Math.round((end.getTime() - start.getTime()) / dayMs) + 1;
+    if (dayCount > 800) return rows;
+    var byDate = {};
+    (rows || []).forEach(function (r) { if (r && r.date) byDate[r.date] = r; });
+    var out = [];
+    for (var i = 0; i < dayCount; i++) {
+      var d = new Date(start.getTime() + i * dayMs);
+      var iso = d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) +
+        "-" + ("0" + d.getDate()).slice(-2);
+      out.push(byDate[iso] || {
+        date: iso, _missing: true,
+        prompt_tokens: null, cached_tokens: null, output_tokens: null,
+        logical_tokens: null, reuse_rate: null,
+      });
+    }
+    return out;
+  }
+
   function refreshDaily() {
     return api.get(dailyQuery())
       .then(function (d) {
         state.dailyData = d.days || [];
         state.dailyRangeMeta = d.range || null;
+        state.dailyRowsFull = expandDailyRowsToRange(state.dailyData, state.dailyRangeMeta);
         renderUsageTrend();
         // Round 5：性能页 MTP 趋势改由 /api/mtp/range 驱动（refreshMtpRange），
         // 不再用 /api/daily 的 mtp_accept_rate 画（避免两套数据源打架 + 跨页覆盖）。
@@ -3082,7 +3112,9 @@
   }
 
   /* 趋势图：日档（按天堆叠）/ 时档（今天逐小时）。
-  日档 category 轴不插 0——缺 day 由 x 轴类别自然断开，缺失日语义在每日明细表标注。 */
+  1.6 阶段三：日档时间轴完整体现所选范围——范围内无采集的日期补 _missing 占位
+  （expandDailyRowsToRange），图上不画柱、tooltip 显示「未采集数据」，与
+  「用量为 0」区分；时档扩 0–23 全轴同理（charts.js 内展开）。 */
   function renderUsageTrend() {
     var hint = $("usageTrendHint");
     var useHour = state.trendGran === "hour" && state.dailyRangeMode === "today";
@@ -3101,7 +3133,11 @@
     }
     // 非小时档（或非今天范围）：按天堆叠
     if (hint) hint.textContent = state.dailyData.length > 31 ? "可拖动缩放" : "";
-    charts.renderUsageChart("chartUsageBox", "chartUsage", state.dailyData, state.usageChartMode);
+    // 1.6 阶段三（任务书：时间轴完整体现所选范围）：传展开后的 dailyRowsFull
+    // （范围内缺失日期补 _missing 占位行 → 图上不画柱、tooltip 显示「未采集数据」）；
+    // 汇总卡/明细表仍用原始行（state.dailyData）。
+    charts.renderUsageChart("chartUsageBox", "chartUsage",
+      state.dailyRowsFull || state.dailyData, state.usageChartMode);
   }
 
   function refreshTodayHourly() {

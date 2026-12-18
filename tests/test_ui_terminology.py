@@ -1086,11 +1086,21 @@ class UsagePageRedesignContractTests(unittest.TestCase):
         self.assertIn('usageChartMode: "all"', self.js)
         self.assertIn('{ value: "compute", label: "仅计算" }', self.js)
         # 模式传入两张图；compute 口径=输入/输出两段 + tooltip 总量行换名
-        self.assertIn('charts.renderUsageChart("chartUsageBox", "chartUsage", state.dailyData, state.usageChartMode)', self.js)
+        # 1.6 阶段三：日图传展开后的 dailyRowsFull（全时间轴），回退原始行
+        self.assertIn('charts.renderUsageChart("chartUsageBox", "chartUsage",\n      state.dailyRowsFull || state.dailyData, state.usageChartMode)', self.js)
         self.assertIn('charts.renderUsageHourlyChart("chartUsageBox", "chartUsage", state.todayHourly, state.usageChartMode)', self.js)
         self.assertIn('var computeOnly = mode === "compute";', self.charts)
         self.assertIn("实际计算 Token", self.charts)
         self.assertIn("compute_tokens", self.charts)
+        # 1.6 阶段三（任务书：时间轴完整体现所选范围；缺失不填 0）：
+        # 日行按 range 全日期展开，缺失日补 _missing 占位；时图扩 0–23 全轴。
+        self.assertIn("function expandDailyRowsToRange", self.js)
+        self.assertIn("state.dailyRowsFull = expandDailyRowsToRange(", self.js)
+        self.assertIn("_missing: true", self.js)
+        self.assertIn("未采集数据", self.charts)
+        self.assertIn("r._missing ? 0 : r.prompt_tokens", self.charts)
+        self.assertIn("for (var _h = 0; _h < 24; _h++)", self.charts)
+        self.assertIn("_rowByLabel[hourLabel(h.hour)]", self.charts)
 
     def test_note_row_and_gap_jump(self):
         # 任务书 :76：缺口/可能损失/口径合并独立说明行；缺口点击跳监控历史
