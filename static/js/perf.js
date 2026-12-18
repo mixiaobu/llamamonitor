@@ -77,6 +77,7 @@
 
   var state = {
     bound: false,
+    unsupported: null, // 1.6 #7：无请求级能力时的原因文案；null=有能力/未知
     range: "7d",
     customStart: "",   // "YYYY-MM-DD"（range === "custom" 时生效）
     customEnd: "",
@@ -85,10 +86,13 @@
     total: 0,
     offset: 0,
     limit: 200,
+    reqSeq: 0,          // 1.6 #8：请求序号——丢弃过期响应（如筛选重置后仍在途的旧页）
+    moreLoading: false, // 1.6 #8：load-more 在途标志（防并发重复加载）
     profileFilter: "",
     compare: [],
     stats: null,       // /api/perf/stats 的 stats 块（服务端全量聚合）
     truncated: false,  // 统计行数达到 50000 上限被截断
+    baseline: "",       // 1.6 #9：基线档案 id（""=不传，后端按 1.4.2 语义回退）
     baselineStats: null, // 1.4.2：选定档案时的同窗全量基线（/api/perf/stats 的 baseline 块）
     filters: { finish: "", instance_id: "", reuse: "" }, // 1.4.2：请求级筛选
     events: [],        // 1.4.2：配置变更时间线（/api/perf/config-events）
@@ -148,12 +152,14 @@
 
   /* 当前筛选窗口 → { start, end }（epoch 秒；null = 不限）。
      自定义：起止日期各按本地日 00:00 起算，结束日含全天（+86399s）；
-     起>止时自动对调。 */
+     1.6 #9：先对起止日期排序再构造边界——旧版对时间戳对调，反选时
+     起点落在晚日 23:59:59 而非早日 00:00。 */
   function bounds() {
     if (state.range === "custom") {
-      var s = state.customStart ? new Date(state.customStart + "T00:00:00").getTime() / 1000 : null;
-      var e = state.customEnd ? new Date(state.customEnd + "T00:00:00").getTime() / 1000 + 86399 : null;
-      if (s !== null && e !== null && e < s) { var t = s; s = e; e = t + 86399; }
+      var sd = state.customStart || "", ed = state.customEnd || "";
+      if (sd && ed && ed < sd) { var td = sd; sd = ed; ed = td; }
+      var s = sd ? new Date(sd + "T00:00:00").getTime() / 1000 : null;
+      var e = ed ? new Date(ed + "T00:00:00").getTime() / 1000 + 86399 : null;
       return { start: s, end: e };
     }
     if (state.range === "all") return { start: null, end: null };
@@ -189,6 +195,13 @@
   function loadConfigs() {
     return LM.api.get("/api/perf/configs").then(function (data) {
       state.configs = (data && data.configs) || [];
+      /* 1.6 #7：能力探测——后端无请求级数据时记下原因，refresh/refreshAuto
+         随即只发本探测（停掉其余四个无效请求）；请求失败不动 unsupported
+         （请求失败 ≠ 无能力，避免误报横幅） */
+      var cap = data && data.capability;
+      state.unsupported = (cap && cap.request_level === false)
+        ? (cap.reason || "当前后端不提供请求级数据")
+        : null;
     }).catch(function () {
       state.configs = [];
     });
@@ -209,23 +222,41 @@
   }
 
   function loadRequests(reset) {
-    if (reset) { state.offset = 0; state.requests = []; }
+    if (reset) { state.offset = 0; state.requests = []; state.moreLoading = false; }
+    /* 1.6 #8：load-more 并发护栏——在途页重复点击直接忽略；reqSeq 丢弃
+       过期响应（如筛选变化触发重置后仍在途的旧页） */
+    if (!reset && state.moreLoading) return Promise.resolve();
+    var token = ++state.reqSeq;
+    if (!reset) state.moreLoading = true;
     var qs = filterQuery();
     var url = "/api/perf/requests?limit=" + state.limit + "&offset=" + state.offset
       + (qs ? "&" + qs : "");
     return LM.api.get(url).then(function (data) {
+      if (token !== state.reqSeq) return;
       state.total = (data && data.total) || 0;
       var rows = (data && data.requests) || [];
       if (reset) state.requests = rows;
       else state.requests = state.requests.concat(rows);
+      /* 1.6 #8：offset 按"本页"行数推进——旧版累加 requests.length，
+         序列变 0,200,600,1100（跳页又重复）；失败不推进，下次点击
+         重试同一页。reset 分支同样推进（check_frontend #8 回归修复）：
+         首屏 200 行后 offset 必须=200，否则首次「加载更多」重复请求
+         offset=0（序列变 0,0,200,400）；且 loadRequestsLoaded 的
+         已加载窗口 [0,offset) 依赖 offset==requests.length 不变量 */
+      state.offset += rows.length;
     }).catch(function () {
+      if (token !== state.reqSeq) return;
       if (reset) { state.requests = []; state.total = 0; }
+    }).then(function () {
+      if (token === state.reqSeq) state.moreLoading = false;
     });
   }
 
   /* 1.4.1：服务端全量统计（对比/报告/相关性的唯一口径；不受分页影响） */
   function loadStats() {
-    var qs = filterQuery();
+    /* 1.6 #9：基线档案随请求携带（baseline_id）——旧版只更新 state.baseline
+       不发参数，基线选择从未生效；空 = 不传（后端按 1.4.2 语义回退） */
+    var qs = filterQuery(state.baseline ? "baseline_id=" + encodeURIComponent(state.baseline) : "");
     return LM.api.get("/api/perf/stats" + (qs ? "?" + qs : "")).then(function (data) {
       state.stats = (data && data.stats) || null;
       state.truncated = !!(data && data.truncated);
@@ -258,7 +289,11 @@
   function refresh() {
     if (state.loading) return Promise.resolve();
     state.loading = true;
-    return Promise.all([loadConfigs(), loadRequests(true), loadStats(), loadHardware(), loadEvents()]).then(function () {
+    /* 1.6 #7：无能力时只探测 configs（自愈：切回 Strata 后能力恢复，
+       全量刷新自动回来） */
+    var jobs = state.unsupported ? [loadConfigs()]
+      : [loadConfigs(), loadRequests(true), loadStats(), loadHardware(), loadEvents()];
+    return Promise.all(jobs).then(function () {
       state.loading = false;
       renderAll();
     }, function () {
@@ -275,7 +310,9 @@
   function refreshAuto() {
     if (state.loading || state.editing) return Promise.resolve();
     state.loading = true;
-    return Promise.all([loadConfigs(), loadRequestsLoaded(), loadStats(), loadHardware(), loadEvents()]).then(function () {
+    var jobs = state.unsupported ? [loadConfigs()]  // 1.6 #7：无能力只探测
+      : [loadConfigs(), loadRequestsLoaded(), loadStats(), loadHardware(), loadEvents()];
+    return Promise.all(jobs).then(function () {
       state.loading = false;
       renderAll();
     }, function () {
@@ -284,11 +321,11 @@
     });
   }
 
-  /* 已加载窗口原位重载：limit = offset + 当前页长（load-more 不变量
-     len = offset + limit），offset=0 全量替换 state.requests；offset/total
-     语义不变（下一次 load-more 仍 offset += requests.length）。 */
+  /* 已加载窗口原位重载：1.6 #8 后 offset 即"已加载行数"（不变量
+     offset == requests.length），重载窗口 = [0, offset)；offset=0（首屏
+     未成功）时退化为拉一页。失败保留旧数据。 */
   function loadRequestsLoaded() {
-    var lim = state.offset + state.limit;
+    var lim = state.offset || state.limit;
     var qs = filterQuery();
     var url = "/api/perf/requests?limit=" + lim + "&offset=0" + (qs ? "&" + qs : "");
     return LM.api.get(url).then(function (data) {
@@ -832,12 +869,22 @@
       lines.push("- 非正常结束（非 stop）：" + (an.non_stop_finish || 0) + " 条");
       lines.push("");
 
-      /* 基线对比（1.4.2 §5：选定档案时的同窗全量基线；服务端同口径计算） */
+      /* 基线对比（1.4.2 §5：选定档案时的同窗全量基线；1.6 #9：选定
+         baseline_id 时仅该档案；服务端同口径计算） */
       if (state.baselineStats) {
-        lines.push("## 基线对比（当前档案 vs 同窗全量基线）");
+        var blName = "";
+        if (state.baseline) {
+          state.configs.forEach(function (c) {
+            if (String(c.id) === String(state.baseline)) blName = c.name || ("#" + c.id);
+          });
+        }
+        var blDesc = state.baseline
+          ? ("基线档案「" + (blName || ("#" + state.baseline)) + "」")
+          : "同窗全量基线";
+        lines.push("## 基线对比（当前档案 vs " + blDesc + "）");
         lines.push("");
         var bs = state.baselineStats;
-        lines.push("| 指标 | 当前档案 | 基线（全量） | Δ |");
+        lines.push("| 指标 | 当前档案 | 基线 | Δ |");
         lines.push("| --- | --- | --- | --- |");
         var baseRows = [
           ["样本数", st.n, bs.n, null],
@@ -862,7 +909,9 @@
           lines.push("| " + label + " | " + fa + " | " + fb + " | " + d + " |");
         });
         lines.push("");
-        lines.push("> 基线 = 同一时间窗、同筛选条件、不限配置档案的全量请求聚合（含当前档案自身）。");
+        lines.push("> " + (state.baseline
+          ? "基线 = 同一时间窗、同筛选条件、仅基线档案「" + (blName || ("#" + state.baseline)) + "」的请求聚合。"
+          : "基线 = 同一时间窗、同筛选条件、不限配置档案的全量请求聚合（含当前档案自身）。"));
         lines.push("");
       }
 
@@ -1027,7 +1076,23 @@
 
   /* ---------- 装配 ---------- */
 
+  /* 1.6 #7：能力横幅——llama.cpp 后端无请求级数据时，在页顶说明原因与
+     "自动刷新已降为能力探测"（与"筛选结果为空"明确区分） */
+  function renderUnsupported() {
+    var box = $("perfUnsupported");
+    if (!box) return;
+    if (state.unsupported) {
+      box.hidden = false;
+      box.innerHTML = '<div class="stat-hint">⚠ ' + esc(state.unsupported) +
+        '——请求历史、统计与配置时间线仅由 Strata 后端产生；自动刷新已降为能力探测，切回 Strata 后自动恢复。</div>';
+    } else {
+      box.hidden = true;
+      box.innerHTML = "";
+    }
+  }
+
   function renderAll() {
+    renderUnsupported();
     renderConfigs();
     renderCompare();
     renderProfileFilter();
@@ -1086,7 +1151,8 @@
     });
     var mb = $("perfMoreBtn");
     if (mb) mb.addEventListener("click", function () {
-      state.offset += state.requests.length;
+      /* 1.6 #8：offset 推进已移入 loadRequests（按本页行数），并发由
+         moreLoading 护栏拦截 */
       loadRequests(false).then(renderRequests);
     });
     var eb = $("perfExportBtn");

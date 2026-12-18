@@ -189,8 +189,86 @@ class GapModelTests(TestBase):
             stats = d.db.get_gap_stats(local_date(now))
             self.assertEqual(stats["gap_count"], 2)
             self.assertTrue(stats["possible_token_loss"])
-            self.assertAlmostEqual(stats["total_gap_seconds"], 120.0)
+            # 1.6 #6 区间交集口径：now=23:57:55，第一段 60s 全在今日；第二段
+            # 23:59:35–00:00:35 跨午夜，今日只计 25s（其余 35s 归次日）——
+            # 旧口径把整段 60s 重复记给每个相交日（墙钟双倍计时）。
+            self.assertAlmostEqual(stats["total_gap_seconds"], 85.0)
             self.assertFalse(stats["token_recoverable"])
+            # 跨夜缺口的剩余段归属次日（合计恰为一份墙钟时长）
+            nxt = d.db.get_gap_stats(local_date(now + 160))
+            self.assertEqual(nxt["gap_count"], 1)
+            self.assertAlmostEqual(nxt["total_gap_seconds"], 35.0)
+        finally:
+            d.close()
+
+
+class GapDayBoundaryTests(TestBase):
+    """1.6 #6：跨日缺口按"区间交集"归属——左闭右开、与日界求交集、重叠合并。
+
+    旧语义把整段时长加进每个相交日：23:50–00:10 记成两天各 1200s
+    （合计 2400s，真实墙钟 1200s）。新语义两日各 600s、合计恰为一份。
+    """
+
+    @staticmethod
+    def _ts(s: str) -> float:
+        return datetime.fromisoformat(s).timestamp()
+
+    def test_overnight_gap_split_by_day_intersection(self):
+        d = self.make_driver()
+        try:
+            d.db.record_gap(self._ts("2026-12-15 23:50"),
+                            self._ts("2026-12-16 00:10"),
+                            "test", "offline")
+            day1, day2 = "2026-12-15", "2026-12-16"
+            s1 = d.db.get_gap_stats(day1)
+            s2 = d.db.get_gap_stats(day2)
+            self.assertAlmostEqual(s1["total_gap_seconds"], 600.0)
+            self.assertAlmostEqual(s2["total_gap_seconds"], 600.0)
+            self.assertEqual(s1["gap_count"], 1)
+            self.assertEqual(s2["gap_count"], 1)
+            batched = d.db.get_gap_stats_by_day(day1, day2)
+            self.assertAlmostEqual(batched[day1]["total_gap_seconds"], 600.0)
+            self.assertAlmostEqual(batched[day2]["total_gap_seconds"], 600.0)
+            threadsafe = d.db.gap_stats_threadsafe(day1)
+            self.assertAlmostEqual(threadsafe["total_gap_seconds"], 600.0)
+        finally:
+            d.close()
+
+    def test_gap_ending_at_midnight_not_counted_next_day(self):
+        d = self.make_driver()
+        try:
+            d.db.record_gap(self._ts("2026-12-15 23:50"),
+                            self._ts("2026-12-16 00:00"),
+                            "test", "offline")
+            day1, day2 = "2026-12-15", "2026-12-16"
+            batched = d.db.get_gap_stats_by_day(day1, day2)
+            self.assertAlmostEqual(batched[day1]["total_gap_seconds"], 600.0)
+            # 左闭右开：恰好结束于次日 00:00 的缺口不计入次日
+            self.assertAlmostEqual(batched[day2]["total_gap_seconds"], 0.0)
+            self.assertEqual(batched[day2]["gap_count"], 0)
+            self.assertAlmostEqual(d.db.get_gap_stats(day2)["total_gap_seconds"], 0.0)
+        finally:
+            d.close()
+
+    def test_overlapping_gaps_merged_before_summing(self):
+        d = self.make_driver()
+        try:
+            d.db.record_gap(self._ts("2026-12-15 23:00"),
+                            self._ts("2026-12-15 23:50"), "test", "offline")
+            d.db.record_gap(self._ts("2026-12-15 23:30"),
+                            self._ts("2026-12-16 00:10"), "test", "offline")
+            day1, day2 = "2026-12-15", "2026-12-16"
+            s1 = d.db.get_gap_stats(day1)
+            # day1：[23:00,23:50) ∪ [23:30,24:00) = [23:00,24:00) = 3600s；
+            # 事件条数按条记（2），与"受影响天数"区分
+            self.assertAlmostEqual(s1["total_gap_seconds"], 3600.0)
+            self.assertEqual(s1["gap_count"], 2)
+            s2 = d.db.get_gap_stats(day2)
+            self.assertAlmostEqual(s2["total_gap_seconds"], 600.0)
+            self.assertEqual(s2["gap_count"], 1)
+            batched = d.db.get_gap_stats_by_day(day1, day2)
+            self.assertAlmostEqual(batched[day1]["total_gap_seconds"], 3600.0)
+            self.assertAlmostEqual(batched[day2]["total_gap_seconds"], 600.0)
         finally:
             d.close()
 

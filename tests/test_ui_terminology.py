@@ -623,6 +623,43 @@ class Phase4Batch1ContractTests(unittest.TestCase):
             self.settings)
 
 
+class Issue3PollHotApplyContractTests(unittest.TestCase):
+    """1.6 #3 回归防护：hot_failed 上报（runtime_config→settings.js Toast）+
+    strata-warm 调度器 set_interval 热更 + 采样间隔语义说明（实时读取/历史写入
+    vs 界面刷新）。静态断言（与本文件既有风格一致）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = STATIC.parent
+        cls.rt = (cls.root / "runtime_config.py").read_text(encoding="utf-8")
+        cls.strata = (cls.root / "strata_collector.py").read_text(encoding="utf-8")
+        cls.settings = (STATIC / "js" / "settings.js").read_text(encoding="utf-8")
+        cls.index = (STATIC / "index.html").read_text(encoding="utf-8")
+
+    def test_hot_failed_reported_in_contract(self):
+        # 1.6 #3：hot_failed 进入响应契约；订阅者循环收集异常但不中止提交
+        self.assertIn('"hot_failed": hot_failed', self.rt)
+        self.assertIn('hot_failed.append({"subscriber": type(sub).__name__,', self.rt)
+
+    def test_strata_warm_scheduler_hot_interval(self):
+        # 1.6 #3：apply_config_update 对运行中 strata-warm set_interval 热更；
+        # 仅值变化才重锚（同值不推后 deadline）
+        self.assertIn('.get("strata-warm")', self.strata)
+        self.assertIn("if warm is not None and warm[0].interval != self.interval:", self.strata)
+        self.assertIn("warm[0].set_interval(self.interval)", self.strata)
+
+    def test_toast_surfaces_hot_failed(self):
+        # 1.6 #3：Toast 在部分失败时不得声称"全部生效"——组件名单 + 降级 warn
+        self.assertIn("var hotFailed = data.hot_failed || [];", self.settings)
+        self.assertIn("个组件热生效失败（配置已保存，重启后生效）", self.settings)
+        self.assertIn('(restartCount > 0 || hotFailed.length > 0) ? "warn" : "ok"', self.settings)
+
+    def test_poll_interval_desc_distinguishes_three_planes(self):
+        # 1.6 #3：采样间隔说明区分实时读取/历史写入（同轮同频）vs 界面刷新（前端轮询）
+        self.assertIn("同一轮内同时驱动实时采样读取与热历史落库", self.index)
+        self.assertIn("界面刷新频率由「界面刷新间隔」决定，不受此项影响", self.index)
+
+
 class Phase4Batch4ContractTests(unittest.TestCase):
     """1.5.0 阶段四批4回归防护：B6 MTP 位置同窗 / B8 多日能耗趋势 /
     B10 MTP 周月粒度 / B14 位置空态文案 / B16 导出入口存在性 /
@@ -773,6 +810,38 @@ class Phase5Batch5ContractTests(unittest.TestCase):
         self.assertNotIn('@app.get("/api/strata/uptime")', self.server)
         self.assertNotIn('@app.get("/api/range-stats")', self.server)
         self.assertIn("await asyncio.sleep(60.0)", self.server)
+
+
+class Issue7PerfCapabilityContractTests(unittest.TestCase):
+    """1.6 #7：perf 端点能力状态 + 前端横幅/轮询裁剪（静态契约）。
+
+    llama.cpp 模式（MetricsCollector 无 server_id）下六个 perf 端点
+    不得 500：后端统一 _perf_source() 判能力，前端无能力时只探测
+    configs（自愈）并在页顶解释原因——与"请求失败""筛选为空"区分。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = (ROOT / "server.py").read_text(encoding="utf-8")
+        cls.js = (STATIC / "js" / "perf.js").read_text(encoding="utf-8")
+        cls.html = (STATIC / "index.html").read_text(encoding="utf-8")
+
+    def test_server_capability_helper_and_guards(self):
+        self.assertIn("def _perf_source()", self.server)
+        self.assertIn('"request_level": True', self.server)
+        self.assertIn('"request_level": False', self.server)
+        # 六个端点（configs/requests/csv/stats/config-events/config-diff）
+        # 都有无身份守卫；docstring 均标注 1.6 #7
+        self.assertGreaterEqual(self.server.count("if server_id is None:"), 6)
+        self.assertGreaterEqual(self.server.count("1.6 #7"), 6)
+
+    def test_frontend_capability_banner_and_probe_only(self):
+        self.assertIn("state.unsupported", self.js)
+        self.assertIn("request_level === false", self.js)
+        self.assertIn("function renderUnsupported()", self.js)
+        self.assertIn('id="perfUnsupported"', self.html)
+        # 无能力时手动/自动刷新都只发 configs 探测（两处裁剪）
+        self.assertGreaterEqual(self.js.count("state.unsupported ? [loadConfigs()]"), 2)
 
 
 if __name__ == "__main__":

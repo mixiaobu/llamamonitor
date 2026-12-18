@@ -115,6 +115,62 @@ class StrataCollectorTestBase(unittest.TestCase):
         return asyncio.run(self.collector.collect_once())
 
 
+class PerfIdentitySwitchTests(StrataCollectorTestBase):
+    """1.6 #4：服务身份切换后重建 perf 归属基线（同指纹不得跨库混算）。
+
+    根因：apply_config_update 只换 server_id，_perf_last_fp/_perf_last_pid/
+    _perf_event_seen/_perf_queue 不重置——新服务与旧服务同指纹时被误判
+    "配置未变"，不建档案、不发 startup 事件，新请求全部落 profile_id=null。
+    """
+
+    def _sample(self, spec=2, at=None, rid=None):
+        return {"engine": {"model": "example", "kv": "int8", "spec": spec,
+                           "context": 1048576},
+                "requests": [] if rid is None else
+                [{"id": rid, "time": at, "duration_s": 1, "output_tokens": 90}]}
+
+    def _switch(self, port=9092):
+        cfg = make_config(url=f"http://127.0.0.1:{port}", poll_interval=2.0)
+        cfg.llama_server.provider = "strata"
+        self.collector.apply_config_update(cfg, ["llama_server.url"])
+
+    def test_server_switch_rebuilds_perf_baseline(self):
+        t = self.clock.now()
+        self.collector._persist_perf(self._sample(2), t)
+        old_sid = self.collector.server_id
+        self._switch()
+        self.assertNotEqual(old_sid, self.collector.server_id)
+        # 新服务首观测：同指纹必须建出自己的档案 + startup 事件
+        self.collector._persist_perf(self._sample(2), t + 10)
+        self.collector._persist_perf(self._sample(2, t + 11, "r1"), t + 15)
+        profiles = self.db.list_perf_configs(self.collector.server_id)
+        self.assertEqual(len(profiles), 1, "新服务必须有自己的档案")
+        rows = self.db.get_perf_requests(self.collector.server_id, None, None, 10)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["profile_id"], profiles[0]["id"])
+        events = self.db.get_perf_config_events(self.collector.server_id)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["source"], "startup")
+        # 旧服务的档案原封不动（first_seen 不被新观测推后）
+        old_profiles = self.db.list_perf_configs(old_sid)
+        self.assertEqual(len(old_profiles), 1)
+        self.assertAlmostEqual(old_profiles[0]["first_seen"], t)
+
+    def test_late_response_before_switch_stays_unknown(self):
+        t = self.clock.now()
+        self.collector._persist_perf(self._sample(2), t)
+        self._switch()
+        self.collector._persist_perf(self._sample(2), t + 10)  # 新档案 first_seen=t+10
+        # 旧响应晚到：请求开始于切换前（t+5）、落库在切换后——新服务上
+        # 没有任何证据，必须标 unknown（None），不得错归旧档案
+        self.collector._persist_perf(self._sample(2, t + 5, "old1"), t + 12)
+        rows = self.db.get_perf_requests(self.collector.server_id, None, None, 10)
+        self.assertEqual(len(rows), 1)
+        self.assertIsNone(
+            rows[0]["profile_id"],
+            "新服务上无证据的请求应标为未知，而不是归到旧档案")
+
+
 class PersistenceTests(StrataCollectorTestBase):
     def test_baseline_first_round_writes_state(self):
         snap = self.run_round()

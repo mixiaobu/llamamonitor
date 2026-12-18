@@ -267,6 +267,8 @@
     // 1.5.0 阶段二：perf.retention_days（后端校验同范围 1~3650 天）
     { id: "setPerfRetention", check: function (v) { if (v < 1 || v > 3650) return "范围 1~3650 天"; return ""; } },
     { id: "setGpuPoll", check: function (v) { if (v < 1 || v > 3600) return "范围 1~3600 秒"; return ""; } },
+    // 1.6 #5：gpu.history_interval_seconds（后端校验同范围 1~3600，config.py）
+    { id: "setGpuHistory", check: function (v) { if (v < 1 || v > 3600) return "范围 1~3600 秒"; return ""; } },
     { id: "setGpuRetention", check: function (v) { if (v < 1 || v > 8760) return "范围 1~8760 小时"; return ""; } },
     { id: "setRefreshInterval", check: function (v) { if (v < 1 || v > 3600) return "范围 1~3600 秒"; return ""; } },
     { id: "setSysPoll", check: function (v) { if (v < 1 || v > 3600) return "范围 1~3600 秒"; return ""; } },
@@ -336,9 +338,9 @@
   /* ================= 依赖项启停（§101/§126-§129/§151/§205/§207） ================= */
 
   function applyFieldDependencyStates() {
-    // GPU：关闭 -> 采样间隔/历史保留/选择 disabled
+    // GPU：关闭 -> 采样间隔/落库间隔/历史保留/选择 disabled（1.6 #5：补 setGpuHistory）
     var gpuOff = !$("setGpuEnabled").checked;
-    ["setGpuPoll", "setGpuRetention"].forEach(function (id) {
+    ["setGpuPoll", "setGpuHistory", "setGpuRetention"].forEach(function (id) {
       var el = $(id);
       el.disabled = gpuOff || remoteMode;
       var sfx = el.closest(".input-suffix");
@@ -445,16 +447,27 @@
     try {
       var data = await api.put("/api/config", readForm());
       if (data && data.success) {
+        // 1.6 #5：API Key 只写不回显（空 = 保持现值，见 PUT /api/config 语义）——
+        // 保存成功后清空输入框，明文密钥不滞留表单；是否已设置看 placeholder
+        var akEl = $("setApiKey");
+        if (akEl) akEl.value = "";
         initialConfig = readForm();
         settingsDirty = false;
         // §50/§51 + 1.5.0 阶段二：Toast 按生效方式区分——
         // hot_applied/frontend_applied 即时生效；restart_fields 需重启。
+        // 1.6 #3：hot_failed（订阅者通知异常）必须 surfaced——配置已落盘但
+        // 该组件运行时未切换，不得声称"全部生效"（降级 warn + 组件名单）。
         var hotCount = (data.hot_applied || []).length + (data.frontend_applied || []).length;
         var restartCount = (data.restart_fields || (data.restart_required ? data.changed : []) || []).length;
+        var hotFailed = data.hot_failed || [];
         var msg = "设置已保存";
         if (hotCount > 0) msg += "，" + hotCount + " 项更改已即时生效";
         if (restartCount > 0) msg += "，" + restartCount + " 项更改将在重启 TokenMonitor 后生效";
-        ui.toast(msg + "。", restartCount > 0 ? "warn" : "ok");
+        if (hotFailed.length > 0) {
+          msg += "，" + hotFailed.length + " 个组件热生效失败（配置已保存，重启后生效）："
+               + hotFailed.map(function (f) { return f.subscriber; }).join("、");
+        }
+        ui.toast(msg + "。", (restartCount > 0 || hotFailed.length > 0) ? "warn" : "ok");
         // 1.5.0 阶段三（配置热生效联动）：保存成功后重读 /api/config，把
         // ui.refresh_interval_seconds / collector.poll_interval_seconds 热应用
         // 到轮询器与新鲜度阈值（免刷新页面；失败静默保留旧值）。
@@ -499,7 +512,7 @@
      data/database、application/web），必须用此映射而非直接比较分类名。
      数值/文本字段 k 为组内键；特殊字段（主题/范围/勾选/地址）用 resolveFieldValue。 */
   var SECTION_FIELDS = {
-    server: { setServerUrl: { g: "llama_server", k: "url" }, setMetricsPath: { g: "llama_server", k: "metrics_path" }, setTimeoutSec: { g: "llama_server", k: "timeout_seconds" } },
+    server: { setServerUrl: { g: "llama_server", k: "url" }, setMetricsPath: { g: "llama_server", k: "metrics_path" }, setTimeoutSec: { g: "llama_server", k: "timeout_seconds" }, setProvider: { g: "llama_server", k: "provider" }, setApiKey: { g: "llama_server", k: "api_key" } },
     collector: { setPollInterval: { g: "collector", k: "poll_interval_seconds" }, setLiveRetention: { g: "collector", k: "live_retention_hours" }, setPerfRetention: { g: "perf", k: "retention_days" } },
     appearance: { setRefreshInterval: { g: "ui", k: "refresh_interval_seconds" }, setDefaultRange: { g: "ui", k: "daily_default_days" }, setTheme: { g: "ui", k: "theme" } },
     gpu: { setGpuEnabled: { g: "gpu", k: "enabled" }, setGpuPoll: { g: "gpu", k: "poll_interval_seconds" }, setGpuHistory: { g: "gpu", k: "history_interval_seconds" }, setGpuRetention: { g: "gpu", k: "history_retention_hours" } },
@@ -1480,8 +1493,9 @@
 
     // 表单输入 -> dirty + 验证
     var formIds = [
-      "setServerUrl", "setMetricsPath", "setTimeoutSec", "setPollInterval", "setLiveRetention",
-      "setGpuEnabled", "setGpuPoll", "setGpuRetention",
+      "setServerUrl", "setMetricsPath", "setTimeoutSec", "setProvider", "setApiKey",
+      "setPollInterval", "setLiveRetention", "setPerfRetention",
+      "setGpuEnabled", "setGpuPoll", "setGpuHistory", "setGpuRetention",
       "setRefreshInterval", "setDefaultRange", "setTheme", "setWebPort",
       "setDbPath", "setWal", "setLogLevel", "setMaxLogSize", "setLogBackupCount",
       "setBackupAuto", "setBackupInterval", "setBackupKeep",

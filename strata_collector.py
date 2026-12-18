@@ -495,8 +495,27 @@ class StrataCollector:
         self.api_key = getattr(new_cfg.llama_server, "api_key", "") or ""
         self.timeout = new_cfg.llama_server.timeout_seconds
         self.interval = new_cfg.collector.poll_interval_seconds
+        old_server_id = self.server_id
         self.server_id = server_identity(new_cfg.llama_server.url)
         self._gaps.interval = self.interval
+        # 1.6 #4：服务身份切换后重建 perf 归属基线——新身份获得全新档案/计数器。
+        # 否则新服务与旧服务同指纹时 _perf_last_fp 误判"配置未变"，不建档案、
+        # 不发 startup 事件，新请求全部落 profile_id=null（归属丢失/跨库混算）。
+        # _perf_backfill_running 不重置：旧补采任务若仍在跑，重置会让两个补采
+        # 并发；旧任务结束自然置回 False，新身份首落库轮即触发全量重归属。
+        if self.server_id != old_server_id:
+            self._perf_last_fp = None       # 新身份首观测重建档 + startup 事件
+            self._perf_last_pid = None
+            self._perf_event_seen = False   # 新身份尚未发过 startup 事件
+            self._perf_queue.clear()        # 旧请求 id 不污染新服务的排队推断
+        # 1.6 #3：poll_interval 热应用到运行中的 strata-warm 调度器——set_interval
+        # 唤醒旧等待，run 循环顶重锚 deadline=now+interval 且不补跑轮（长→短改动后
+        # 首轮延时=新周期，而非旧周期）。strata-warm 是唯一跟随 poll_interval 的
+        # 调度器（HOT/TELEMETRY/COLD 均固定间隔）；run() 未启动时 _scheds 为空，
+        # 跳过（首轮 deadline 自然取新值）。
+        warm = getattr(self, "_scheds", {}).get("strata-warm")
+        if warm is not None and warm[0].interval != self.interval:
+            warm[0].set_interval(self.interval)
 
     def shutdown(self) -> None:
         if getattr(self, "_shutdown_done", False):

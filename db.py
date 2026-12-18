@@ -1659,15 +1659,72 @@ class Database:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    @staticmethod
+    def _gap_overlap_stats(spans, win_start: float, win_end: float) -> dict:
+        """
+        1.6 #6：一批缺口区间 [(start_ts, end_ts, possible_token_loss,
+        token_recoverable), ...] 在 [win_start, win_end) 窗口（左闭右开）内的
+        交集统计。
+
+        旧语义（≤1.5.x）把每条缺口的完整时长加进每个相交日：一条
+        23:50–00:10 的缺口被记成两天各 1200s（两日合计 2400s，真实墙钟
+        只有 1200s），重叠缺口还会把共享段重复计数。新语义：
+        - 每段先夹取到窗口（左闭右开）：hi <= lo 即无交集，跳过——恰好
+          结束于窗口边界的缺口不计入下一窗口；
+        - total_gap_seconds = 夹取后区间的并集（排序合并重叠段再求和），
+          重叠缺口不重复计时；
+        - gap_count = 与窗口有交集的事件条数（与"受影响天数"区分：同一条
+          跨日缺口在两天各记 1 条事件，但两天秒数合计恰为一份墙钟时长）；
+        - possible_token_loss / token_recoverable 与旧版同口径：任一事件
+          有损失 / 任一事件不可恢复。
+        """
+        count = 0
+        any_ptl = False
+        all_trec = True
+        clipped: list[tuple[float, float]] = []
+        for gs, ge, ptl, trec in spans:
+            lo = gs if gs > win_start else win_start
+            hi = ge if ge < win_end else win_end
+            if hi <= lo:
+                continue  # 无交集（左闭右开：恰好触界不计）
+            count += 1
+            clipped.append((lo, hi))
+            if ptl:
+                any_ptl = True
+            if not trec:
+                all_trec = False
+        union = 0.0
+        clipped.sort()
+        cur_lo = cur_hi = None
+        for lo, hi in clipped:
+            if cur_hi is None:
+                cur_lo, cur_hi = lo, hi
+            elif lo <= cur_hi:  # 重叠或相接：合并（相接=左闭右开无空隙）
+                if hi > cur_hi:
+                    cur_hi = hi
+            else:
+                union += cur_hi - cur_lo
+                cur_lo, cur_hi = lo, hi
+        if cur_hi is not None:
+            union += cur_hi - cur_lo
+        return {
+            "gap_count": count,
+            "possible_token_loss": any_ptl,
+            "total_gap_seconds": union,
+            "token_recoverable": all_trec,
+        }
+
     def get_gap_stats(self, date: str, start_ts: float | None = None) -> dict:
         """
         某自然日的缺口统计：gap_count / possible_token_loss(是否存在) /
         total_gap_seconds / token_recoverable(是否全部可恢复)。
 
-        AUDIT-1.1.1 PERF-1111-004：改用单条 SQL 聚合（COUNT/SUM/MAX/MIN），
-        不再拉取最多 10 万行 Python 物化——data_gaps 永久保留，长期运行后
-        原实现每轮轮询 O(n) 全表扫描。日期边界与 get_gaps(date=) 同一口径
-        （本地 00:00，DST 安全）。
+        AUDIT-1.1.1 PERF-1111-004：曾用单条 SQL 聚合避免 Python 物化。
+        1.6 #6：聚合口径改为"区间交集"——每条缺口夹取到
+        [eff_start, 次日00:00)（左闭右开）后参与统计，total_gap_seconds
+        取并集（重叠合并），不再把整段时长重复记给每个相交日；
+        见 _gap_overlap_stats。日期边界与 get_gaps(date=) 同一口径
+        （本地 00:00，DST 安全）。缺口是稀疏事件，拉相交行有界。
 
         Round-5：start_ts 可选——把统计窗口从"整个自然日"收窄到
         [start_ts, 次日00:00)（供完整性趋势的小时桶按真实窗口计算缺口，
@@ -1678,29 +1735,26 @@ class Database:
         end_day = (start_dt + timedelta(days=1)).timestamp()
         eff_start = float(start_ts) if start_ts is not None else start_day
         conn = self._connect()
-        row = conn.execute(
-            "SELECT COUNT(*), COALESCE(SUM(duration_seconds), 0), "
-            "COALESCE(MAX(possible_token_loss), 0), COALESCE(MIN(token_recoverable), 1) "
-            "FROM data_gaps WHERE start_timestamp < ? AND end_timestamp >= ?",
+        rows = conn.execute(
+            "SELECT start_timestamp, end_timestamp, possible_token_loss, "
+            "token_recoverable FROM data_gaps "
+            "WHERE start_timestamp < ? AND end_timestamp > ?",
             (end_day, eff_start),
-        ).fetchone()
-        return {
-            "gap_count": row[0],
-            "possible_token_loss": bool(row[2]),
-            "total_gap_seconds": row[1] or 0.0,
-            "token_recoverable": bool(row[3]),
-        }
+        ).fetchall()
+        return self._gap_overlap_stats(
+            [(r[0], r[1], r[2], r[3]) for r in rows], eff_start, end_day)
 
     def get_gap_stats_by_day(self, start_date: str, end_date: str) -> dict[str, dict]:
         """
         1.5.0 D1：多自然日缺口统计批量版——一条 SQL 取与 [start_date, end_date]
         窗口相交的全部缺口，Python 按自然日归属。
 
-        归属规则与逐日 get_gap_stats(start_ts=None) 完全一致：缺口 [gs, ge] 计入
-        所有满足 start(D) <= ge 且 gs < end(D) 的自然日 D（DST 安全日界），即
-        D ∈ [local_date(gs), local_date(ge)]；无缺口日填零值（与逐日查询的
-        COALESCE 语义一致）。/api/daily、/api/usage-summary 由「逐日全表聚合」
-        改为整窗一次调用。
+        1.6 #6：归属口径升级为 _gap_overlap_stats——每条缺口按各自然日的
+        [00:00, 次日00:00)（左闭右开）夹取后参与统计（重叠合并），与逐日
+        get_gap_stats(start_ts=None) 完全一致；无缺口日填零值。缺口按
+        local_date(gs)..local_date(ge) 分桶（夹窗口），恰触日界的区段被
+        helper 的 hi<=lo 自然跳过。/api/daily、/api/usage-summary 由
+        「逐日全表聚合」改为整窗一次调用。
         """
         start_dt = datetime.strptime(start_date, "%Y-%m-%d")
         end_dt = datetime.strptime(end_date, "%Y-%m-%d")
@@ -1708,9 +1762,9 @@ class Database:
         end_day = (end_dt + timedelta(days=1)).timestamp()
         conn = self._connect()
         rows = conn.execute(
-            "SELECT start_timestamp, end_timestamp, duration_seconds, "
-            "possible_token_loss, token_recoverable FROM data_gaps "
-            "WHERE start_timestamp < ? AND end_timestamp >= ?",
+            "SELECT start_timestamp, end_timestamp, possible_token_loss, "
+            "token_recoverable FROM data_gaps "
+            "WHERE start_timestamp < ? AND end_timestamp > ?",
             (end_day, start_day),
         ).fetchall()
         stats: dict[str, dict] = {}
@@ -1723,31 +1777,31 @@ class Database:
                 "token_recoverable": True,
             }
             cur += timedelta(days=1)
+        buckets: dict[str, list] = {}
         for r in rows:
-            gs, ge, dur, ptl, trec = r[0], r[1], r[2], r[3], r[4]
-            first_d = local_date(gs)
-            last_d = local_date(ge)
+            first_d = local_date(r[0])
+            last_d = local_date(r[1])
             if last_d < start_date or first_d > end_date:
                 continue
             key = first_d if first_d > start_date else start_date
             end_key = last_d if last_d < end_date else end_date
             while key <= end_key:
-                e = stats[key]
-                e["gap_count"] += 1
-                e["total_gap_seconds"] += float(dur or 0.0)
-                if ptl:
-                    e["possible_token_loss"] = True
-                if not trec:
-                    e["token_recoverable"] = False
+                buckets.setdefault(key, []).append((r[0], r[1], r[2], r[3]))
                 key = (datetime.strptime(key, "%Y-%m-%d")
                        + timedelta(days=1)).strftime("%Y-%m-%d")
+        for day, spans in buckets.items():
+            day_dt = datetime.strptime(day, "%Y-%m-%d")
+            stats[day] = self._gap_overlap_stats(
+                spans, day_dt.timestamp(),
+                (day_dt + timedelta(days=1)).timestamp())
         return stats
 
     def gap_stats_threadsafe(self, date: str) -> dict:
         """
         AUDIT-1.1.1 PERF-1111-013：线程安全的 get_gap_stats（供 CSV 导出经
         asyncio.to_thread 逐行调用，不跨线程复用主连接）。与 get_gap_stats 同
-        边界约定（DST-safe end_day）；独立连接 + 只读，WAL 下读到一致快照。
+        边界约定（DST-safe end_day）；1.6 #6 起同用"区间交集"口径
+        （_gap_overlap_stats）；独立连接 + 只读，WAL 下读到一致快照。
         """
         from datetime import datetime as _dt
         start_dt = _dt.strptime(date, "%Y-%m-%d")
@@ -1755,23 +1809,19 @@ class Database:
         end_day = (start_dt + timedelta(days=1)).timestamp()
         conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_MS / 1000.0)
         try:
-            row = conn.execute(
-                "SELECT COUNT(*), COALESCE(SUM(duration_seconds), 0), "
-                "COALESCE(MAX(possible_token_loss), 0), COALESCE(MIN(token_recoverable), 1) "
-                "FROM data_gaps WHERE start_timestamp < ? AND end_timestamp >= ?",
+            rows = conn.execute(
+                "SELECT start_timestamp, end_timestamp, possible_token_loss, "
+                "token_recoverable FROM data_gaps "
+                "WHERE start_timestamp < ? AND end_timestamp > ?",
                 (end_day, start_day),
-            ).fetchone()
+            ).fetchall()
         except sqlite3.DatabaseError:
             return {"gap_count": 0, "possible_token_loss": False,
                     "total_gap_seconds": 0.0, "token_recoverable": True}
         finally:
             conn.close()
-        return {
-            "gap_count": row[0],
-            "possible_token_loss": bool(row[2]),
-            "total_gap_seconds": row[1] or 0.0,
-            "token_recoverable": bool(row[3]),
-        }
+        return self._gap_overlap_stats(
+            [(r[0], r[1], r[2], r[3]) for r in rows], start_day, end_day)
 
     def get_gap_totals(self) -> tuple[int, bool]:
         """
@@ -2803,7 +2853,9 @@ class Database:
         clause = (" WHERE " + " AND ".join(where)) if where else ""
         rows = conn.execute(
             "SELECT * FROM perf_requests" + clause +
-            " ORDER BY start_ts DESC LIMIT ? OFFSET ?",
+            # 1.6 #8：start_ts 相同（同秒并发完成）时以自增 id 作第二排序，
+            # 保证 OFFSET 分页稳定——否则翻页可能跳行/重复
+            " ORDER BY start_ts DESC, id DESC LIMIT ? OFFSET ?",
             (*args, limit, offset)).fetchall()
         return [dict(r) for r in rows]
 

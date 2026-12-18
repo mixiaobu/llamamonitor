@@ -2271,10 +2271,38 @@ def build_app(
 
     # ---------- 1.4.0：性能参数追踪（配置档案 + 请求级长期历史）----------
 
+    def _perf_source() -> tuple[str | None, dict]:
+        """
+        1.6 #7：perf 端点统一的服务身份与能力判断。
+
+        strata collector 有 server_id（请求级数据由 Strata 采集产生）；其它
+        后端（llama.cpp 的 MetricsCollector）没有该属性——旧代码直接
+        `collector.server_id`，这些模式下六个端点全部 AttributeError→500。
+        现在统一返回 (server_id, capability)：server_id=None 且请求未显式
+        指定 server= 时，端点返回 200+空数据+capability（不是错误），前端
+        据此停无效轮询并说明原因；显式 server= 仍按该身份查库（既有
+        Strata 历史可按来源查看，避免与当前后端混算）。
+        """
+        sid = getattr(collector, "server_id", None)
+        if sid:
+            return sid, {"request_level": True, "reason": None}
+        return None, {
+            "request_level": False,
+            "reason": ("当前后端（llama.cpp 直采）不提供请求级历史："
+                       "配置档案/请求列表/统计/配置时间线仅由 Strata 后端产生"),
+        }
+
     @app.get("/api/perf/configs")
     async def api_perf_configs(server: str | None = None) -> dict:
-        """配置档案列表（first_seen 升序 = 变更历史顺序；config 已解析）。"""
-        server_id = server or collector.server_id
+        """配置档案列表（first_seen 升序 = 变更历史顺序；config 已解析）。
+
+        1.6 #7：无请求级能力且未显式 server= 时返回 200+空列表+capability
+        （不是 500）；显式 server= 仍按该身份查库（既有 Strata 历史按来源查看）。
+        """
+        sid, capability = _perf_source()
+        server_id = server or sid
+        if server_id is None:
+            return {"server_id": None, "configs": [], "capability": capability}
         out = []
         for r in db.list_perf_configs(server_id):
             try:
@@ -2284,7 +2312,8 @@ def build_app(
             row = dict(r)
             row["config"] = cfg
             out.append(row)
-        return {"server_id": server_id, "configs": out}
+        return {"server_id": server_id, "configs": out,
+                "capability": capability}
 
     @app.put(
         "/api/perf/configs/{profile_id}/meta",
@@ -2346,8 +2375,10 @@ def build_app(
 
         1.4.2 §5：新增 finish（精确匹配结束原因）、instance_id（实例）、
         reuse（请求类型：fresh=无缓存复用 / reused=有缓存复用）筛选。
+        1.6 #7：无请求级能力且未显式 server= 时返回 200+空列表+capability。
         """
-        server_id = server or collector.server_id
+        sid, capability = _perf_source()
+        server_id = server or sid
         try:
             limit = max(1, min(int(limit), 5000))
             offset = max(0, int(offset))
@@ -2359,6 +2390,10 @@ def build_app(
                 pid = int(profile_id)
             except (TypeError, ValueError):
                 raise HTTPException(status_code=422, detail="profile_id 无效")
+        if server_id is None:
+            return {"server_id": None, "total": 0, "limit": limit,
+                    "offset": offset, "requests": [],
+                    "capability": capability}
         rows = db.get_perf_requests(
             server_id, start, end, limit, offset, profile_id=pid,
             finish=finish or None, instance_id=instance_id or None,
@@ -2373,6 +2408,7 @@ def build_app(
             "limit": limit,
             "offset": offset,
             "requests": rows,
+            "capability": capability,
         }
 
     @app.get("/api/perf/requests.csv")
@@ -2391,9 +2427,11 @@ def build_app(
         - 与 /api/perf/requests 相同的 server/窗口/配置档案筛选，但**不分页**
           （导出全部匹配行；上限 50000 行防御性截断）；
         - 时间列输出 ISO-8601 本地时间（与页面一致），另附 epoch 秒原始值；
-        - 只含指标数据，绝不含请求正文/回答/思考内容（表里本来就没有）。
+        - 只含指标数据，绝不含请求正文/回答/思考内容（表里本来就没有）；
+        - 1.6 #7：无请求级能力且未显式 server= 时导出仅表头的空 CSV（200）。
         """
-        server_id = server or collector.server_id
+        sid, _capability = _perf_source()
+        server_id = server or sid
         pid: int | None = None
         if profile_id not in (None, ""):
             try:
@@ -2402,18 +2440,21 @@ def build_app(
                 raise HTTPException(status_code=422, detail="profile_id 无效")
         # 与 daily.csv 相同模式：DB 读在事件循环线程（快），CSV 构建放 to_thread
         # （to_thread 工作线程里再用 sqlite 连接会触发 check_same_thread）。
-        rows = db.get_perf_requests(
-            server_id, start, end, 50000, 0, pid,
-            finish=finish or None, instance_id=instance_id or None,
-            reuse=reuse or None)
-        # 配置档案 id -> 名称（导出里带上人类可读名，未知档案留空）
-        names: dict[int, str] = {}
-        try:
-            for c in db.list_perf_configs(server_id):
-                if c.get("id") is not None:
-                    names[int(c["id"])] = c.get("name") or ""
-        except Exception:
-            logger.warning("perf CSV: 读取配置档案名称失败（不影响导出）", exc_info=True)
+        if server_id is None:
+            rows, names = [], {}
+        else:
+            rows = db.get_perf_requests(
+                server_id, start, end, 50000, 0, pid,
+                finish=finish or None, instance_id=instance_id or None,
+                reuse=reuse or None)
+            # 配置档案 id -> 名称（导出里带上人类可读名，未知档案留空）
+            names = {}
+            try:
+                for c in db.list_perf_configs(server_id):
+                    if c.get("id") is not None:
+                        names[int(c["id"])] = c.get("name") or ""
+            except Exception:
+                logger.warning("perf CSV: 读取配置档案名称失败（不影响导出）", exc_info=True)
         body = await asyncio.to_thread(_build_perf_csv_body, rows, names)
         filename = "TokenMonitor_perf_requests_" + time.strftime("%Y%m%d_%H%M%S") + ".csv"
         logger.info("Perf CSV exported: %s (%d rows)", filename, len(rows))
@@ -2438,6 +2479,7 @@ def build_app(
         start: float | None = None,
         end: float | None = None,
         profile_id: str | None = None,
+        baseline_id: str | None = None,
         finish: str | None = None,
         instance_id: str | None = None,
         reuse: str | None = None,
@@ -2452,19 +2494,40 @@ def build_app(
         - 1.4.2 §5：选定配置档案时返回 **同窗对比基线** baseline——同一时间窗、
           同筛选（finish/instance_id/reuse）、不限配置档案的全量统计；未选档案
           时 baseline=null（自己和自己比没有意义）；
-        - 纯聚合计算放 to_thread，不阻塞事件循环，也不影响 1s 采集。
+        - 1.6 #9：baseline_id 显式指定基线档案——同窗同筛选、仅该档案的统计
+          （优先于 1.4.2 的"不限档案"回退）；无效值 422；
+        - 纯聚合计算放 to_thread，不阻塞事件循环，也不影响 1s 采集；
+        - 1.6 #7：无请求级能力且未显式 server= 时返回 200+空统计+capability
+          （compute_stats([]) 本就是 Strata 无数据的合法路径；不写缓存）。
         """
-        server_id = server or collector.server_id
+        sid, capability = _perf_source()
+        server_id = server or sid
         pid: int | None = None
         if profile_id not in (None, ""):
             try:
                 pid = int(profile_id)
             except (TypeError, ValueError):
                 raise HTTPException(status_code=422, detail="profile_id 无效")
+        # 1.6 #9：baseline_id 显式基线档案——同窗同筛选、仅该档案；无效值 422
+        bid: int | None = None
+        if baseline_id not in (None, ""):
+            try:
+                bid = int(baseline_id)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=422, detail="baseline_id 无效")
         f_kw = dict(finish=finish or None, instance_id=instance_id or None,
                     reuse=reuse or None)
+        if server_id is None:
+            return {
+                "server_id": None,
+                "window": {"start": start, "end": end},
+                "truncated": False,
+                "stats": strata_perf.compute_stats([]),
+                "baseline": None,
+                "capability": capability,
+            }
         # D4 缓存查找：参数 + 写版本 + TTL 三条件同时满足才命中
-        cache_key = (server_id, start, end, pid,
+        cache_key = (server_id, start, end, pid, bid,
                      f_kw["finish"], f_kw["instance_id"], f_kw["reuse"])
         version = getattr(db, "_perf_write_version", 0)
         hit = _perf_stats_cache.get(cache_key)
@@ -2476,9 +2539,14 @@ def build_app(
         rows = db.get_perf_requests(server_id, start, end, 50000, 0, pid, **f_kw)
         truncated = len(rows) >= 50000
         stats = await asyncio.to_thread(strata_perf.compute_stats, rows)
-        # 同窗基线（1.4.2 §5）：同窗口同筛选、不限档案
+        # 同窗基线：1.6 #9 baseline_id 指定时仅该档案（同窗同筛选）；
+        # 否则按 1.4.2 §5——选定档案时用不限档案的全量，未选档案时 null
         baseline = None
-        if pid is not None:
+        if bid is not None:
+            base_rows = db.get_perf_requests(
+                server_id, start, end, 50000, 0, bid, **f_kw)
+            baseline = await asyncio.to_thread(strata_perf.compute_stats, base_rows)
+        elif pid is not None:
             base_rows = db.get_perf_requests(
                 server_id, start, end, 50000, 0, None, **f_kw)
             baseline = await asyncio.to_thread(strata_perf.compute_stats, base_rows)
@@ -2511,14 +2579,19 @@ def build_app(
         """1.4.2 §5：配置事件时间线（startup/poll/reconnect/backfill 观测）。
 
         ts 倒序；source 标明观测来源；request_count 为 backfill 轮拉取条数。
+        1.6 #7：无请求级能力且未显式 server= 时返回 200+空列表+capability。
         """
-        server_id = server or collector.server_id
+        sid, capability = _perf_source()
+        server_id = server or sid
         try:
             limit = max(1, min(int(limit), 5000))
         except (TypeError, ValueError):
             limit = 500
+        if server_id is None:
+            return {"server_id": None, "events": [], "capability": capability}
         events = db.get_perf_config_events(server_id, limit)
-        return {"server_id": server_id, "events": events}
+        return {"server_id": server_id, "events": events,
+                "capability": capability}
 
     @app.get("/api/perf/config-diff")
     async def api_perf_config_diff(server: str | None = None,
@@ -2528,12 +2601,17 @@ def build_app(
         """1.5.1 #1：旧数据只读差异清单——每条已存请求的 profile_id 与
         "事件时间线优先"重算结果对比，不改写任何表。uncertain=True 的行
         无任何事件/档案证据，保留原 profile_id 并标识不确定（不当作确定
-        修正）；changed=True 的行重算结果不同且确有证据。"""
-        server_id = server or collector.server_id
+        修正）；changed=True 的行重算结果不同且确有证据。
+        1.6 #7：无请求级能力且未显式 server= 时返回 200+空清单+capability。"""
+        sid, capability = _perf_source()
+        server_id = server or sid
         try:
             limit = max(1, min(int(limit), 5000))
         except (TypeError, ValueError):
             limit = 2000
+        if server_id is None:
+            return {"server_id": None, "count": 0, "changed": 0,
+                    "uncertain": 0, "diff": [], "capability": capability}
         rows = db.diff_perf_request_attribution(server_id, start, end, limit)
         return {
             "server_id": server_id,
@@ -2541,6 +2619,7 @@ def build_app(
             "changed": sum(1 for r in rows if r["changed"]),
             "uncertain": sum(1 for r in rows if r["uncertain"]),
             "diff": rows,
+            "capability": capability,
         }
 
     def _is_local_server(server_id: str) -> bool:

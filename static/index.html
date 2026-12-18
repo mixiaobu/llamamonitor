@@ -486,6 +486,7 @@
 
       
       <section class="page" id="page-performance">
+        <div id="perfUnsupported" hidden style="margin:0 0 10px"></div>
         <div class="page-header">
           <div class="ph-head">
             <h1 class="page-title">推理性能 <span class="info-tip-slot" data-tip="延迟分位数分布（TTFT / ITL / E2E）仅 Strata 后端提供（Prometheus histogram，见本页「延迟分布」段）；llama.cpp 无 histogram 导出，逐请求延迟只能用吞吐样本中的 prompt/predicted 处理时长近似（slot 侧口径）。"></span></h1>
@@ -1758,7 +1759,7 @@
             <h2>指标采集</h2>
             <p class="settings-desc">从 llama-server 采集监控指标的周期与历史保留。</p>
             <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">指标采样间隔 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">从 llama-server Metrics 读取数据的间隔（推荐 2–5 秒）。这是后台采样周期，不是页面刷新间隔。</div></div>
+              <div class="setting-info"><div class="setting-title">指标采样间隔 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">从 llama-server Metrics 读取数据的间隔（推荐 2–5 秒）。同一轮内同时驱动实时采样读取与热历史落库；界面刷新频率由「界面刷新间隔」决定，不受此项影响。</div></div>
               <div class="setting-control">
                 <div class="input-suffix">
                   <input class="input w-s" id="setPollInterval" type="number" min="1" max="3600" step="1" inputmode="numeric" aria-label="指标采样间隔秒数">

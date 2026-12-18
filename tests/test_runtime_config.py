@@ -162,6 +162,15 @@ class RuntimeConfigManagerTests(unittest.TestCase):
         # BadSub 抛异常不影响提交，GoodSub 正常收到
         self.assertTrue(result["success"])
         self.assertEqual(calls, [("good", ["collector.poll_interval_seconds"])])
+        # 1.6 #3：hot_failed 精确报告失败订阅者；全部成功路径为空列表
+        # （前端据此不得声称"全部生效"）
+        self.assertEqual(result["hot_failed"],
+                         [{"subscriber": "BadSub", "error": "boom"}])
+        good_mgr = RuntimeConfigManager(self.loaded, db=None)
+        good_mgr.add_subscriber(GoodSub())
+        ok = good_mgr.commit({"collector": {"poll_interval_seconds": 4}})
+        self.assertTrue(ok["success"])
+        self.assertEqual(ok["hot_failed"], [])
 
     def test_db_retention_linkage(self):
         db = SimpleNamespace(retention_seconds=48 * 3600.0)
@@ -242,6 +251,37 @@ class CollectorApplyConfigUpdateTests(unittest.TestCase):
         self.assertEqual(collector.server_id,
                          server_identity("http://10.0.0.5:8080"))
         self.assertEqual(collector._gaps.interval, 6)
+
+    def test_strata_poll_interval_hot_change_calls_set_interval(self):
+        # 1.6 #3：poll_interval 热改——运行中的 strata-warm 调度器经 set_interval
+        # 热更（唤醒旧等待+重锚新周期）；strata-hot 固定间隔不动；同值再提交
+        # 不重锚（deadline 不被推后）。
+        from strata_collector import StrataCollector
+
+        collector = StrataCollector(self.cfg, db=None)
+
+        class FakeWarmSched:
+            def __init__(self, interval):
+                self.interval = float(interval)
+                self.calls = []
+            def set_interval(self, v):
+                self.calls.append(float(v))
+                self.interval = float(v)
+
+        warm = FakeWarmSched(99.0)   # 与任何默认值不同：首次提交必须重锚
+        hot = FakeWarmSched(1.0)
+        collector._scheds = {"strata-warm": (warm, None), "strata-hot": (hot, None)}
+        mgr = RuntimeConfigManager(self.loaded, db=None)
+        mgr.add_subscriber(collector)
+
+        result = mgr.commit({"collector": {"poll_interval_seconds": 3}})
+        self.assertTrue(result["success"])
+        self.assertEqual(warm.calls, [3.0])
+        self.assertEqual(hot.calls, [])
+
+        again = mgr.commit({"collector": {"poll_interval_seconds": 3}})
+        self.assertTrue(again["success"])
+        self.assertEqual(warm.calls, [3.0])   # 同值不重锚
 
 
 if __name__ == "__main__":

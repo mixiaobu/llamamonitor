@@ -26,7 +26,7 @@ from fastapi.testclient import TestClient
 from clock import FakeClock
 from configutil import make_config, make_loaded
 from db import Database
-from server import build_app
+from server import build_app, build_collector
 from strata_collector import StrataCollector
 from strata_perf import (
     _num,
@@ -629,6 +629,112 @@ class TestPerfDb(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # 4. API 层
 # ---------------------------------------------------------------------------
+
+class TestPerfCapability16(unittest.TestCase):
+    """1.6 #7：llama.cpp 后端无请求级能力时，perf 端点 200+能力状态（不 500）。
+
+    根因：MetricsCollector 没有 server_id 属性，旧代码直接
+    `collector.server_id` → 六端点全部 AttributeError→500。现在统一走
+    server._perf_source()：无身份且未显式 server= → 200+空数据+capability；
+    显式 server= 仍按该身份查库（既有 Strata 历史按来源查看）。
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.db = Database(self.tmp / "perf_cap.db")
+        cfg = make_config(url="http://127.0.0.1:1", poll_interval=2.0)
+        cfg.llama_server.provider = "llamacpp"
+        collector, _gpu = build_collector(cfg, self.db, provider="llamacpp")
+        self.assertFalse(hasattr(collector, "server_id"),
+                         "MetricsCollector 不应有 server_id（能力判断前提）")
+        # 即时"不可达"mock：lifespan 采集轮不做真实网络等待
+        async def _no_parsed():
+            return None
+        async def _no_slots():
+            return []
+        collector._fetch_parsed = _no_parsed
+        collector._fetch_slots = _no_slots
+        self.collector = collector
+        self._clients = []
+
+    def tearDown(self):
+        for c in self._clients:
+            try:
+                c.__exit__(None, None, None)
+            except Exception:
+                pass
+        try:
+            self.db.close()
+        except Exception:
+            pass
+        self._tmp.cleanup()
+
+    def _client(self, host="127.0.0.1"):
+        app = build_app(
+            self.db, self.collector,
+            loaded=make_loaded(make_config(), self.tmp),
+        )
+        client = TestClient(_with_client(app, host),
+                            raise_server_exceptions=False)
+        client.__enter__()
+        self._clients.append(client)
+        return client
+
+    def test_perf_endpoints_no_500_and_capability_status(self):
+        client = self._client()
+        for name in ("configs", "requests", "requests.csv", "stats",
+                     "config-events", "config-diff"):
+            with self.subTest(endpoint=name):
+                resp = client.get("/api/perf/" + name)
+                self.assertLess(resp.status_code, 500,
+                                f"/api/perf/{name} 在无能力时不得 500")
+        body = client.get("/api/perf/configs").json()
+        self.assertEqual(body["server_id"], None)
+        self.assertEqual(body["configs"], [])
+        self.assertFalse(body["capability"]["request_level"])
+        self.assertTrue(body["capability"]["reason"],
+                        "无能力必须带清楚的原因文案")
+        reqs = client.get("/api/perf/requests").json()
+        self.assertEqual(reqs["requests"], [])
+        self.assertEqual(reqs["total"], 0)
+        csv = client.get("/api/perf/requests.csv")
+        self.assertEqual(csv.status_code, 200)
+        self.assertIn("text/csv", csv.headers.get("content-type", ""))
+        self.assertEqual(client.get("/api/perf/config-events").json()["events"], [])
+        diff = client.get("/api/perf/config-diff").json()
+        self.assertEqual(diff["diff"], [])
+        self.assertEqual(diff["count"], 0)
+        stats = client.get("/api/perf/stats").json()
+        self.assertIsNone(stats["baseline"])
+        self.assertFalse(stats["truncated"])
+
+    def test_explicit_server_param_queries_db(self):
+        # 既有 Strata 历史可按来源查看：collector 无 server_id 时，
+        # 显式 server= 仍按该身份查库（不与当前后端混算）
+        client = self._client()
+        sid = "127.0.0.1:9091"
+
+        def _seed():
+            pid = self.db.record_perf_config(
+                sid, "fp_a", {"kv": "q8_0", "spec": 8}, "m.gguf", "1.3.1",
+                now=T0)
+            self.db.record_perf_request({
+                "server_id": sid, "instance_id": "i1", "request_id": "r1",
+                "profile_id": pid, "start_ts": T0, "end_ts": T0 + 1,
+                "duration_s": 1.0, "prompt_tokens": 100, "prompt_new": 20,
+                "decode_tok_s": 120.5})
+
+        client.portal.call(_seed)
+        body = client.get("/api/perf/configs", params={"server": sid}).json()
+        self.assertEqual(body["server_id"], sid)
+        self.assertEqual(len(body["configs"]), 1)
+        reqs = client.get("/api/perf/requests", params={"server": sid}).json()
+        self.assertEqual(reqs["total"], 1)
+        events = client.get("/api/perf/config-events",
+                            params={"server": sid}).json()
+        self.assertEqual(len(events["events"]), 0)  # 只建了档案，没有事件
+
 
 class TestPerfApi(unittest.TestCase):
     def setUp(self):

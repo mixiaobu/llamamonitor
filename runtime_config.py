@@ -23,8 +23,10 @@ PUT /api/config 从「只写盘、除 ui.theme 外全部重启生效」升级为
 
 响应契约（向后兼容 1.4.x）：
     {success, restart_required, changed,
-     hot_applied, frontend_applied, restart_fields}
+     hot_applied, frontend_applied, restart_fields, hot_failed}
 restart_required = bool(restart_fields)。
+1.6 #3：hot_failed 报告热生效通知阶段抛异常的订阅者（[{"subscriber","error"}]，
+全部成功为空列表）——配置已落盘但该组件运行时未切换，前端不得据此提示"全部生效"。
 """
 
 from __future__ import annotations
@@ -171,13 +173,18 @@ class RuntimeConfigManager:
             except Exception:
                 logger.exception("db.retention_seconds 热更新失败（不影响提交）")
         # 4) 订阅者通知（快照属性刷新；单个失败不影响提交与其他订阅者）
+        # 1.6 #3：部分应用失败必须 surfaced——hot_failed 记录抛异常的订阅者，
+        # 前端 Toast 据此区分"全部生效"与"部分失败"（降为 warn + 组件名单）。
+        hot_failed = []
         for sub in self._subscribers:
             try:
                 sub.apply_config_update(new_cfg, changed)
-            except Exception:
+            except Exception as exc:
                 logger.exception(
                     "配置热生效通知失败（%s，不影响提交）", type(sub).__name__
                 )
+                hot_failed.append({"subscriber": type(sub).__name__,
+                                   "error": str(exc) or type(exc).__name__})
         # 5) 分类 + 日志（不记录配置内容，只记录变更字段，避免敏感值泄漏）
         cls = classify_changes(changed)
         logger.info(
@@ -191,4 +198,5 @@ class RuntimeConfigManager:
             "hot_applied": cls["hot"],
             "frontend_applied": cls["frontend"],
             "restart_fields": cls["restart"],
+            "hot_failed": hot_failed,
         }
