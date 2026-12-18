@@ -1977,6 +1977,30 @@
       if (m.audio_supported) parts.push("音频");
       modalEl.textContent = parts.length ? parts.join(" · ") : "文本";
     }
+    // 1.6 步骤三：页头详情区——引擎版本 / 模型文件全路径（长路径省略号 + title）
+    var evEl = $("ovEngineVersion");
+    if (evEl) {
+      var bi = (s.model && s.model.build_info) || "";
+      evEl.textContent = bi || F.NA;
+      evEl.title = bi || "";
+    }
+    var mfEl = $("ovModelFile");
+    if (mfEl) {
+      var mf = (s.model && s.model.model_file_name) || "";
+      mfEl.textContent = mf || F.NA;
+      mfEl.title = mf || "";
+    }
+    // 最近成功采样时间（规格：页头第一眼；未成功采样前隐藏）
+    var lsWrap = $("ovLastSampleWrap"), lsEl = $("ovLastSample");
+    if (lsWrap && lsEl) {
+      if (s.last_update) {
+        lsEl.textContent = F.formatTime(s.last_update);
+        lsWrap.title = "最近一次成功采集：" + F.formatTime(s.last_update);
+        lsWrap.hidden = false;
+      } else {
+        lsWrap.hidden = true;
+      }
+    }
   }
 
 
@@ -1998,47 +2022,43 @@
       ? F.formatPercent(u.cache_reuse_rate_percent) : F.NA);
   }
 
-  /* 推理状态（6 指标：Prompt TPS / Decode TPS / 活动请求 / 等待请求 / MTP 接受率 / 当前上下文）。
-     TPS 三态（绝不混淆 0 与不可用）：
-     - unavailable（离线 / 指标不受支持）-> "--"
-     - idle（指标受支持但本轮无 delta）-> "0 tok/s" + 副标「当前无对应推理活动」
-     - active -> "N tok/s" */
+  /* 推理状态（1.6 步骤三）：当前阶段（第一眼）+ Prompt/Decode 双速度。
+     阶段优先级：activity_state（Strata=reading/queued/generating/
+     active_unknown_phase/draining；llama.cpp=prompt/decode/idle）>
+     requests_processing 推导 > 未知；data-phase 驱动 CSS 突出
+     （输入处理突出 Prefill、生成突出 Decode）。
+     TPS 三态（绝不混淆 0 与不可用）：unavailable -> "--"；
+     idle -> "0 tok/s" + 上次速度及时间标注；active -> "N tok/s"。 */
+  var _OV_PHASE_LABELS = {
+    // Strata 词汇
+    reading: "处理 Prompt", queued: "排队中", generating: "生成中",
+    active_unknown_phase: "思考中", draining: "生成中",
+    // llama.cpp 词汇（unknown 不映射 -> 回退 requests 推导）
+    prompt: "处理 Prompt", decode: "生成中", idle: "空闲",
+  };
   function renderOvInference(i) {
     if (!i) return;
     _ovTps("ovPromptTps", "ovPromptTpsSub", i.prompt_tps);
     _ovTps("ovDecodeTps", "ovDecodeTpsSub", i.decode_tps);
-    setStatValue("ovRequestsProcessing", i.requests_processing != null ? F.formatInt(i.requests_processing) : F.NA);
-    setStatValue("ovRequestsDeferred", i.requests_deferred != null ? F.formatInt(i.requests_deferred) : F.NA);
-    // MTP 接受率四态：未启用 / 暂无数据 / 服务不可达 / 百分比
-    var mtpEl = $("ovMtpRate");
-    if (mtpEl) {
-      var mtp = i.mtp || {};
-      var text, dim = false;
-      if (mtp.state === "value") { text = F.formatPercent(mtp.accept_rate); }
-      else if (mtp.state === "disabled") { text = "未启用"; dim = true; }
-      else if (mtp.state === "no_data") { text = "暂无数据"; dim = true; }
-      else { text = F.NA; dim = true; }
-      mtpEl.textContent = text;
-      mtpEl.classList.toggle("dim", dim);
-    }
-    // 当前上下文（§85-§91 优先级：可靠 Slot 占用 > Busy Slot/总Slot > 省略）
-    var ccEl = $("ovCurrentContext"), ccSub = $("ovCurrentContextSub");
-    if (ccEl) {
-      var cc = i.current_context;
-      if (cc && cc.display === "usage" && cc.limit) {
-        ccEl.textContent = F.formatTokenCount(cc.used) + " / " + F.formatTokenCount(cc.limit);
-        var pct = Math.min(100, (cc.used / cc.limit) * 100);
-        ccEl.title = F.formatPercent(pct);
-        if (ccSub) { ccSub.textContent = "使用率 " + F.formatPercent(pct); ccSub.hidden = false; }
-      } else if (cc && cc.display === "busy") {
-        ccEl.textContent = (cc.busy_slots == null ? F.NA : String(cc.busy_slots)) +
-          " / " + (cc.total_slots != null ? String(cc.total_slots) : F.NA) + " Slot";
-        ccEl.title = "忙碌 Slot / 总 Slot";
-        if (ccSub) { ccSub.textContent = ""; ccSub.hidden = true; }
-      } else {
-        ccEl.textContent = F.NA;
-        if (ccSub) { ccSub.textContent = ""; ccSub.hidden = true; }
+    var panel = $("ovInferencePanel"), big = $("ovPhaseBig");
+    if (panel && big) {
+      var phase = "unknown", label = "状态未知";
+      if (i.online === false) {
+        label = "服务不可达";
+      } else if (i.activity && _OV_PHASE_LABELS[i.activity.state]) {
+        // activity 为对象 {active,state,phase,confidence}（双 provider 同源）
+        label = _OV_PHASE_LABELS[i.activity.state];
+        phase = (i.activity.state === "reading" || i.activity.state === "prompt") ? "prompt"
+          : (i.activity.state === "generating" || i.activity.state === "decode"
+             || i.activity.state === "active_unknown_phase"
+             || i.activity.state === "draining") ? "decode" : "none";
+      } else if (i.requests_processing != null) {
+        // 双源都失败（activity 缺失/unknown）：按运行请求数推导
+        if (i.requests_processing > 0) { phase = "decode"; label = "处理中"; }
+        else { phase = "none"; label = "空闲"; }
       }
+      panel.setAttribute("data-phase", phase);
+      big.textContent = label;
     }
   }
   function _ovTps(valId, subId, d) {
@@ -2052,11 +2072,94 @@
     } else if (d.display === "idle") {
       el.textContent = "0 tok/s";
       el.classList.remove("dim");
-      if (sub) { sub.textContent = d.tip || "当前无对应推理活动"; sub.hidden = false; }
+      if (sub) {
+        // 1.6 步骤三：空闲时标注上一次速度与距今时间（规格「上一次速度明确
+        // 标注时间」；后端 last_seconds_ago 基于 monotonic，无时区问题）。
+        // 具体标注优先于后端通用提示（后者恒为「当前无对应推理活动」）
+        var lastAnno = (d.last_value != null)
+          ? "上一次 " + F.formatTps(d.last_value) + " tok/s"
+            + (d.last_seconds_ago != null ? " · " + F.formatAgo(Math.max(1, Math.round(d.last_seconds_ago))) + "前" : "")
+          : "";
+        sub.textContent = lastAnno || d.tip || "当前无对应推理活动";
+        sub.hidden = false;
+      }
     } else { // unavailable
       el.textContent = F.NA;
       el.classList.add("dim");
       if (sub) sub.hidden = true;
+    }
+  }
+
+  /* 1.6 步骤三：主区下方紧凑一行——运行中 / 排队 / 上下文已用与上限 /
+     草稿接受率 / 统计窗口。上下文 = 条形占比 + hover 精确值；草稿接受率
+     副标说明来源与分母；统计窗口说明速率口径（实时差分，非窗口均值）。 */
+  function renderOvCompact(i) {
+    if (!i) return;
+    setStatValue("ovRequestsProcessing", i.requests_processing != null ? F.formatInt(i.requests_processing) : F.NA);
+    setStatValue("ovRequestsDeferred", i.requests_deferred != null ? F.formatInt(i.requests_deferred) : F.NA);
+    // 上下文已用 / 上限（条形占比；data-level：<70 accent / ≥70 warning / ≥90 error）
+    var ccEl = $("ovCurrentContext"), barEl = $("ovContextBarFill"), ccSub = $("ovCurrentContextSub");
+    if (ccEl) {
+      var cc = i.current_context;
+      if (cc && cc.display === "usage" && cc.limit) {
+        ccEl.textContent = F.formatTokenCount(cc.used) + " / " + F.formatTokenCount(cc.limit);
+        var pct = Math.min(100, (cc.used / cc.limit) * 100);
+        ccEl.title = "精确值：" + String(cc.used) + " / " + String(cc.limit) + " Token（" + F.formatPercent(pct) + "）";
+        if (barEl) {
+          barEl.style.width = Math.max(0, Math.min(100, pct)).toFixed(1) + "%";
+          barEl.setAttribute("data-level", pct >= 90 ? "high" : pct >= 70 ? "mid" : "low");
+        }
+        if (ccSub) { ccSub.textContent = "使用率 " + F.formatPercent(pct); ccSub.hidden = false; }
+      } else if (cc && cc.display === "busy") {
+        ccEl.textContent = (cc.busy_slots == null ? F.NA : String(cc.busy_slots)) +
+          " / " + (cc.total_slots != null ? String(cc.total_slots) : F.NA) + " Slot";
+        ccEl.title = "忙碌 Slot / 总 Slot（无可靠上下文占用数据）";
+        if (barEl) { barEl.style.width = "0%"; barEl.setAttribute("data-level", "low"); }
+        if (ccSub) { ccSub.textContent = ""; ccSub.hidden = true; }
+      } else {
+        ccEl.textContent = F.NA;
+        ccEl.title = "";
+        if (barEl) { barEl.style.width = "0%"; barEl.setAttribute("data-level", "low"); }
+        if (ccSub) { ccSub.textContent = ""; ccSub.hidden = true; }
+      }
+    }
+    // 草稿接受率（MTP）四态 + 来源/分母说明（规格：说明来源和分母）
+    var mtpEl = $("ovMtpRate"), mtpSub = $("ovMtpSub");
+    if (mtpEl) {
+      var mtp = i.mtp || {};
+      var text, dim = false;
+      if (mtp.state === "value") { text = F.formatPercent(mtp.accept_rate); }
+      else if (mtp.state === "disabled") { text = "未启用"; dim = true; }
+      else if (mtp.state === "no_data") { text = "暂无数据"; dim = true; }
+      else { text = F.NA; dim = true; }
+      mtpEl.textContent = text;
+      mtpEl.classList.toggle("dim", dim);
+      if (mtpSub) {
+        // 规格：说明接受率来源和分母——有真实分子/分母时直接给数字
+        var expl = "";
+        if (mtp.state === "value" && mtp.draft_tokens > 0) {
+          expl = "今日累计 · 接受 " + F.formatTokenCount(mtp.accepted_tokens)
+            + " / 草稿 " + F.formatTokenCount(mtp.draft_tokens);
+        } else if (mtp.state !== "unavailable") {
+          expl = "今日累计 · 接受 ÷ 草稿";
+        }
+        mtpSub.textContent = expl;
+        mtpSub.hidden = !expl;
+      }
+    }
+    // 统计窗口（速率口径说明；离线 -> 服务不可达）
+    var swEl = $("ovStatWindow"), swSub = $("ovStatWindowSub");
+    if (swEl) {
+      if (i.online === false) {
+        swEl.textContent = "服务不可达";
+        swEl.classList.add("dim");
+        if (swSub) swSub.hidden = true;
+      } else {
+        swEl.classList.remove("dim");
+        // 后端 window_label：Strata=「引擎实时速率」；llama.cpp=「采样窗口 Ns」
+        swEl.textContent = i.window_label || "实时";
+        if (swSub) { swSub.textContent = "相邻采样差分，非窗口均值"; swSub.hidden = false; }
+      }
     }
   }
 
@@ -2113,15 +2216,16 @@
     one(idA, va); one(idB, vb);
   }
 
-  /* GPU 状态（每卡仅 利用率/显存占用/温度/功耗 2×2；短名 + 全名 tooltip；
-     功耗不支持 -> "不可用"，不显示 0W / --）。 */
+  /* GPU 状态（1.6 步骤三）：每卡一行，固定列序 名称/显存/负载/温度/功耗。
+     稳定设备顺序（index 优先、uuid 兜底——数值变化时行序不变）；
+     传感器未上报 -> 短横线 + hover 原因，不当 0；功耗/温度同理。 */
   function renderOvGpu(g) {
     var stateEl = $("ovGpuState"), lineEl = $("ovGpuLine");
     var grid = $("ovGpuMini"), unav = $("ovGpuUnavailable");
     if (!stateEl || !grid) return;
     if (!g || !g.available) {
       // 1.2.1：连续 >=5 次不可用才切「不可用」（计数在 refreshGpuStatus）；
-      // 之前保留最后成功的迷你卡数据
+      // 之前保留最后成功的行数据
       if (!LM.poll.streakReached("gpu")) return;
       ui.setStatusBadge(stateEl, "offline", "不可用");
       if (lineEl) lineEl.textContent = (g && g.reason) ? g.reason : "nvidia-smi 不可用";
@@ -2130,45 +2234,45 @@
       return;
     }
     LM.poll.streakOk("gpu");
-    var list = g.gpus || [];
+    var list = (g.gpus || []).slice();
+    // 稳定设备顺序：index 优先，缺失者排后用 uuid 字典序（规格：行序稳定）
+    list.sort(function (a, b) {
+      var ai = (a.index == null) ? Number.MAX_SAFE_INTEGER : a.index;
+      var bi = (b.index == null) ? Number.MAX_SAFE_INTEGER : b.index;
+      if (ai !== bi) return ai - bi;
+      return String(a.uuid || "").localeCompare(String(b.uuid || ""));
+    });
     ui.setStatusBadge(stateEl, "online", g.count + " 张 GPU");
     if (lineEl) lineEl.textContent = "";
     if (unav) unav.hidden = true;
     if (!list.length) { grid.innerHTML = ""; if (lineEl) lineEl.textContent = "可用，暂无样本。"; return; }
     grid.innerHTML = "";
     list.forEach(function (gp) {
-      var card = document.createElement("div");
-      card.className = "gpu-mini";
-      var head = document.createElement("div");
-      head.className = "gpu-mini-head2";
-      var idx = document.createElement("span"); idx.className = "gm-idx";
-      idx.textContent = "GPU " + (gp.index == null ? "?" : gp.index);
-      var name = document.createElement("span"); name.className = "gm-name";
+      var row = document.createElement("div");
+      row.className = "ov-gpu-row";
+      var name = document.createElement("span");
+      name.className = "gr-name";
       var short = gpuShortName(gp.name);
-      name.textContent = short || (gp.name || "");
-      name.title = gp.name || "";
-      head.appendChild(idx); head.appendChild(name);
-      card.appendChild(head);
-      var vramText = (gp.memory_used_mb == null || gp.memory_total_mb == null) ? F.NA :
+      name.textContent = "GPU " + (gp.index == null ? "?" : gp.index) + " · " + (short || gp.name || "");
+      name.title = (gp.name || "") + (gp.uuid ? " · " + gp.uuid : "");
+      row.appendChild(name);
+      var vram = (gp.memory_used_mb == null || gp.memory_total_mb == null) ? null :
         (gp.memory_used_mb / 1024).toFixed(1) + " / " + (gp.memory_total_mb / 1024).toFixed(1) + " GiB";
-      // 功耗不支持 -> "不可用"（不显示 0W / --）
-      var powerText = gp.power_draw_w == null ? "不可用" : F.formatPower(gp.power_draw_w);
-      var items = [
-        ["利用率", gp.utilization_percent == null ? F.NA : F.formatPercent(gp.utilization_percent, 0)],
-        ["显存占用", vramText],
-        ["温度", F.formatTemp(gp.temperature_c)],
-        ["功耗", powerText],
+      var cells = [
+        [vram, "显存传感器未上报"],
+        [gp.utilization_percent == null ? null : F.formatPercent(gp.utilization_percent, 0), "利用率未上报"],
+        [gp.temperature_c == null ? null : F.formatTemp(gp.temperature_c), "温度传感器未上报"],
+        // 功耗不支持 -> 短横线 + 原因（不显示 0W）
+        [gp.power_draw_w == null ? null : F.formatPower(gp.power_draw_w), "功耗传感器未上报"],
       ];
-      var metrics = document.createElement("div"); metrics.className = "gm-metrics";
-      items.forEach(function (it) {
-        var m = document.createElement("div"); m.className = "gm-metric";
-        var k = document.createElement("div"); k.className = "k"; k.textContent = it[0];
-        var v = document.createElement("div"); v.className = "v" + (it[1] === F.NA ? " dim" : "");
-        v.textContent = it[1];
-        m.appendChild(k); m.appendChild(v); metrics.appendChild(m);
+      cells.forEach(function (c) {
+        var cell = document.createElement("span");
+        cell.className = "gr-cell" + (c[0] == null ? " dim" : "");
+        cell.textContent = c[0] == null ? "--" : c[0];
+        if (c[1]) cell.title = c[1];
+        row.appendChild(cell);
       });
-      card.appendChild(metrics);
-      grid.appendChild(card);
+      grid.appendChild(row);
     });
   }
 
@@ -2216,6 +2320,22 @@
     }
     var lsTs = $("dqLastSampleTs");
     if (lsTs) lsTs.textContent = it.last_sample_ts ? F.formatTime(it.last_sample_ts) : "";
+    // 1.6 步骤三：摘要行常显（覆盖率 + 今日缺口）；异常自动展开明细、
+    // 恢复自动收起（仅状态翻转时动作，不与用户手动开合对抗）
+    var brief = $("ovIntegrityBrief");
+    if (brief) {
+      brief.textContent = "覆盖率 " + (it.coverage_percent == null ? F.NA : F.formatPercent(it.coverage_percent))
+        + " · 今日缺口 " + DQ.gapValueText(it.gap_count_today || 0);
+    }
+    var det = $("ovIntegrityDetails");
+    if (det) {
+      var abnormal = (it.coverage_percent != null && it.coverage_percent < 95)
+        || (it.token_risk && it.token_risk !== "none")
+        || (it.db_status && it.db_status !== "normal");
+      var was = det.getAttribute("data-abnormal") === "1";
+      det.setAttribute("data-abnormal", abnormal ? "1" : "0");
+      if (was !== abnormal) det.open = abnormal;
+    }
   }
 
   /* 渲染整份 /api/overview（各域独立；任一域缺失只影响对应 Section）。 */
@@ -2223,23 +2343,36 @@
     renderOvService(d.service);
     renderOvUsage(d.usage_today);
     renderOvInference(d.inference);
+    renderOvCompact(d.inference);
     renderOvSystem(d.system);
     renderOvGpu(d.gpus);
     renderOvIntegrity(d.integrity);
     renderOvAttention(d.attention);
   }
 
-  /* 1.5.0 阶段四（B1）：监测提醒——消费 /api/overview.attention
-     （build_attention_items：severity error>warning>info 排序、截断前 3、
-     total_count/remaining/hidden）。hidden 或无 item → 整块隐藏；
-     remaining>0 → 卡尾追加「还有 N 项」提示（历史入口在区块头链接）。 */
+  /* 1.5.0 阶段四（B1）+ 1.6 步骤三：监测提醒——摘要行常显（最新严重度 +
+     标题 + 总数），列表默认收起、按需展开（规格「一条摘要可展开」；避免与
+     服务卡/页底重复同一故障）。items 来自 build_attention_items
+     （severity error>warning>info 排序、前 3 条、total_count/remaining/
+     hidden）。hidden 或总数 0 → 整块隐藏；展开状态跨渲染保持。 */
   function renderOvAttention(att) {
     var sec = $("ovAttentionSection");
     var list = $("ovAttentionList");
+    var brief = $("ovAttentionBrief");
+    var toggle = $("ovAttentionToggle");
     if (!sec || !list) return;
     var items = (att && att.items) || [];
-    if (!att || att.hidden || !items.length) { sec.hidden = true; return; }
+    var total = (att && att.total_count) || items.length;
+    if (!att || att.hidden || !total) { sec.hidden = true; return; }
     sec.hidden = false;
+    // 摘要行：最新（最严重）条目标题 + 总数；hover 给完整文案
+    if (brief) {
+      var first = items[0] || {};
+      var sevLabel = { error: "错误", warning: "警告", info: "提示" }[first.severity] || "提示";
+      brief.textContent = (first.title || "存在监测异常") + " 等 " + total + " 项";
+      brief.title = "最新：" + sevLabel + " · " + (first.title || "")
+        + (first.subtitle ? " — " + first.subtitle : "");
+    }
     list.innerHTML = "";
     items.forEach(function (it) {
       var sev = it.severity === "error" || it.severity === "warning" ? it.severity : "info";
@@ -2265,7 +2398,42 @@
       more.textContent = "还有 " + remaining + " 项提醒，详见监测历史。";
       list.appendChild(more);
     }
+    // 展开/收起按钮文案与 aria 状态同步（点击处理见下方委托监听）
+    if (toggle) {
+      var open = !list.hidden;
+      toggle.textContent = open ? "收起" : "展开";
+      toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    }
   }
+
+  /* 1.6 步骤三：概览页交互——详情收纳 / 提醒列表展开（document 级委托：
+     不依赖元素出现时机；<a href="#"> 键盘 Enter 同样触发 click）。 */
+  document.addEventListener("click", function (ev) {
+    var t = ev.target;
+    if (!t || !t.closest) return;
+    var attToggle = t.closest("#ovAttentionToggle");
+    if (attToggle) {
+      ev.preventDefault();
+      var list = $("ovAttentionList");
+      if (list) {
+        list.hidden = !list.hidden;
+        attToggle.textContent = list.hidden ? "展开" : "收起";
+        attToggle.setAttribute("aria-expanded", list.hidden ? "false" : "true");
+      }
+      return;
+    }
+    var detToggle = t.closest("#ovDetailsToggle");
+    if (detToggle) {
+      ev.preventDefault();
+      var det = $("ovDetails");
+      if (det) {
+        var open = det.hidden;
+        det.hidden = !open;
+        detToggle.setAttribute("aria-expanded", open ? "true" : "false");
+        detToggle.textContent = open ? "收起详情 ▴" : "详情 ▾";
+      }
+    }
+  });
 
   /* MTP 范围视图（Round 5 §84：范围控制整个 Section——Summary + 趋势 + 位置同源）。
      d = /api/mtp/range 响应（summary + days + positions）。 */

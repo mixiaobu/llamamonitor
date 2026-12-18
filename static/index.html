@@ -116,67 +116,85 @@
     <div class="content-inner">
 
 
-      <!-- ================= Overview（现在状态摘要；
- 无大图/无趋势/无累计——那些属于用量与历史页） ================= -->
-      <section class="page" id="page-overview">
-        <div class="page-header">
+      <!-- ================= Overview（1.6 步骤三改版：
+  页头 = 引擎/状态/模型/最近成功采样 + 详情收纳（地址/引擎版本/模态/最大并发/
+  上下文窗口/模型文件）；首行主区左 60%（当前阶段 + 关键速度：输入处理突出
+  Prefill、生成突出 Decode、空闲标注上次速度与时间）右 40%（今日用量）；
+  主区下紧凑一行（运行中/排队/上下文已用与上限/草稿接受率）；第二行 GPU
+  行式（名称/显存/负载/温度/功耗）+ 主机摘要，与主区同卡同 6:4 网格列线对齐；
+  全正常时完整性收起。布局由内容区域宽度决定（容器查询），不靠视口断点。
+  无大图/无趋势/无累计——那些属于用量与历史页） ================= -->
+      <section class="page ov-page" id="page-overview">
+        <div class="page-header ov-page-header">
           <div class="ph-head">
             <h1 class="page-title">概览</h1>
-          </div>
-        </div>
-
-        <!-- 服务状态卡（无 Section 标题；桌面右侧 = 上下文窗口/并发 Slot/模态；
-             「最后更新 N秒前」为次要信息，移动端换行展示） -->
-        <div class="status-strip card ov-service-card">
-          <div class="ss-left">
             <span class="ss-main">
               <span class="ss-name" id="ovServiceName">llama.cpp
                 <span id="ovServerState" class="status-badge paused"><span class="dot"></span><span class="status-text">检测中</span></span>
               </span>
-              <span class="ss-url" id="ovServerUrl"></span>
               <span class="ss-model" id="ovModelLine"></span>
             </span>
+            <span class="ov-last-sample" id="ovLastSampleWrap" hidden>最近成功采样 <b id="ovLastSample">--</b></span>
+            <button type="button" class="ov-details-toggle" id="ovDetailsToggle" aria-expanded="false" aria-controls="ovDetails">详情 ▾</button>
           </div>
-          <div class="ss-right ov-service-meta">
-            <div class="ov-meta-grid" id="ovServiceMeta">
-              <div class="ov-meta-item">
-                <div class="ov-meta-label">上下文窗口</div>
-                <div class="ov-meta-value" id="ovContext">--</div>
+          <div class="ov-details" id="ovDetails" hidden>
+            <div class="ov-detail-item"><span class="ov-detail-label">地址</span><span class="ov-detail-value" id="ovServerUrl">--</span></div>
+            <div class="ov-detail-item"><span class="ov-detail-label">引擎版本</span><span class="ov-detail-value" id="ovEngineVersion" title="">--</span></div>
+            <div class="ov-detail-item"><span class="ov-detail-label">模态</span><span class="ov-detail-value" id="ovModal">--</span></div>
+            <div class="ov-detail-item"><span class="ov-detail-label">最大并发</span><span class="ov-detail-value" id="ovSlots">--</span></div>
+            <div class="ov-detail-item"><span class="ov-detail-label">上下文窗口</span><span class="ov-detail-value" id="ovContext">--</span></div>
+            <div class="ov-detail-item ov-detail-wide"><span class="ov-detail-label">模型文件</span><span class="ov-detail-value" id="ovModelFile" title="">--</span></div>
+          </div>
+        </div>
+
+        <!-- 1.5.0 B1 + 1.6：监测提醒——一条摘要行常显（最新严重度 + 标题 + 总数），
+             点「展开」才显示列表（默认收起，避免与服务卡/页底重复同一故障）。
+             消费 /api/overview.attention（build_attention_items：severity 排序/前 3 条/
+             total_count/remaining/hidden）；remaining>0 时列表尾「还有 N 项」。 -->
+        <div class="section ov-attention-section" id="ovAttentionSection" hidden>
+          <div class="section-header">
+            <span class="sh-title">监测提醒 <span class="ov-att-brief" id="ovAttentionBrief"></span></span>
+            <span class="sh-actions">
+              <a class="link" href="#" id="ovAttentionToggle" role="button" aria-expanded="false">展开</a>
+              <a class="link" href="#" data-goto="history">查看监测历史 <span class="arr">→</span></a>
+            </span>
+          </div>
+          <div class="section-body">
+            <div class="card attention-card" id="ovAttentionList" hidden></div>
+          </div>
+        </div>
+
+        <!-- 首行主区（单卡共用左右边线；两栏由内容区域宽度决定，窄屏单栏上下排）：
+             左 60% = 当前阶段 + 关键速度（Prompt/Decode TPS，活动阶段突出对应项）；
+             右 40% = 今日用量（总量/实际计算大数字 + 输入/缓存复用/输出/复用率） -->
+        <div class="card ov-main-wrap">
+          <div class="ov-main-left" id="ovInferencePanel" data-phase="unknown">
+            <div class="ov-panel-head">
+              <span class="ov-panel-title">推理状态</span>
+              <span class="ov-stat-window" id="ovStatWindow" title="统计窗口口径：当前数字由什么窗口算出；无法确定实时值时不拿窗口均值顶替"></span>
+              <a class="link" href="#" data-goto="performance">查看 <span class="arr">→</span></a>
+            </div>
+            <div class="ov-phase-line">
+              <span class="ov-phase-label" id="ovPhaseBig">状态未知</span>
+            </div>
+            <div class="stat-grid ov-inference-grid">
+              <div class="stat ov-tps-stat" data-role="prompt">
+                <div class="stat-label">Prompt TPS <span class="info-tip-slot" data-tip="Prompt 处理（输入读入）速率；有输入任务时突出显示。"></span></div>
+                <div class="stat-value mid" id="ovPromptTps">--</div>
+                <div class="stat-sub dim" id="ovPromptTpsSub" hidden></div>
               </div>
-              <div class="ov-meta-item">
-                <div class="ov-meta-label">并发 Slot</div>
-                <div class="ov-meta-value" id="ovSlots">--</div>
-              </div>
-              <div class="ov-meta-item">
-                <div class="ov-meta-label">模态</div>
-                <div class="ov-meta-value ov-meta-value-sm" id="ovModal">--</div>
+              <div class="stat ov-tps-stat" data-role="decode">
+                <div class="stat-label">Decode TPS <span class="info-tip-slot" data-tip="生成（输出 Token）速率；生成时突出显示。"></span></div>
+                <div class="stat-value mid" id="ovDecodeTps">--</div>
+                <div class="stat-sub dim" id="ovDecodeTpsSub" hidden></div>
               </div>
             </div>
           </div>
-        </div>
-
-        <!-- 1.5.0 阶段四（B1）：监测提醒——消费 /api/overview.attention
-             （server.py build_attention_items：severity 排序/前 3 条/total_count/
-             remaining/hidden）。默认 hidden，renderOvAttention 按数据显隐；
-             remaining>0 时卡内提示「还有 N 项」，历史入口在区块头。 -->
-        <div class="section" id="ovAttentionSection" hidden>
-          <div class="section-header">
-            <span class="sh-title">监测提醒</span>
-            <span class="sh-actions"><a class="link" href="#" data-goto="history">查看监测历史 <span class="arr">→</span></a></span>
-          </div>
-          <div class="section-body">
-            <div class="card attention-card" id="ovAttentionList"></div>
-          </div>
-        </div>
-
-
-        <!-- 3. 今日用量（6 指标：总量/实际计算 大数字 + 输入/缓存复用/输出/缓存复用率） -->
-        <div class="section">
-          <div class="section-header">
-            <span class="sh-title">今日用量</span>
-            <span class="sh-actions"><a class="link" href="#" data-goto="usage">查看 <span class="arr">→</span></a></span>
-          </div>
-          <div class="section-body">
+          <div class="ov-main-right">
+            <div class="ov-panel-head">
+              <span class="ov-panel-title">今日用量</span>
+              <a class="link" href="#" data-goto="usage">查看 <span class="arr">→</span></a>
+            </div>
             <div class="card today-card ov-today-card">
               <div class="today-hero">
                 <div>
@@ -199,145 +217,127 @@
           </div>
         </div>
 
-        <!-- 4. 推理状态（单张合并卡，6 指标：Prompt TPS / Decode TPS / 活动请求 /
-             等待请求 / MTP 接受率 / 当前上下文） -->
-        <div class="section">
-          <div class="section-header">
-            <span class="sh-title">推理状态</span>
-            <span class="sh-actions"><a class="link" href="#" data-goto="performance">查看 <span class="arr">→</span></a></span>
+        <!-- 主区下方紧凑一行（与主区同 6:4 网格列线）：运行中 / 排队 /
+             上下文已用与上限（条形占比 + hover 精确值）/ 草稿接受率（副标分子/分母） -->
+        <div class="card ov-compact-row">
+          <div class="stat">
+            <div class="stat-label">运行中</div>
+            <div class="stat-value mid" id="ovRequestsProcessing">--</div>
           </div>
-          <div class="section-body">
-            <div class="card ov-inference-card">
-              <div class="stat-grid ov-inference-grid">
-                <div class="stat">
-                  <div class="stat-label">Prompt TPS</div>
-                  <div class="stat-value mid" id="ovPromptTps">--</div>
-                  <div class="stat-sub dim" id="ovPromptTpsSub" hidden></div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">Decode TPS</div>
-                  <div class="stat-value mid" id="ovDecodeTps">--</div>
-                  <div class="stat-sub dim" id="ovDecodeTpsSub" hidden></div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">活动请求</div>
-                  <div class="stat-value mid" id="ovRequestsProcessing">--</div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">等待请求</div>
-                  <div class="stat-value mid" id="ovRequestsDeferred">--</div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">MTP 接受率</div>
-                  <div class="stat-value mid ov-mtp-value" id="ovMtpRate">--</div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">当前上下文</div>
-                  <div class="stat-value mid" id="ovCurrentContext">--</div>
-                  <div class="stat-sub dim" id="ovCurrentContextSub" hidden></div>
-                </div>
-              </div>
-            </div>
+          <div class="stat">
+            <div class="stat-label">排队</div>
+            <div class="stat-value mid" id="ovRequestsDeferred">--</div>
+          </div>
+          <div class="stat ov-ctx-stat">
+            <div class="stat-label">上下文已用 / 上限 <span class="info-tip-slot" data-tip="条形为占比；主值 hover 显示精确 Token 数。"></span></div>
+            <div class="stat-value mid" id="ovCurrentContext">--</div>
+            <div class="ov-ctx-bar" aria-hidden="true"><div class="ov-ctx-bar-fill" id="ovContextBarFill" data-level="low" style="width:0%"></div></div>
+            <div class="stat-sub dim" id="ovCurrentContextSub" hidden></div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">草稿接受率 <span class="info-tip-slot" data-tip="今日累计：接受草稿 Token ÷ 草稿 Token（推测解码 MTP）；副标给出分子/分母。"></span></div>
+            <div class="stat-value mid ov-mtp-value" id="ovMtpRate">--</div>
+            <div class="stat-sub dim" id="ovMtpSub" hidden></div>
           </div>
         </div>
 
-        <!-- 5. 主机状态（6 指标：CPU / 内存 / 磁盘 I/O / 网络 / 监测组件功耗 / 系统运行时间） -->
-        <div class="section">
-          <div class="section-header">
-            <span class="sh-title">主机状态</span>
-            <span class="sh-actions"><a class="link" href="#" data-goto="system">查看 <span class="arr">→</span></a></span>
-          </div>
-          <div class="section-body">
-            <div class="card">
-              <div class="stat-grid host-grid ov-host-grid">
-                <div class="stat">
-                  <div class="stat-label">CPU</div>
-                  <div class="stat-value mid" id="ovHostCpu">--</div>
-                  <div class="stat-sub" id="ovHostCpuSub" hidden></div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">内存</div>
-                  <div class="stat-value mid" id="ovHostMem">--</div>
-                  <div class="stat-sub" id="ovHostMemSub" hidden></div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">磁盘 I/O <span class="info-tip-slot" data-tip="↓ 读取 / ↑ 写入"></span></div>
-                  <div class="stat-value mid host-dual">
-                    <span class="hv" id="ovHostDiskR">↓ --</span>
-                    <span class="hv" id="ovHostDiskW">↑ --</span>
-                  </div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">网络 <span class="info-tip-slot" data-tip="↓ 接收 / ↑ 发送"></span></div>
-                  <div class="stat-value mid host-dual">
-                    <span class="hv" id="ovHostNetR">↓ --</span>
-                    <span class="hv" id="ovHostNetW">↑ --</span>
-                  </div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">监测组件功耗 <span class="info-tip-slot" data-tip="统计当前能够读取功耗遥测的组件之和，例如 CPU Package 与被监控 GPU。不代表整机墙插功耗。"></span></div>
-                  <div class="stat-value mid" id="ovHostPower">--</div>
-                  <div class="stat-sub" id="ovHostPowerSub" hidden></div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">系统运行时间</div>
-                  <div class="stat-value mid ov-uptime-value" id="ovHostUptime">--</div>
-                </div>
-              </div>
+        <!-- 第二行（与主区同卡同 6:4 网格，列线对齐）：左 = GPU 行式
+             （每卡一行，固定列序 名称/显存/负载/温度/功耗；设备顺序稳定；
+             传感器未上报 = 短横线 + hover 原因，不当 0）；右 = 主机摘要
+             （CPU / 内存 / 磁盘 I/O / 网络 / 监测组件功耗 / 系统运行时间） -->
+        <div class="card ov-second-wrap">
+          <div class="ov-gpu-panel">
+            <div class="ov-panel-head">
+              <span class="ov-panel-title">GPU 状态
+                <span id="ovGpuState" class="status-badge paused"><span class="dot"></span><span class="status-text">--</span></span>
+                <span class="ss-hint" id="ovGpuLine"></span>
+              </span>
+              <a class="link" id="ovGpuLink" href="#" data-goto="gpu">查看 <span class="arr">→</span></a>
             </div>
-          </div>
-        </div>
-
-        <!-- 6. GPU 状态（标题含 GPU 计数；每卡仅 利用率/显存占用/温度/功耗 2×2） -->
-        <div class="section">
-          <div class="section-header">
-            <span class="sh-title">GPU 状态
-              <span class="sh-sub"><span id="ovGpuState" class="status-badge paused"><span class="dot"></span><span class="status-text">--</span></span><span class="ss-hint" id="ovGpuLine"></span></span>
-            </span>
-            <span class="sh-actions"><a class="link" id="ovGpuLink" href="#" data-goto="gpu">查看 <span class="arr">→</span></a></span>
-          </div>
-          <div class="section-body">
-            <div class="gpu-mini-grid ov-gpu-grid" id="ovGpuMini"></div>
+            <div class="ov-gpu-head" aria-hidden="true"><span>名称</span><span>显存</span><span>负载</span><span>温度</span><span>功耗</span></div>
+            <div class="ov-gpu-rows" id="ovGpuMini"></div>
             <div class="ov-gpu-unavailable" id="ovGpuUnavailable" hidden></div>
           </div>
-        </div>
-
-        <!-- 7. 监测完整性（5 指标：覆盖率/今日缺口/Token 数据风险/数据库状态/最后采样） -->
-        <div class="section">
-          <div class="section-header">
-            <span class="sh-title">监测完整性</span>
-            <span class="sh-actions"><a class="link" id="dqLink" href="#" data-goto="history">查看 <span class="arr">→</span></a></span>
-          </div>
-          <div class="section-body">
-            <div class="card dq-summary">
-              <div class="stat-grid ov-integrity-grid">
-                <div class="stat">
-                  <div class="stat-label">今日采集覆盖率</div>
-                  <div class="stat-value mid" id="dqCoverage">--</div>
+          <div class="ov-host-panel">
+            <div class="ov-panel-head">
+              <span class="ov-panel-title">主机状态</span>
+              <a class="link" href="#" data-goto="system">查看 <span class="arr">→</span></a>
+            </div>
+            <div class="stat-grid host-grid ov-host-grid">
+              <div class="stat">
+                <div class="stat-label">CPU</div>
+                <div class="stat-value mid" id="ovHostCpu">--</div>
+                <div class="stat-sub" id="ovHostCpuSub" hidden></div>
+              </div>
+              <div class="stat">
+                <div class="stat-label">内存</div>
+                <div class="stat-value mid" id="ovHostMem">--</div>
+                <div class="stat-sub" id="ovHostMemSub" hidden></div>
+              </div>
+              <div class="stat">
+                <div class="stat-label">磁盘 I/O <span class="info-tip-slot" data-tip="↓ 读取 / ↑ 写入"></span></div>
+                <div class="stat-value mid host-dual">
+                  <span class="hv" id="ovHostDiskR">↓ --</span>
+                  <span class="hv" id="ovHostDiskW">↑ --</span>
                 </div>
-                <div class="stat">
-                  <div class="stat-label">今日缺口</div>
-                  <div class="stat-value mid" id="dqGapsToday">--</div>
-                  <div class="stat-sub" id="dqLossToday"></div>
+              </div>
+              <div class="stat">
+                <div class="stat-label">网络 <span class="info-tip-slot" data-tip="↓ 接收 / ↑ 发送"></span></div>
+                <div class="stat-value mid host-dual">
+                  <span class="hv" id="ovHostNetR">↓ --</span>
+                  <span class="hv" id="ovHostNetW">↑ --</span>
                 </div>
-                <div class="stat">
-                  <div class="stat-label">Token 数据风险</div>
-                  <div class="stat-value mid ov-risk-value" id="dqTokenRisk">--</div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">数据库状态</div>
-                  <div class="stat-value mid ov-db-value" id="dqDb">--</div>
-                  <div class="stat-sub" id="dqDbHint"></div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">最后采样</div>
-                  <div class="stat-value mid" id="dqLastSample">--</div>
-                  <div class="stat-sub" id="dqLastSampleTs"></div>
-                </div>
+              </div>
+              <div class="stat">
+                <div class="stat-label">监测组件功耗 <span class="info-tip-slot" data-tip="统计当前能够读取功耗遥测的组件之和，例如 CPU Package 与被监控 GPU。不代表整机墙插功耗。"></span></div>
+                <div class="stat-value mid" id="ovHostPower">--</div>
+                <div class="stat-sub" id="ovHostPowerSub" hidden></div>
+              </div>
+              <div class="stat">
+                <div class="stat-label">系统运行时间</div>
+                <div class="stat-value mid ov-uptime-value" id="ovHostUptime">--</div>
               </div>
             </div>
           </div>
         </div>
+
+        <!-- 监测完整性：全正常时收起（摘要行常显 覆盖率/今日缺口）；出现异常
+             （缺口/Token 风险/库异常/覆盖率<99.9%）自动展开，恢复正常自动收起；
+             手动开合在下一次状态翻转前被尊重。明细 5 指标不变。 -->
+        <details class="ov-integrity-details" id="ovIntegrityDetails">
+          <summary class="ov-integrity-summary">
+            <span class="sh-title">监测完整性</span>
+            <span class="ov-integrity-brief" id="ovIntegrityBrief"></span>
+            <span class="sh-actions"><a class="link" id="dqLink" href="#" data-goto="history">查看 <span class="arr">→</span></a></span>
+          </summary>
+          <div class="card dq-summary">
+            <div class="stat-grid ov-integrity-grid">
+              <div class="stat">
+                <div class="stat-label">今日采集覆盖率</div>
+                <div class="stat-value mid" id="dqCoverage">--</div>
+              </div>
+              <div class="stat">
+                <div class="stat-label">今日缺口</div>
+                <div class="stat-value mid" id="dqGapsToday">--</div>
+                <div class="stat-sub" id="dqLossToday"></div>
+              </div>
+              <div class="stat">
+                <div class="stat-label">Token 数据风险</div>
+                <div class="stat-value mid ov-risk-value" id="dqTokenRisk">--</div>
+              </div>
+              <div class="stat">
+                <div class="stat-label">数据库状态</div>
+                <div class="stat-value mid ov-db-value" id="dqDb">--</div>
+                <div class="stat-sub" id="dqDbHint"></div>
+              </div>
+              <div class="stat">
+                <div class="stat-label">最后采样</div>
+                <div class="stat-value mid" id="dqLastSample">--</div>
+                <div class="stat-sub" id="dqLastSampleTs"></div>
+              </div>
+            </div>
+          </div>
+        </details>
       </section>
 
       

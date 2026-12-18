@@ -635,19 +635,26 @@ def _ov_tps_display_with_streak(
     正值出现立即恢复 active 并清零计数；启动无历史时直接 idle（无可保持值）。
     单点抖动/短暂空窗（如 thinking 阶段输出 counter 暂停增长）不再闪 0。
     """
-    st = streak_state.setdefault(field, {"streak": 0, "last": None})
+    st = streak_state.setdefault(field, {"streak": 0, "last": None, "last_ts": None})
     if not online:
         st["streak"] = 0
         return _overview_tps_display(None, False, metric_supported)
     if value is not None and value > 0:
         st["streak"] = 0
         st["last"] = value
+        st["last_ts"] = time.monotonic()
         return _overview_tps_display(value, True, True)
     st["streak"] += 1
     if st["streak"] < _OV_TPS_ZERO_STREAK_LIMIT and st["last"] is not None:
         # 保持最近活跃值（显示上延续最后已知速率，绝不假 0）
         return _overview_tps_display(st["last"], True, True)
-    return _overview_tps_display(None, True, metric_supported)
+    d = _overview_tps_display(None, True, metric_supported)
+    # 1.6 步骤三：空闲时附带「上次速度 + 距今时间」——前端副标「上次 X tok/s · N 前」，
+    # 空闲语义不被抹掉（0 仍是 0），但用户能看到上一次活跃速率与时刻
+    if st.get("last") is not None and st.get("last_ts") is not None:
+        d["last_value"] = st["last"]
+        d["last_seconds_ago"] = round(max(0.0, time.monotonic() - st["last_ts"]), 1)
+    return d
 
 
 def _strata_realtime_tps(collector, kind: str):
@@ -3396,6 +3403,9 @@ def build_app(
         mtp = {
             "state": mtp_state,
             "accept_rate": (accepted / draft * 100.0) if (mtp_state == "value" and draft > 0) else None,
+            # 1.6 步骤三：来源分子/分母——前端「接受 X / 草稿 Y」说明接受率口径
+            "draft_tokens": int(draft),
+            "accepted_tokens": int(accepted),
         }
         # 当前上下文（§85-§91 优先级：可靠 Slot 占用 > Busy Slot > 省略；
         # 用 n_prompt_tokens + n_decoded，不用 n_prompt_tokens_processed 冒充）
@@ -3442,6 +3452,19 @@ def build_app(
                     "display": "busy",
                     "busy_slots": _srunning, "total_slots": _stotal,
                 }
+        # 1.6 步骤三：当前阶段（前端「当前阶段」大字 + Prefill/Decode 突出 + 空闲标注）。
+        # activity_state：{active,state,phase,source,confidence}；双源失败保留上轮
+        # （source 带 stale: 前缀）。state 词汇：llama.cpp=prompt/decode/idle/unknown；
+        # Strata=reading/queued/generating/active_unknown_phase/draining。
+        _act_raw = getattr(collector, "activity_state", None)
+        _act_payload = None
+        if isinstance(_act_raw, dict):
+            _act_payload = {
+                "active": _act_raw.get("active"),
+                "state": _act_raw.get("state"),
+                "phase": _act_raw.get("phase"),
+                "confidence": _act_raw.get("confidence"),
+            }
         inference = {
             "online": online,
             "prompt_tps": prompt_disp,
@@ -3450,6 +3473,12 @@ def build_app(
             "requests_deferred": (snap or {}).get("requests_deferred") if online else None,
             "mtp": mtp,
             "current_context": current_context,
+            "activity": _act_payload,
+            # 1.6 步骤三：统计窗口口径——Strata=引擎实时速率（Telemetry 短窗）；
+            # llama.cpp=DB 采样差分（collector.poll_interval_seconds 窗）。无法确定
+            # 实时值时前端不拿窗口均值顶替，此标签说明数字口径。
+            "window_label": ("引擎实时速率" if provider == "strata"
+                             else f"采样窗口 {collector.interval:.0f}s"),
             "available": online is not None,
             "sample_timestamp": (latest or {}).get("timestamp") if latest else None,
         }
