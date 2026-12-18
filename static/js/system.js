@@ -167,17 +167,30 @@
     if (eW) { eW.textContent = "↑ " + (w == null ? "--" : F.formatBytes(w) + "/s"); eW.classList.toggle("dim", w == null); }
   }
   /* 能力自适应（§36-§37/§1001/§14）：value 非 null 才显示；null 时隐藏 stat 主体（不长期 --）。
-     保留 stat 占位（避免布局跳动），数值行淡显"不可用"。 */
+     保留 stat 占位（避免布局跳动），数值行淡显。
+     1.6 步骤三：采集异常与硬件不支持分开——曾有值而现在缺失 = 采集异常
+     （显示最后读数 + 「采集中」）；从未有值 = 硬件不支持（「不支持」）。 */
+  var capLast = {};
   function _capabilityStat(id, value, fmt) {
     var el = $(id); if (!el) return;
     if (value != null) {
+      capLast[id] = value;
       el.textContent = fmt(value);
       el.classList.remove("dim");
       el.parentElement.classList.remove("cap-hidden");
+      el.title = "";
+      return;
+    }
+    el.classList.add("dim");
+    el.parentElement.classList.add("cap-hidden");
+    if (capLast[id] != null) {
+      // 采集异常：传感器存在、此前有读数，本轮暂缺（读取失败/provider 重启等）
+      el.textContent = fmt(capLast[id]) + " · 采集中";
+      el.title = "上次读数 " + fmt(capLast[id]) + "；当前暂缺新数据（采集异常，非硬件不支持）。";
     } else {
-      el.textContent = "不可用";
-      el.classList.add("dim");
-      el.parentElement.classList.add("cap-hidden");
+      // 硬件不支持：启动以来从未读到过该传感器
+      el.textContent = "不支持";
+      el.title = "当前硬件/驱动不提供该传感器（硬件不支持，非采集异常）。";
     }
   }
 

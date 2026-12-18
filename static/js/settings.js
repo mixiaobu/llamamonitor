@@ -468,6 +468,8 @@
                + hotFailed.map(function (f) { return f.subscriber; }).join("、");
         }
         ui.toast(msg + "。", (restartCount > 0 || hotFailed.length > 0) ? "warn" : "ok");
+        // 1.6 步骤三：字段名级明细持久显示在保存栏（Toast 易逝，此处可复查）
+        renderSaveResultDetail(data);
         // 1.5.0 阶段三（配置热生效联动）：保存成功后重读 /api/config，把
         // ui.refresh_interval_seconds / collector.poll_interval_seconds 热应用
         // 到轮询器与新鲜度阈值（免刷新页面；失败静默保留旧值）。
@@ -521,6 +523,73 @@
     application: { setWebHost: { g: "web", k: "host" }, setWebPort: { g: "web", k: "port" } },
     updates: { setUpdatesEnabled: { g: "updates", k: "check_enabled" }, setUpdateInterval: { g: "updates", k: "check_interval_hours" }, setUpdateAutoDownload: { g: "updates", k: "auto_download" } }
   };
+
+  /* 1.6 步骤三（任务书 §设置）：配置路径（g.k）→ 表单项目类级名称。
+     保存后「实际生效项 / 仍待重启项」明细用；映射不到的路径回退原始路径。 */
+  var FIELD_LABEL_INDEX = null;
+  function fieldLabelFor(path) {
+    if (!FIELD_LABEL_INDEX) {
+      FIELD_LABEL_INDEX = {};
+      for (var sec in SECTION_FIELDS) {
+        (function (sec) {
+          Object.keys(SECTION_FIELDS[sec]).forEach(function (id) {
+            var spec = SECTION_FIELDS[sec][id];
+            var el = $(id);
+            var row = el && el.closest ? el.closest(".setting-row") : null;
+            var titleEl = row ? row.querySelector(".setting-title") : null;
+            var label = titleEl
+              ? titleEl.textContent.replace(/\s*(需重启|即时生效)\s*$/, "").trim()
+              : (spec.g + "." + spec.k);
+            FIELD_LABEL_INDEX[spec.g + "." + spec.k] = label || (spec.g + "." + spec.k);
+          });
+        })(sec);
+      }
+    }
+    return FIELD_LABEL_INDEX[path] || path;
+  }
+
+  /* 1.6 步骤三：保存后明细——实际生效项 / 仍待重启项 / 热更失败项（字段名级，
+     持久显示在保存栏；Toast 只报数量，此处报清单，重启后仍可查看） */
+  function renderSaveResultDetail(data) {
+    var box = $("saveResultDetail");
+    if (!box) return;
+    var hot = (data.hot_applied || []).concat(data.frontend_applied || []);
+    var restart = data.restart_fields || (data.restart_required ? (data.changed || []) : []);
+    var failed = (data.hot_failed || []).map(function (f) { return f.subscriber || "组件"; });
+    if (!hot.length && !restart.length && !failed.length) {
+      box.hidden = true;
+      box.textContent = "";
+      return;
+    }
+    var parts = [];
+    if (hot.length) parts.push("即时生效：" + hot.map(fieldLabelFor).join("、"));
+    if (restart.length) parts.push("待重启：" + restart.map(fieldLabelFor).join("、"));
+    if (failed.length) parts.push("热更失败（重启后生效）：" + failed.join("、"));
+    box.textContent = parts.join(" · ");
+    box.hidden = false;
+  }
+
+  /* 1.6 步骤三：分类内汇总——每张设置卡按逐项 eff 徽标计数注入汇总行
+     （徽标是唯一事实源，汇总行动态生成，不手写字面量） */
+  function renderSettingsEffSummary() {
+    document.querySelectorAll(".settings-card").forEach(function (card) {
+      var hot = card.querySelectorAll(".eff-badge-hot").length;
+      var restart = card.querySelectorAll(".eff-badge:not(.eff-badge-hot)").length;
+      var line = card.querySelector(".settings-eff-summary");
+      if (!hot && !restart) { if (line) line.remove(); return; }
+      if (!line) {
+        line = document.createElement("div");
+        line.className = "settings-eff-summary";
+        var desc = card.querySelector(".settings-desc");
+        if (desc && desc.nextSibling) card.insertBefore(line, desc.nextSibling);
+        else card.insertBefore(line, card.firstChild);
+      }
+      var parts = [];
+      if (hot) parts.push(hot + " 项即时生效");
+      if (restart) parts.push(restart + " 项需重启");
+      line.textContent = parts.join(" · ");
+    });
+  }
 
   /* 从 initialConfig（Saved State）读取某表单字段的原始值并写回 DOM */
   function restoreField(id) {
@@ -1441,6 +1510,11 @@
     bind("btnOpenBackups", "click", function () { openFolderTarget("backups"); });
     bind("btnExitApp", "click", exitApp);
     // About
+    bind("btnAboutUpdate", "click", function () {
+      // 1.6 步骤三（任务书 §关于）：更新入口优先——直达设置页「软件更新」分区
+      if (LM.nav && LM.nav.showPage) LM.nav.showPage("settings");
+      goToSection("updates");
+    });
     bind("btnCopyDiag", "click", copyDiagInfo);
     bind("btnAboutOpenData", "click", function () { openFolderTarget("data"); });
     bind("btnAboutCopyDataDir", "click", function () {
@@ -1578,6 +1652,7 @@
 
   function initSettings() {
     init();
+    renderSettingsEffSummary();
     if (LM.nav && LM.nav.registerNavGuard) LM.nav.registerNavGuard("settings", unsavedGuard);
   }
 

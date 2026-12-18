@@ -1,0 +1,273 @@
+{
+ "widths": {
+  "1600x900": {
+   "overview": {
+    "id": "page-overview",
+    "clientWidth": 1600,
+    "secOverflow": 8,
+    "docOverflow": 0,
+    "hidden": 4,
+    "tables": 0
+   },
+   "usage": {
+    "id": "page-usage",
+    "clientWidth": 1600,
+    "secOverflow": 0,
+    "docOverflow": 0,
+    "hidden": 1,
+    "tables": 1
+   },
+   "performance": {
+    "id": "page-performance",
+    "clientWidth": 1600,
+    "secOverflow": 0,
+    "docOverflow": 0,
+    "hidden": 5,
+    "tables": 2
+   },
+   "perf": {
+    "id": "page-perf",
+    "clientWidth": 1600,
+    "secOverflow": 0,
+    "docOverflow": 0,
+    "hidden": 6,
+    "tables": 6
+   },
+   "system": {
+    "id": "page-system",
+    "clientWidth": 1600,
+    "secOverflow": 0,
+    "docOverflow": 0,
+    "hidden": 2,
+    "tables": 1
+   },
+   "gpu": {
+    "id": "page-gpu",
+    "clientWidth": 1600,
+    "secOverflow": 0,
+    "docOverflow": 0,
+    "hidden": 0,
+    "tables": 1
+   },
+   "history": {
+    "id": "page-history",
+    "clientWidth": 1600,
+    "secOverflow": 0,
+    "docOverflow": 0,
+    "hidden": 5,
+    "tables": 2
+   },
+   "settings": {
+    "id": "page-settings",
+    "clientWidth": 1600,
+    "secOverflow": 0,
+    "docOverflow": 0,
+    "hidden": 39,
+    "tables": 0
+   },
+   "about": {
+    "id": "page-about",
+    "clientWidth": 1600,
+    "secOverflow": 0,
+    "docOverflow": 0,
+    "hidden": 2,
+    "tables": 0
+   }
+  },
+  "1920x1080": {
+   "overview": {
+    "id": "page-overview",
+    "clientWidth": 1920,
+    "secOverflow": 8,
+    "docOverflow": 0,
+    "hidden": 5,
+    "tables": 0
+   },
+   "usage": {
+    "id": "page-usage",
+    "clientWidth": 1920,
+    "secOverflow": 0,
+    "docOverflow": 0,
+    "hidden": 1,
+    "tables": 1
+   },
+   "performance": {
+    "id": "page-performance",
+    "clientWidth": 1920,
+    "secOverflow": 0,
+    "docOverflow": 0,
+    "hidden": 5,
+    "tables": 2
+   },
+   "perf": {
+    "id": "page-perf",
+    "clientWidth": 1920,
+    "secOverflow": 0,
+    "docOverflow": 0,
+    "hidden": 6,
+    "tables": 6
+   },
+   "system": {
+    "id": "page-system",
+    "clientWidth": 1920,
+    "secOverflow": 0,
+    "docOverflow": 0,
+    "hidden": 2,
+    "tables": 1
+   },
+   "gpu": {
+    "id": "page-gpu",
+    "clientWidth": 1920,
+    "secOverflow": 0,
+    "docOverflow": 0,
+    "hidden": 0,
+    "tables": 1
+   },
+   "history": {
+    "id": "page-history",
+    "clientWidth": 1920,
+    "secOverflow": 0,
+    "docOverflow": 0,
+    "hidden": 5,
+    "tables": 2
+   },
+   "settings": {
+    "id": "page-settings",
+    "clientWidth": 1920,
+    "secOverflow": 0,
+    "docOverflow": 0,
+    "hidden": 39,
+    "tables": 0
+   },
+   "about": {
+    "id": "page-about",
+    "clientWidth": 1920,
+    "secOverflow": 0,
+    "docOverflow": 0,
+    "hidden": 2,
+    "tables": 0
+   }
+  }
+ },
+ "zoom": {
+  "100pct": {
+   "id": "page-overview",
+   "clientWidth": 1366,
+   "secOverflow": 8,
+   "docOverflow": 0,
+   "hidden": 5,
+   "tables": 0,
+   "perf": {
+    "id": "page-perf",
+    "clientWidth": 1366,
+    "secOverflow": 0,
+    "docOverflow": 0,
+    "hidden": 6,
+    "tables": 6
+   }
+  },
+  "125pct": {
+   "id": "page-overview",
+   "clientWidth": 1093,
+   "secOverflow": 8,
+   "docOverflow": 0,
+   "hidden": 5,
+   "tables": 0,
+   "perf": {
+    "id": "page-perf",
+    "clientWidth": 1093,
+    "secOverflow": 0,
+    "docOverflow": 0,
+    "hidden": 6,
+    "tables": 6
+   }
+  },
+  "150pct": {
+   "id": "page-overview",
+   "clientWidth": 911,
+   "secOverflow": 8,
+   "docOverflow": 0,
+   "hidden": 4,
+   "tables": 0,
+   "perf": {
+    "id": "page-perf",
+    "clientWidth": 911,
+    "secOverflow": 0,
+    "docOverflow": 0,
+    "hidden": 6,
+    "tables": 6
+   }
+  }
+ },
+ "cross": {
+  "c1_fast_range_switch": {
+   "vals": [
+    "24 小时",
+    "7 天",
+    "30 天",
+    "全部",
+    "自定义"
+   ],
+   "activeText": null,
+   "activeVal": null,
+   "stateRange": "custom",
+   "lastReq": "/api/perf/requests?limit=200&offset=0",
+   "nReqCalls": 2
+  },
+  "c2_edit_during_autorefresh": {
+   "inputValue": "step4xyz",
+   "filterInstanceId": "step4xyz",
+   "cycleOk": 5,
+   "staleVisible": false,
+   "after_tick": {
+    "reqUrls": [
+     "/api/perf/requests?limit=200&offset=0&instance_id=step4xyz"
+    ]
+   }
+  },
+  "c3_consecutive_load_more": {
+   "before": {
+    "offset": 200,
+    "n": 200
+   },
+   "after": {
+    "offset": 400,
+    "n": 400
+   },
+   "dupIds": 0,
+   "moreHidden": true,
+   "limit": 200
+  },
+  "c4_partial_failure": {
+   "noteVisible": true,
+   "noteText": "⚠ 20:38:12 刷新失败：统计——展示同筛选上次成功数据；点击\"刷新\"重试。",
+   "statsKept": true,
+   "requestsRows": 200,
+   "noteHiddenAfterRecovery": true,
+   "cycleOkAfter": 5
+  },
+  "c1_fast_range_switch_aria": {
+   "labels": [
+    "24 小时",
+    "7 天",
+    "30 天",
+    "全部",
+    "自定义"
+   ],
+   "pressedCount": 1,
+   "pressed": [
+    "自定义"
+   ],
+   "stateRange": "custom",
+   "nReqCalls": 2,
+   "lastReq": "/api/perf/requests?limit=200&offset=0",
+   "staleVisible": false,
+   "slow_30d": {
+    "pressed": [
+     "30 天"
+    ],
+    "stateRange": "30d"
+   }
+  }
+ }
+}

@@ -564,8 +564,7 @@
     var st = activeSlotStats();
     var text = st ? st.active + " / " + st.total : F.NA;
     setStatValue("perfActiveSlots", text);
-    // 1.3.3：运行时状态「活跃/总 Slot」（rtSlots）由 1s 实时任务独占写入
-    //（§22 单一数据源）；这里只驱动顶部摘要（perfActiveSlots）。
+    // 1.6 步骤三：「活跃/总 Slot」仅顶部 KPI 一处展示（rtSlots 卡已移除，§22 单一数据源）。
   }
 
   /* 当前序列长度（§66/§133：所有活跃 Slot 的 n_prompt_tokens + n_decoded 最大值；
@@ -772,6 +771,28 @@
     if (state.historyRange === "custom" && state.historyCustom)
       return state.historyCustom.start_date + " ~ " + state.historyCustom.end_date;
     return { "24h": "近 24 小时", "7d": "近 7 天", "30d": "近 30 天", "all": "全部" }[state.historyRange] || "近 7 天";
+  }
+  // 1.6 步骤三：历史页顶部「筛选范围 + 受影响时长」（任务书：顶部显示筛选范围与受影响时长）。
+  // 预设范围的标签即受影响时长；自定义范围给具体日期与天数；「全部」= 自监测开始。
+  function updateHistoryRangeSummary() {
+    var el = $("historyRangeSummary");
+    if (!el) return;
+    var label = historyRangeLabel();
+    var span = "";
+    if (state.historyRange === "custom" && state.historyCustom) {
+      var s = state.historyCustom.start_date, e = state.historyCustom.end_date;
+      var days = Math.round((new Date(e) - new Date(s)) / 86400000) + 1;
+      span = days + " 天（" + s + " ~ " + e + "）";
+    } else if (state.historyRange === "all") {
+      span = "自监测开始";
+    } else if (state.historyRange === "24h") {
+      span = "24 小时";
+    } else if (state.historyRange === "7d") {
+      span = "7 天";
+    } else if (state.historyRange === "30d") {
+      span = "30 天";
+    }
+    el.textContent = span ? "筛选范围：" + label + " · 受影响时长 " + span : "筛选范围：" + label;
   }
   // 当前时间是否跨日（09:29:41 → 09:29:48 同秒级；跨日 09-29 23:59:58 → 09-30 00:00:12）
   function gapTimeCell(g) {
@@ -1219,6 +1240,7 @@
     // hard=true（进页 / 切 Range / 切 Filter）：缺口+事件清空重拉。
     // hard=false（轮询，§303-304）：soft 刷新——不清屏，第 1 页原子替换（慢 API 下不闪烁）。
     var gen = ++state.historyGen;
+    updateHistoryRangeSummary(); // 1.6 步骤三：顶部范围摘要即时反馈（不等数据返回）
     if (!hard) state.histGapsShowAll = false;
     Promise.allSettled([
       api.get("/api/history/summary?" + historyRangeParams()),
@@ -1560,6 +1582,9 @@
     // ---- 1.1 GPU 进程（只读；WDDM 下 used_memory 常 null -> --） ----
     renderGpuProcesses(d.processes || []);
     renderGpuPick(d.detected || [], d.gpu_uuids_monitored || []);
+    // 1.6 步骤三：单卡拉满整行 + 卡片与 gpuPick 选中态联动（突出选中卡）
+    box.classList.toggle("is-single", gpus.length === 1);
+    syncGpuCardPick();
     // Round-6：概览「GPU 状态」改由 /api/overview 统一驱动（renderOvGpu）。
     // overview 尚未首载时由 /api/gpu/status bootstrap 填充概览迷你卡（GPU 页
     // 用独立的 gpuCards/gpuPageState，不受影响）；首载后不再覆写。
@@ -1768,6 +1793,18 @@
     });
   }
 
+  // 1.6 步骤三：卡片 ↔ gpuPick 选中态联动——未勾选的卡淡化（曲线也不画它），
+  // 勾选/监控中的卡保持常亮形成对比。未监控卡默认淡化（无实时数据，画出来是误导）。
+  function syncGpuCardPick() {
+    var box = $("gpuCards");
+    if (!box) return;
+    var kids = box.children;
+    for (var i = 0; i < kids.length; i++) {
+      var u = kids[i].dataset ? kids[i].dataset.uuid : null;
+      if (u) kids[i].classList.toggle("is-off", state.gpuVisible[u] === false);
+    }
+  }
+
   function renderGpuPick(detected, monitored) {
     var box = $("gpuPick");
     if (!box) return;
@@ -1801,6 +1838,7 @@
       cb.addEventListener("change", function () {
         state.gpuVisible[g.uuid] = cb.checked;
         label.classList.toggle("on", cb.checked);
+        syncGpuCardPick(); // 1.6 步骤三：卡片淡化/常亮跟随勾选
         redrawGpuCharts();
       });
       label.appendChild(cb);
@@ -2434,6 +2472,10 @@
       var sev = it.severity === "error" || it.severity === "warning" ? it.severity : "info";
       var row = document.createElement("div");
       row.className = "attention-item sev-" + sev;
+      // 1.6 步骤三：提醒可点击跳转监控历史——保留当前范围与筛选（定位条件不重置）
+      row.setAttribute("role", "button");
+      row.tabIndex = 0;
+      row.title = "在监控历史中查看（保留当前范围与筛选）";
       var dot = document.createElement("span"); dot.className = "attention-dot";
       var body = document.createElement("div"); body.className = "attention-body";
       var title = document.createElement("div"); title.className = "attention-title";
@@ -2452,6 +2494,10 @@
       var more = document.createElement("div");
       more.className = "attention-more";
       more.textContent = "还有 " + remaining + " 项提醒，详见监测历史。";
+      // 1.6 步骤三：同样可点击跳转（保留定位条件）
+      more.setAttribute("role", "button");
+      more.tabIndex = 0;
+      more.title = "在监控历史中查看其余提醒（保留当前范围与筛选）";
       list.appendChild(more);
     }
     // 展开/收起按钮文案与 aria 状态同步（点击处理见下方委托监听）
@@ -2478,6 +2524,13 @@
       }
       return;
     }
+    // 1.6 步骤三：提醒条目/「还有 N 项」点击跳转监控历史——state.historyRange 与
+    // 缺口/事件筛选保持不变（定位条件保留），registerPage("history") 按当前条件重拉。
+    var attItem = t.closest(".attention-item, .attention-more");
+    if (attItem && attItem.closest("#ovAttentionSection")) {
+      LM.nav.showPage("history");
+      return;
+    }
     var detToggle = t.closest("#ovDetailsToggle");
     if (detToggle) {
       ev.preventDefault();
@@ -2488,6 +2541,18 @@
         detToggle.setAttribute("aria-expanded", open ? "true" : "false");
         detToggle.textContent = open ? "收起详情 ▴" : "详情 ▾";
       }
+    }
+  });
+
+  /* 1.6 步骤三：提醒条目键盘可达（role=button + tabindex=0；Enter/Space 等价点击）。 */
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key !== "Enter" && ev.key !== " " && ev.key !== "Spacebar") return;
+    var t = ev.target;
+    if (!t || !t.closest) return;
+    var item = t.closest(".attention-item, .attention-more");
+    if (item && item.closest("#ovAttentionSection")) {
+      ev.preventDefault();
+      LM.nav.showPage("history");
     }
   });
 
@@ -2669,9 +2734,7 @@
     renderFreshnessBadge();
     var act = d.activity || {};
     var th = d.throughput || {};
-    var req = d.requests || {};
     var tok = d.tokens || {};
-    var slots = d.slots || {};
     var provider = state.provider;
     if (provider === "strata") {
       // G 段当前值（1s 节奏；会话缓存/请求/硬件/运行时长仍由 strataLive 驱动）
@@ -2715,11 +2778,8 @@
       }
       // 1.3.6（§16/§17）：最新请求首 Token 耗时（服务器侧口径）
       _stFirstToken(d.request_lifecycle);
-      // 1.3.6（§8/§24）：处理中请求首选 Telemetry work.active
-      var procN = req.active != null ? req.active : req.processing;
-      _stText("stRunning", procN == null ? null
-        : (procN || 0) + (slots.active ? "（Slot 外 " + slots.active + "）" : ""));
-      _stText("stWaiting", req.waiting != null ? String(req.waiting) : null);
+      // 1.6 步骤三：处理中/等待请求数由顶部 KPI（perfProcessing/perfQueued）唯一展示，
+      // G 段不再重复（Strata 处理中优先 Telemetry work.active 的语义见 KPI tooltip）
       var gen = tok.generated, max = tok.max_tokens;
       _stText("stProgress", act.active && gen != null && max ? F.formatInt(gen) + " / " + F.formatInt(max)
         : act.active && gen != null ? F.formatInt(gen) : null);
@@ -2738,14 +2798,9 @@
         }
         hint.textContent = parts.join(" · ");
       }
-    } else {
-      // llama.cpp：运行时状态「活跃/总 Slot」由实时任务独占（1s）；
-      // 当前序列长度（需逐 slot 明细）仍由 2s slots 任务驱动。
-      if (slots.active != null && slots.total != null) {
-        var st = $("rtSlots");
-        if (st) { st.textContent = slots.active + " / " + slots.total; st.classList.remove("dim"); }
-      }
     }
+    // 1.6 步骤三：llama.cpp 分支原写「活跃/总 Slot」（rtSlots）——该卡已由顶部 KPI
+    // （perfActiveSlots）唯一展示，分支删除；当前序列长度仍由 2s slots 任务驱动。
   }
 
   /* ================= 数据新鲜度 badge（Page Header 右侧；1.3.3 §15 四态） =================
@@ -3194,6 +3249,10 @@
     if (mtp) mtp.hidden = isStrata;
     var llamaOnly = document.querySelectorAll(".js-llama-only");
     for (var i = 0; i < llamaOnly.length; i++) llamaOnly[i].style.display = isStrata ? "none" : "";
+    // 1.6 步骤三：性能页前置的 Strata 专属段（实时推理状态 / 延迟分布）——
+    // 不在 #strataOnly 容器内（主区排序需要），随 provider 切换显示/隐藏
+    var strataOnlyEls = document.querySelectorAll(".js-strata-only");
+    for (var j = 0; j < strataOnlyEls.length; j++) strataOnlyEls[j].style.display = isStrata ? "" : "none";
     // 「模型与运行环境」标题 + 字段标签（Strata 渲染器会再覆盖为 Strata 语义）
     var t = $("modelEnvTitle");
     if (t && t.firstChild && t.firstChild.nodeType === 3) {
@@ -3241,7 +3300,7 @@
     var live = d.live || {};
     var busy = !!live.busy;
     // ---- G. 实时推理状态 ----
-    // 1.3.3：当前值（stPhase/stTokS/stTokSMean/stPrefill/stRunning/stWaiting/stProgress）
+    // 1.3.3：当前值（stPhase/stTokS/stTokSMean/stPrefill/stProgress；1.6 步骤三：处理中/等待/活跃 Slot 由顶部 KPI 唯一展示）
     // 由 1s 实时任务 renderRealtime 独占写入（§22 单一数据源，避免两套轮询互相覆盖）；
     // 1.3.6：stProgressHint（Prompt Read 进度 + 已持续时长）也归 renderRealtime
     // 独占（/api/realtime progress 字段）；这里只写本端点独有的低频/附加字段。
@@ -3434,7 +3493,7 @@
     // ---- 运行时摘要兜底 + 模型环境（F 段） ----
     var slotsCount = (d.slots && d.slots.length) || null;
     if (slotsCount != null && live.running != null) {
-      var st = $("rtSlots"); if (st) st.textContent = live.running + " / " + slotsCount;
+      // 1.6 步骤三：活跃 Slot 由顶部 KPI（perfActiveSlots）唯一展示（rtSlots 卡已移除）
       var ps = $("perfActiveSlots"); if (ps) ps.textContent = live.running + " / " + slotsCount;
     }
     var model = d.model;

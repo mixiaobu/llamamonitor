@@ -921,6 +921,15 @@ class PerfRisk2StaleRetentionContractTests(unittest.TestCase):
 
     def test_stale_note_element_exists(self):
         self.assertIn('id="perfStaleNote"', self.html)
+        # 1.6 步骤三补：能力横幅与失败条必须位于「性能分析」页节（page-perf）——
+        # 此前误置「推理性能」页节（page-performance），失败/不支持发生在分析页
+        # 时横幅渲染在隐藏节内，用户永远看不到
+        perf_seg = self.html.split('id="page-perf"', 1)[1].split("</section>", 1)[0]
+        self.assertIn('id="perfStaleNote"', perf_seg)
+        self.assertIn('id="perfUnsupported"', perf_seg)
+        real_seg = self.html.split('id="page-performance"', 1)[1].split("</section>", 1)[0]
+        self.assertNotIn('id="perfStaleNote"', real_seg)
+        self.assertNotIn('id="perfUnsupported"', real_seg)
 
     def test_state_exported_for_checks(self):
         self.assertIn("_state: state", self.js)
@@ -1114,6 +1123,104 @@ class UsagePageRedesignContractTests(unittest.TestCase):
         # 已删除的旧块不得残留
         self.assertNotIn(".us-comp-legend", self.css)
         self.assertNotIn(".us-insights", self.css)
+
+
+class PerfPageReorderContractTests(unittest.TestCase):
+    """1.6 步骤三性能页契约（任务书 :81「性能」行）：主区先看实时阶段/吞吐/延迟；
+    重复的活动请求与排队数字只显示一次（顶部 KPI 唯一展示）；前置的 Strata 专属段
+    随 provider 切换显隐。静态断言（与本文件既有风格一致）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (STATIC / "index.html").read_text(encoding="utf-8")
+        cls.js = (STATIC / "js" / "app.js").read_text(encoding="utf-8")
+        # 性能页 HTML 切片（page-performance 到下一页 page-perf=分析）
+        p0 = cls.html.index('id="page-performance"')
+        p1 = cls.html.index('id="page-perf"')
+        cls.perf_html = cls.html[p0:p1]
+
+    def test_phase_throughput_latency_order(self):
+        # 任务书 :81：主区先看实时阶段/吞吐/延迟——G 在 B 前、G2 在 B 后 C 前
+        # （以 id 锚定，避免页头说明文字里的「延迟分布」误匹配）
+        anchors = ('id="stPhase"', 'id="perfThroughputRange"', 'id="stLatencySection"',
+                   "<!-- C. 运行时状态", 'id="llmSlotList"')
+        pos = [self.perf_html.index(a) for a in anchors]
+        self.assertEqual(pos, sorted(pos), f"性能页区块顺序应为 {anchors}")
+        # 前置段挂 js-strata-only（provider 切换显隐），且恰为两段
+        self.assertEqual(self.perf_html.count('class="section js-strata-only"'), 2)
+        self.assertIn('<div class="section js-strata-only" id="stLatencySection">', self.perf_html)
+
+    def test_request_numbers_shown_once(self):
+        # 任务书 :81：重复的活动请求与排队数字只显示一次——G 段不再有
+        # 处理中/等待/活跃 Slot 卡，顶部 KPI 唯一承载
+        for gone in ('id="stRunning"', 'id="stWaiting"', 'id="rtSlots"'):
+            self.assertNotIn(gone, self.perf_html, gone)
+        for keep in ('id="perfProcessing"', 'id="perfQueued"', 'id="perfActiveSlots"'):
+            self.assertIn(keep, self.perf_html, keep)
+        # KPI tooltip 注明唯一展示与 Strata 数据源优先级
+        self.assertIn("本页唯一展示处", self.perf_html)
+        # 写入端同步清理：app.js 不再写已删除的 id
+        self.assertNotIn('_stText("stRunning"', self.js)
+        self.assertNotIn('_stText("stWaiting"', self.js)
+        self.assertNotIn('$("rtSlots")', self.js)
+
+    def test_provider_layout_switches_fronted_sections(self):
+        # applyProviderLayout 增加 .js-strata-only 循环（前置段不在 #strataOnly 容器内）
+        self.assertIn('var strataOnlyEls = document.querySelectorAll(".js-strata-only");', self.js)
+        self.assertIn('strataOnlyEls[j].style.display = isStrata ? "" : "none";', self.js)
+        # #strataOnly 仍承载 H-K 段（G/G2 已移出）
+        self.assertIn('<div id="strataOnly">', self.html)
+        so = self.html.index('<div id="strataOnly">')
+        self.assertIn("会话缓存与 Draft", self.html[so:so + 400])
+
+
+class Step3SettingsAboutContractTests(unittest.TestCase):
+    """1.6 步骤三设置/关于页契约（任务书 :86-:87）：分类内汇总「即时生效/需重启」；
+    保存后显示实际生效项与仍待重启项（字段名级、持久）；关于页版本/更新/诊断入口
+    优先，目录/Schema/许可/隐私收纳详情。静态断言（与本文件既有风格一致）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (STATIC / "index.html").read_text(encoding="utf-8")
+        cls.js = (STATIC / "js" / "settings.js").read_text(encoding="utf-8")
+        cls.css = (STATIC / "css" / "pages.css").read_text(encoding="utf-8")
+
+    def test_settings_eff_summary_pipeline(self):
+        # 汇总行动态注入（徽标为唯一事实源），initSettings 调用
+        self.assertIn("function renderSettingsEffSummary()", self.js)
+        self.assertIn('card.querySelectorAll(".eff-badge-hot").length', self.js)
+        self.assertIn('card.querySelectorAll(".eff-badge:not(.eff-badge-hot)").length', self.js)
+        self.assertIn("renderSettingsEffSummary();", self.js)
+        self.assertIn(".settings-eff-summary", self.css)
+
+    def test_save_result_detail_field_names(self):
+        # 保存栏明细容器 + 字段名映射（g.k → setting-title 去徽标文本）
+        self.assertIn('id="saveResultDetail"', self.html)
+        self.assertIn("function renderSaveResultDetail(data)", self.js)
+        self.assertIn("function fieldLabelFor(path)", self.js)
+        self.assertIn('replace(/\\s*(需重启|即时生效)\\s*$/, "")', self.js)
+        # 保存成功路径调用；Toast 计数保留（数量+清单双通道）
+        self.assertIn("renderSaveResultDetail(data);", self.js)
+        self.assertIn(".save-result-detail", self.css)
+
+    def test_about_entries_priority_and_details(self):
+        # 更新入口按钮（关于页 → 设置页 updates 分区）
+        self.assertIn('id="btnAboutUpdate"', self.html)
+        self.assertIn('bind("btnAboutUpdate", "click"', self.js)
+        self.assertIn('goToSection("updates");', self.js)
+        # 目录/Schema/安装方式 + 隐私 + 许可收纳进 <details>
+        self.assertEqual(self.html.count('class="about-details"'), 3)
+        self.assertIn("<summary>目录、Schema 与安装方式</summary>", self.html)
+        self.assertIn("<summary>工作方式与隐私</summary>", self.html)
+        self.assertIn("<summary>许可</summary>", self.html)
+        self.assertIn("MIT 许可", self.html)
+        # 版本/平台保持顶层优先（不在 details 内）
+        p0 = self.html.index('id="page-about"')
+        about = self.html[p0:]
+        d0 = about.index("<details")
+        self.assertLess(about.index('id="aboutVersionRow"'), d0)
+        self.assertLess(about.index('id="aboutPlatform"'), d0)
+        self.assertIn(".about-details", self.css)
 
 
 if __name__ == "__main__":

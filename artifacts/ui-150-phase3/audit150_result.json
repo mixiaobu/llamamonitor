@@ -105,12 +105,12 @@
     {
       "name": "G1 attention 区块显隐与 API 一致",
       "ok": true,
-      "detail": "dom={'hidden': False, 'items': 3, 'more': None} api_hidden=False att={'total_count': 3, 'remaining': 0, 'hidden': False}"
+      "detail": "dom={'hidden': False, 'items': 2, 'more': None} api_hidden=False att={'total_count': 2, 'remaining': 0, 'hidden': False}"
     },
     {
       "name": "G2 attention item 行数=API items 数",
       "ok": true,
-      "detail": "dom=3 api=3"
+      "detail": "dom=2 api=2"
     },
     {
       "name": "G3 「还有 N 项提醒」仅 remaining>0",
@@ -150,7 +150,7 @@
     {
       "name": "E1 usageFreshness badge 可见+文案",
       "ok": true,
-      "detail": "badge={'hidden': False, 'cls': 'freshness-badge live', 'text': '实时 · 刚刚'}"
+      "detail": "badge={'hidden': False, 'cls': 'freshness-badge live', 'text': '实时'}"
     },
     {
       "name": "E2 daily 在 usage 页激活",

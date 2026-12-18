@@ -491,8 +491,6 @@
 
       
       <section class="page" id="page-performance">
-        <div id="perfUnsupported" hidden style="margin:0 0 10px"></div>
-<div id="perfStaleNote" hidden style="margin:0 0 10px"></div>
         <div class="page-header">
           <div class="ph-head">
             <h1 class="page-title">推理性能 <span class="info-tip-slot" data-tip="延迟分位数分布（TTFT / ITL / E2E）仅 Strata 后端提供（Prometheus histogram，见本页「延迟分布」段）；llama.cpp 无 histogram 导出，逐请求延迟只能用吞吐样本中的 prompt/predicted 处理时长近似（slot 侧口径）。"></span></h1>
@@ -520,12 +518,77 @@
             <div class="ps-value" id="perfProcessing">--</div>
           </div>
           <div class="ps-item">
-            <div class="ps-key">等待中请求 <span class="info-tip-slot" data-tip="当前延后/等待调度的请求数量。llama.cpp：Deferred requests；Strata：排队中请求数（waiting）。"></span></div>
+            <div class="ps-key">等待中请求 <span class="info-tip-slot" data-tip="当前延后/等待调度的请求数量。llama.cpp：Deferred requests；Strata：排队中请求数（waiting）。1.6 步骤三：本页唯一展示处（实时推理状态区不再重复）；Strata 处理中优先 Telemetry work.active（含 Slot 外请求），回退 live.running。"></span></div>
             <div class="ps-value" id="perfQueued">--</div>
           </div>
           <div class="ps-item">
             <div class="ps-key">活跃 Slot</div>
             <div class="ps-value" id="perfActiveSlots">--</div>
+          </div>
+        </div>
+
+        <!-- G. 实时推理状态（Strata /metrics live + /status；§33-§40）
+             1.6 步骤三：从 #strataOnly 前置到吞吐区之前——主区先看实时阶段（任务书：阶段/吞吐/延迟）。
+             处理中/等待请求与活跃 Slot 的重复数字已去重（顶部 KPI 唯一展示，1.6 步骤三）。 -->
+        <div class="section js-strata-only">
+          <div class="section-header">
+            <span class="sh-title">实时推理状态</span>
+            <span class="sh-actions"><span class="sh-sub">Strata 实时</span></span>
+          </div>
+          <div class="section-body">
+            <div class="card">
+              <div class="stat-grid strata-live-grid">
+                <div class="stat">
+                  <div class="stat-label">当前阶段 <span class="info-tip-slot" data-tip="Strata 实时推理阶段（1.3.6 统一活动判定）：空闲 / 排队 / 处理 Prompt / 生成（含思考阶段）/ 收尾 / 状态未知。信号来源：Telemetry work.active + /metrics live.state + /status busy，任一新鲜有效信号即视为有活动。"></span></div>
+                  <div class="stat-value mid" id="stPhase">--</div>
+                </div>
+                <div class="stat">
+                  <div class="stat-label">当前生成速度 <span class="info-tip-slot" data-tip="实时生成吞吐（tok/s），仅在生成中有效。1.3.6：优先 Telemetry 引擎报告速率（通常 2s 窗口，副标注明窗口长度），回退 /metrics live.tok_s。"></span></div>
+                  <div class="stat-value mid" id="stTokS">--</div>
+                  <div class="stat-hint" id="stTokSHint"></div>
+                </div>
+                <div class="stat">
+                  <div class="stat-label">平均生成速度 <span class="info-tip-slot" data-tip="会话平均生成吞吐（tok/s）。来源：/metrics live.tok_s_mean。"></span></div>
+                  <div class="stat-value mid" id="stTokSMean">--</div>
+                </div>
+                <div class="stat">
+                  <div class="stat-label">Prompt 处理速度 <span class="info-tip-slot" data-tip="Prefill 阶段平均吞吐（tok/s）。来源：/metrics live.prefill_tok_s_mean。"></span></div>
+                  <div class="stat-value mid" id="stPrefill">--</div>
+                </div>
+                <div class="stat">
+                  <div class="stat-label">当前请求进度 <span class="info-tip-slot" data-tip="当前请求已生成 Token / 生成预算；仅处理中有效。来源：/metrics live.generated 与 max_tokens。Prompt 处理中时副标显示 Prompt Read 真实进度（prompt_read / prompt_total）。"></span></div>
+                  <div class="stat-value mid" id="stProgress">--</div>
+                  <div class="stat-hint" id="stProgressHint"></div>
+                </div>
+                <div class="stat">
+                  <div class="stat-label">服务整体输出吞吐 <span class="info-tip-slot" data-tip="1.3.6：服务整体实时输出吞吐（tok/s）= Telemetry rates.output_tokens_server_counter 差分（同实例、Counter 不倒退、时间差 ≤30s）。与单请求引擎速率口径不同，不做平均；首个采样/重启后显示 --。"></span></div>
+                  <div class="stat-value mid" id="stAggTps">--</div>
+                  <div class="stat-hint" id="stAggTpsHint"></div>
+                </div>
+                <div class="stat">
+                  <div class="stat-label">当前请求缓存复用 <span class="info-tip-slot" data-tip="1.3.6（§13）：当前请求的 Prompt 复用率 = live.reused / live.prompt_tokens（不是服务生命周期累计复用率）。副标显示 复用/逻辑 Prompt Token 数。"></span></div>
+                  <div class="stat-value mid" id="stReuse">--</div>
+                  <div class="stat-hint" id="stReuseHint"></div>
+                </div>
+                <div class="stat">
+                  <div class="stat-label">最新请求首 Token <span class="info-tip-slot" data-tip="1.3.6（§16/§17）：最新请求从准入到首个引擎 Token 的耗时（服务器侧口径，非客户端网络端到端 TTFT）。来源：Telemetry work.requests[].first_engine_token_s / activity first_token 事件。无数据显示 --。"></span></div>
+                  <div class="stat-value mid" id="stFirstToken">--</div>
+                  <div class="stat-hint" id="stFirstTokenHint"></div>
+                </div>
+                <div class="stat">
+                  <div class="stat-label">思考恢复 <span class="info-tip-slot" data-tip="当前请求 Reasoning 恢复次数。来源：/status reasoning_recoveries（仅处理中有效）。"></span></div>
+                  <div class="stat-value mid" id="stRecoveries">--</div>
+                </div>
+                <div class="stat">
+                  <div class="stat-label">引擎运行时长 <span class="info-tip-slot" data-tip="Strata 引擎进程运行时长（/v1/status uptime_s，5 分钟低频刷新）。"></span></div>
+                  <div class="stat-value mid" id="stUptime">--</div>
+                </div>
+                <div class="stat">
+                  <div class="stat-label">并发 <span class="info-tip-slot" data-tip="服务中 / 已请求并发数（/v1/status concurrency.serving / requested，5 分钟低频刷新）。"></span></div>
+                  <div class="stat-value mid" id="stConcurrency">--</div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -543,13 +606,51 @@
               <div class="chart" id="chartTps" data-chart="chartTps"></div>
               <div class="chart-empty-overlay"></div>
             </div>
-            <div class="perf-history-link" id="perfHistoryLink" hidden>
+            <div class="perf-history-link" id="perfHistoryLink" hidden">
               <a class="link" href="#" data-goto="history">查看监控历史 <span class="arr">→</span></a>
             </div>
           </div>
         </div>
 
-        <!-- C. 运行时状态（实时；5 项，不重复顶部请求/Slot） -->
+        <!-- G2. 延迟分布（TTFT / ITL / E2E 的 P50/P95；1.3.2；histogram 分桶）
+             1.6 步骤三：前置到吞吐区之后——主区先看阶段/吞吐/延迟（任务书）。 -->
+        <div class="section js-strata-only" id="stLatencySection">
+          <div class="section-header">
+            <span class="sh-title">延迟分布 <span class="info-tip-slot" data-tip="基于 vLLM 延迟 histogram（Prometheus 分桶）按窗口聚合的 P50/P95。无样本时显示 --（不是 0ms）。ITL 为逐请求平均间隙估计值（decode_s / (output-1)），非逐 token 实测。"></span></span>
+            <span class="sh-actions">
+              <div class="seg" id="stLatencyRange" role="group" aria-label="延迟统计范围"></div>
+            </span>
+          </div>
+          <div class="section-body">
+            <div class="card">
+              <div class="stat-grid strata-latency-grid">
+                <div class="stat">
+                  <div class="stat-label">TTFT P50 <span class="info-tip-slot" data-tip="Time To First Token：首 Token 延迟中位数。"></span></div>
+                  <div class="stat-value mid" id="stLatTtftP50">--</div>
+                  <div class="stat-hint" id="stLatTtftP95"></div>
+                </div>
+                <div class="stat">
+                  <div class="stat-label">ITL P50（估计） <span class="info-tip-slot" data-tip="Inter-Token Latency：Token 间延迟中位数（逐请求平均间隙估计值，非逐 token 实测）。"></span></div>
+                  <div class="stat-value mid" id="stLatItlP50">--</div>
+                  <div class="stat-hint" id="stLatItlP95"></div>
+                </div>
+                <div class="stat">
+                  <div class="stat-label">E2E P50 <span class="info-tip-slot" data-tip="端到端请求延迟（从收到请求到完成）中位数。"></span></div>
+                  <div class="stat-value mid" id="stLatE2eP50">--</div>
+                  <div class="stat-hint" id="stLatE2eP95"></div>
+                </div>
+              </div>
+              <div class="stat-hint" id="stLatSampleHint"></div>
+              <!-- 1.5.0 B3：延迟趋势（TTFT/ITL/E2E P50 时序；对数 Y 轴；无样本桶断线） -->
+              <div class="chart-box" id="chartLatTrendBox" style="margin-top:12px">
+                <div class="chart" id="chartLatTrend" data-chart="chartLatTrend" style="height:220px"></div>
+                <div class="chart-empty-overlay"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- C. 运行时状态（实时；4 项；活跃 Slot 由顶部 KPI 唯一展示，1.6 步骤三去重） -->
         <div class="section">
           <div class="section-header">
             <span class="sh-title">运行时状态</span>
@@ -557,10 +658,6 @@
           <div class="section-body">
             <div class="card">
               <div class="stat-grid runtime-grid">
-                <div class="stat">
-                  <div class="stat-label">活跃 Slot / 总 Slot</div>
-                  <div class="stat-value mid" id="rtSlots">--</div>
-                </div>
                 <div class="stat js-llama-only">
                   <div class="stat-label">平均忙碌 Slot / Decode <span class="info-tip-slot" data-tip="llama_decode() 调用期间平均处于忙碌状态的 Slot 数量。来源：llamacpp:n_busy_slots_per_decode"></span></div>
                   <div class="stat-value mid" id="rtBusySlots">--</div>
@@ -649,116 +746,9 @@
           </div>
         </div>
 
-        <!-- G-J. Strata 专属监控段（1.3.0；仅 Strata 后端显示，llama.cpp 专属段反向隐藏） -->
+        <!-- H-K. Strata 专属监控段（1.3.0；仅 Strata 后端显示，llama.cpp 专属段反向隐藏）
+             1.6 步骤三：G（实时推理状态）与 G2（延迟分布）已前置到吞吐/延迟主区（js-strata-only） -->
         <div id="strataOnly">
-          <!-- G. 实时推理状态（Strata /metrics live + /status；§33-§40） -->
-          <div class="section">
-            <div class="section-header">
-              <span class="sh-title">实时推理状态</span>
-              <span class="sh-actions"><span class="sh-sub">Strata 实时</span></span>
-            </div>
-            <div class="section-body">
-              <div class="card">
-                <div class="stat-grid strata-live-grid">
-                  <div class="stat">
-                    <div class="stat-label">当前阶段 <span class="info-tip-slot" data-tip="Strata 实时推理阶段（1.3.6 统一活动判定）：空闲 / 排队 / 处理 Prompt / 生成（含思考阶段）/ 收尾 / 状态未知。信号来源：Telemetry work.active + /metrics live.state + /status busy，任一新鲜有效信号即视为有活动。"></span></div>
-                    <div class="stat-value mid" id="stPhase">--</div>
-                  </div>
-                  <div class="stat">
-                    <div class="stat-label">当前生成速度 <span class="info-tip-slot" data-tip="实时生成吞吐（tok/s），仅在生成中有效。1.3.6：优先 Telemetry 引擎报告速率（通常 2s 窗口，副标注明窗口长度），回退 /metrics live.tok_s。"></span></div>
-                    <div class="stat-value mid" id="stTokS">--</div>
-                    <div class="stat-hint" id="stTokSHint"></div>
-                  </div>
-                  <div class="stat">
-                    <div class="stat-label">平均生成速度 <span class="info-tip-slot" data-tip="会话平均生成吞吐（tok/s）。来源：/metrics live.tok_s_mean。"></span></div>
-                    <div class="stat-value mid" id="stTokSMean">--</div>
-                  </div>
-                  <div class="stat">
-                    <div class="stat-label">Prompt 处理速度 <span class="info-tip-slot" data-tip="Prefill 阶段平均吞吐（tok/s）。来源：/metrics live.prefill_tok_s_mean。"></span></div>
-                    <div class="stat-value mid" id="stPrefill">--</div>
-                  </div>
-                  <div class="stat">
-                    <div class="stat-label">处理中请求 <span class="info-tip-slot" data-tip="当前正在处理的请求数。1.3.6 优先 Telemetry work.active（新版 /metrics live 可能缺少 running 字段——缺失不补 0），回退 live.running（含 Slot 外请求）。"></span></div>
-                    <div class="stat-value mid" id="stRunning">--</div>
-                  </div>
-                  <div class="stat">
-                    <div class="stat-label">等待请求 <span class="info-tip-slot" data-tip="等待调度的请求数（/metrics live.waiting + /status queued）。"></span></div>
-                    <div class="stat-value mid" id="stWaiting">--</div>
-                  </div>
-                  <div class="stat">
-                    <div class="stat-label">当前请求进度 <span class="info-tip-slot" data-tip="当前请求已生成 Token / 生成预算；仅处理中有效。来源：/metrics live.generated 与 max_tokens。Prompt 处理中时副标显示 Prompt Read 真实进度（prompt_read / prompt_total）。"></span></div>
-                    <div class="stat-value mid" id="stProgress">--</div>
-                    <div class="stat-hint" id="stProgressHint"></div>
-                  </div>
-                  <div class="stat">
-                    <div class="stat-label">服务整体输出吞吐 <span class="info-tip-slot" data-tip="1.3.6：服务整体实时输出吞吐（tok/s）= Telemetry rates.output_tokens_server_counter 差分（同实例、Counter 不倒退、时间差 ≤30s）。与单请求引擎速率口径不同，不做平均；首个采样/重启后显示 --。"></span></div>
-                    <div class="stat-value mid" id="stAggTps">--</div>
-                    <div class="stat-hint" id="stAggTpsHint"></div>
-                  </div>
-                  <div class="stat">
-                    <div class="stat-label">当前请求缓存复用 <span class="info-tip-slot" data-tip="1.3.6（§13）：当前请求的 Prompt 复用率 = live.reused / live.prompt_tokens（不是服务生命周期累计复用率）。副标显示 复用/逻辑 Prompt Token 数。"></span></div>
-                    <div class="stat-value mid" id="stReuse">--</div>
-                    <div class="stat-hint" id="stReuseHint"></div>
-                  </div>
-                  <div class="stat">
-                    <div class="stat-label">最新请求首 Token <span class="info-tip-slot" data-tip="1.3.6（§16/§17）：最新请求从准入到首个引擎 Token 的耗时（服务器侧口径，非客户端网络端到端 TTFT）。来源：Telemetry work.requests[].first_engine_token_s / activity first_token 事件。无数据显示 --。"></span></div>
-                    <div class="stat-value mid" id="stFirstToken">--</div>
-                    <div class="stat-hint" id="stFirstTokenHint"></div>
-                  </div>
-                  <div class="stat">
-                    <div class="stat-label">思考恢复 <span class="info-tip-slot" data-tip="当前请求 Reasoning 恢复次数。来源：/status reasoning_recoveries（仅处理中有效）。"></span></div>
-                    <div class="stat-value mid" id="stRecoveries">--</div>
-                  </div>
-                  <div class="stat">
-                    <div class="stat-label">引擎运行时长 <span class="info-tip-slot" data-tip="Strata 引擎进程运行时长（/v1/status uptime_s，5 分钟低频刷新）。"></span></div>
-                    <div class="stat-value mid" id="stUptime">--</div>
-                  </div>
-                  <div class="stat">
-                    <div class="stat-label">并发 <span class="info-tip-slot" data-tip="服务中 / 已请求并发数（/v1/status concurrency.serving / requested，5 分钟低频刷新）。"></span></div>
-                    <div class="stat-value mid" id="stConcurrency">--</div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- G2. 延迟分布（TTFT / ITL / E2E 的 P50/P95；1.3.2；histogram 分桶） -->
-          <div class="section" id="stLatencySection">
-            <div class="section-header">
-              <span class="sh-title">延迟分布 <span class="info-tip-slot" data-tip="基于 vLLM 延迟 histogram（Prometheus 分桶）按窗口聚合的 P50/P95。无样本时显示 --（不是 0ms）。ITL 为逐请求平均间隙估计值（decode_s / (output-1)），非逐 token 实测。"></span></span>
-              <span class="sh-actions">
-                <div class="seg" id="stLatencyRange" role="group" aria-label="延迟统计范围"></div>
-              </span>
-            </div>
-            <div class="section-body">
-              <div class="card">
-                <div class="stat-grid strata-latency-grid">
-                  <div class="stat">
-                    <div class="stat-label">TTFT P50 <span class="info-tip-slot" data-tip="Time To First Token：首 Token 延迟中位数。"></span></div>
-                    <div class="stat-value mid" id="stLatTtftP50">--</div>
-                    <div class="stat-hint" id="stLatTtftP95"></div>
-                  </div>
-                  <div class="stat">
-                    <div class="stat-label">ITL P50（估计） <span class="info-tip-slot" data-tip="Inter-Token Latency：Token 间延迟中位数（逐请求平均间隙估计值，非逐 token 实测）。"></span></div>
-                    <div class="stat-value mid" id="stLatItlP50">--</div>
-                    <div class="stat-hint" id="stLatItlP95"></div>
-                  </div>
-                  <div class="stat">
-                    <div class="stat-label">E2E P50 <span class="info-tip-slot" data-tip="端到端请求延迟（从收到请求到完成）中位数。"></span></div>
-                    <div class="stat-value mid" id="stLatE2eP50">--</div>
-                    <div class="stat-hint" id="stLatE2eP95"></div>
-                  </div>
-                </div>
-                <div class="stat-hint" id="stLatSampleHint"></div>
-                <!-- 1.5.0 B3：延迟趋势（TTFT/ITL/E2E P50 时序；对数 Y 轴；无样本桶断线） -->
-                <div class="chart-box" id="chartLatTrendBox" style="margin-top:12px">
-                  <div class="chart" id="chartLatTrend" data-chart="chartLatTrend" style="height:220px"></div>
-                  <div class="chart-empty-overlay"></div>
-                </div>
-              </div>
-            </div>
-          </div>
-
           <!-- H. 会话缓存与 Draft（Strata 专属；§55-§59） -->
           <div class="section">
             <div class="section-header">
@@ -989,6 +979,11 @@
 
       <!-- ================= 性能分析（1.4.0：配置档案 + 请求级长期历史 + 对比 + 报告） ================= -->
       <section class="page" id="page-perf">
+        <!-- 1.6 步骤三补：能力横幅与刷新失败条属「性能分析」页（perf.js 取数域：
+             configs/stats/hardware/events/requests）——此前误置「推理性能」页节内，
+             失败/不支持发生在分析页时横幅永远不可见 -->
+        <div id="perfUnsupported" hidden style="margin:0 0 10px"></div>
+        <div id="perfStaleNote" hidden style="margin:0 0 10px"></div>
         <div class="page-header">
           <div class="ph-head">
             <h1 class="page-title">性能分析</h1>
@@ -1352,17 +1347,22 @@
           </div>
           <div class="section-body">
             <div class="card">
-              <div class="kv-grid" id="hwGrid">
-                <div class="kv-item"><span class="k">操作系统</span><span class="v" id="hwOs">--</span><span class="v-sub" id="hwOsBuild"></span></div>
-                <div class="kv-item"><span class="k">架构</span><span class="v" id="hwArch">--</span></div>
-                <div class="kv-item"><span class="k">主机名</span><span class="v" id="hwHost">--</span></div>
-                <div class="kv-item"><span class="k">CPU</span><span class="v" id="hwCpu">--</span><span class="v-sub" id="hwCpuFreq"></span></div>
-                <div class="kv-item"><span class="k">CPU 插槽</span><span class="v" id="hwSockets">--</span></div>
-                <div class="kv-item"><span class="k">核心 / 线程</span><span class="v" id="hwCores">--</span></div>
-                <div class="kv-item"><span class="k">已安装内存</span><span class="v" id="hwRam">--</span></div>
-                <div class="kv-item"><span class="k">主板</span><span class="v" id="hwMotherboard">--</span></div>
-                <div class="kv-item"><span class="k">BIOS</span><span class="v" id="hwBios">--</span></div>
-              </div>
+              <!-- 1.6 步骤三：硬件清单按需展开（任务书「每核心热图/传感器/硬件清单按需展开」；
+                   静态内容默认折叠，与传感器「查看全部传感器」同模式 data-auto-fold） -->
+              <details class="long-fold" id="hwFold" data-auto-fold>
+                <summary>查看硬件信息</summary>
+                <div class="kv-grid" id="hwGrid" style="margin-top:var(--spacing-sm)">
+                  <div class="kv-item"><span class="k">操作系统</span><span class="v" id="hwOs">--</span><span class="v-sub" id="hwOsBuild"></span></div>
+                  <div class="kv-item"><span class="k">架构</span><span class="v" id="hwArch">--</span></div>
+                  <div class="kv-item"><span class="k">主机名</span><span class="v" id="hwHost">--</span></div>
+                  <div class="kv-item"><span class="k">CPU</span><span class="v" id="hwCpu">--</span><span class="v-sub" id="hwCpuFreq"></span></div>
+                  <div class="kv-item"><span class="k">CPU 插槽</span><span class="v" id="hwSockets">--</span></div>
+                  <div class="kv-item"><span class="k">核心 / 线程</span><span class="v" id="hwCores">--</span></div>
+                  <div class="kv-item"><span class="k">已安装内存</span><span class="v" id="hwRam">--</span></div>
+                  <div class="kv-item"><span class="k">主板</span><span class="v" id="hwMotherboard">--</span></div>
+                  <div class="kv-item"><span class="k">BIOS</span><span class="v" id="hwBios">--</span></div>
+                </div>
+              </details>
             </div>
           </div>
         </div>
@@ -1488,7 +1488,8 @@
         <div class="page-header">
           <div class="ph-head">
             <h1 class="page-title">监控历史</h1>
-
+            <!-- 1.6 步骤三：任务书「顶部显示筛选范围与受影响时长」——随 Range/筛选同步更新 -->
+            <p class="page-subtitle" id="historyRangeSummary"></p>
           </div>
           <div class="ph-actions range-actions">
             <div class="seg" id="historyRange" role="group" aria-label="时间范围"></div>
@@ -2226,6 +2227,8 @@
 
         <div class="settings-footer">
           <span class="dirty-badge" id="dirtyBadge" hidden>● 有未保存的更改</span>
+          <!-- 保存结果明细（1.6 步骤三）：实际生效项 / 仍待重启项 / 失败项，字段名级 -->
+          <div class="save-result-detail" id="saveResultDetail" hidden></div>
           <div class="btn-row">
             <button class="btn" id="btnResetDefaults">恢复本页默认</button>
             <button class="btn primary" id="btnSaveSettings" disabled>保存更改</button>
@@ -2264,16 +2267,23 @@
               <div class="kv-list">
                 <span class="k">版本</span><span class="v" id="aboutVersionRow">--</span>
                 <span class="k">平台</span><span class="v" id="aboutPlatform">Windows x64</span>
-                <span class="k">数据库架构版本</span><span class="v" id="aboutSchema">--</span>
-                <span class="k" id="aboutInstallModeKey" hidden>安装方式</span><span class="v" id="aboutInstallMode" hidden>--</span>
-                <span class="k">数据目录</span>
-                <span class="v v-path" id="aboutDataDirWrap">
-                  <span class="v-path-text" id="aboutDataDir">--</span>
-                  <button class="path-copy" id="btnAboutCopyDataDir" type="button" title="复制数据目录路径">复制</button>
-                </span>
               </div>
+              <!-- 1.6 步骤三（任务书 §关于）：目录/Schema/安装方式收纳进详情，版本与操作入口优先 -->
+              <details class="about-details">
+                <summary>目录、Schema 与安装方式</summary>
+                <div class="kv-list">
+                  <span class="k">数据库架构版本</span><span class="v" id="aboutSchema">--</span>
+                  <span class="k" id="aboutInstallModeKey" hidden>安装方式</span><span class="v" id="aboutInstallMode" hidden>--</span>
+                  <span class="k">数据目录</span>
+                  <span class="v v-path" id="aboutDataDirWrap">
+                    <span class="v-path-text" id="aboutDataDir">--</span>
+                    <button class="path-copy" id="btnAboutCopyDataDir" type="button" title="复制数据目录路径">复制</button>
+                  </span>
+                </div>
+              </details>
               <div class="card-footer">
                 <div class="btn-row">
+                  <button class="btn subtle" id="btnAboutUpdate" type="button" title="前往设置页的软件更新分区">检查更新</button>
                   <button class="btn subtle" id="btnCopyDiag">复制诊断信息</button>
                   <button class="btn subtle" id="btnAboutOpenData">打开数据目录</button>
                   <span class="inline-result" id="aboutCopyResult"></span>
@@ -2299,19 +2309,27 @@
           </div>
         </div>
 
-        <!-- D. 工作方式与隐私（只读声明经代码 Audit：全部请求为 GET；Prompt 正文不落库） -->
+        <!-- D. 说明与许可（隐私声明与 MIT 许可收纳进详情，1.6 步骤三） -->
         <div class="section">
           <div class="section-header">
-            <span class="sh-title">工作方式与隐私</span>
+            <span class="sh-title">说明与许可</span>
           </div>
           <div class="section-body">
             <div class="card">
-              <ul class="about-privacy">
-                <li>TokenMonitor 通过 HTTP GET 读取 llama.cpp 监控接口，不代理或修改推理请求。</li>
-                <li>监控数据保存在本机。</li>
-                <li>TokenMonitor 不保存 Prompt 正文。</li>
-                <li>只有检查软件更新时，才会访问配置的 GitHub Releases。</li>
-              </ul>
+              <!-- 1.6 步骤三（任务书 §关于）：隐私说明与许可收纳进详情 -->
+              <details class="about-details">
+                <summary>工作方式与隐私</summary>
+                <ul class="about-privacy">
+                  <li>TokenMonitor 通过 HTTP GET 读取 llama.cpp 监控接口，不代理或修改推理请求。</li>
+                  <li>监控数据保存在本机。</li>
+                  <li>TokenMonitor 不保存 Prompt 正文。</li>
+                  <li>只有检查软件更新时，才会访问配置的 GitHub Releases。</li>
+                </ul>
+              </details>
+              <details class="about-details">
+                <summary>许可</summary>
+                <p class="about-license">TokenMonitor 以 MIT 许可发布：可免费使用、修改与分发，须保留版权与许可声明。完整条文见仓库 <a href="https://github.com/mixiaobu/llamamonitor/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">LICENSE</a> 文件。</p>
+              </details>
             </div>
           </div>
         </div>

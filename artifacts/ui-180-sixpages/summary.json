@@ -1,0 +1,219 @@
+{
+ "perf": {
+  "h2s": [
+   "H1:性能分析",
+   "H3:TokenMonitor 性能报告",
+   "H3:摘要",
+   "H3:按配置性能",
+   "H3:上下文长度分桶（按 Prompt Token）",
+   "H3:相关性分析（Pearson r）",
+   "H3:异常与稳定性",
+   "H3:请求分布（按结束原因）",
+   "H3:硬件与能效（近 24 小时遥测）",
+   "H3:调优参考"
+  ],
+  "segs": [
+   "perfRange",
+   "perfViewSeg"
+  ],
+  "tables": [
+   "table-full table-perf-tl|table-full table-perf-tl",
+   "table-full table-perf-req|table-full table-perf-req",
+   "table-full table-perf-report|table-full table-perf-report",
+   "table-full table-perf-report|table-full table-perf-report",
+   "table-full table-perf-report|table-full table-perf-report",
+   "table-full table-perf-report|table-full table-perf-report"
+  ],
+  "hidden": 4,
+  "btns": [
+   "page-overflow",
+   "24 小时",
+   "7 天",
+   "30 天",
+   "全部",
+   "自定义",
+   "perfExportBtn",
+   "配置对比",
+   "配置时间线",
+   "请求历史",
+   "性能报告",
+   "perfRefreshBtn",
+   "btn subtle small",
+   "btn subtle small",
+   "btn subtle small",
+   "btn subtle small",
+   "btn subtle small",
+   "btn subtle small",
+   "perfCsvBtn",
+   "perf-req-exp",
+   "perf-req-exp",
+   "perf-req-exp",
+   "perf-req-exp",
+   "perf-req-exp",
+   "perf-req-exp",
+   "perf-req-exp",
+   "perf-req-exp",
+   "perf-req-exp",
+   "perf-req-exp",
+   "perf-req-exp"
+  ],
+  "overflow": 0,
+  "id": "page-perf"
+ },
+ "gpu": {
+  "h2s": [
+   "H1:GPU 监控"
+  ],
+  "segs": [
+   "gpuRange",
+   "gpuPick"
+  ],
+  "tables": [
+   "table-full gpu-proc-table|table-full gpu-proc-table"
+  ],
+  "hidden": 0,
+  "btns": [
+   "page-overflow",
+   "15 分钟",
+   "1 小时",
+   "6 小时",
+   "24 小时",
+   "btn small subtle gpu-pro"
+  ],
+  "overflow": 0,
+  "id": "page-gpu"
+ },
+ "system": {
+  "h2s": [
+   "H1:系统"
+  ],
+  "segs": [
+   "systemRange"
+  ],
+  "tables": [
+   "sensor-table|sensor-table"
+  ],
+  "hidden": 2,
+  "btns": [
+   "page-overflow",
+   "15 分钟",
+   "1 小时",
+   "6 小时",
+   "24 小时",
+   "tip-btn",
+   "tip-btn",
+   "tip-btn",
+   "tip-btn",
+   "tip-btn",
+   "tip-btn",
+   "tip-btn",
+   "tip-btn",
+   "tip-btn",
+   "tip-btn",
+   "tip-btn",
+   "btnRefreshInventory"
+  ],
+  "overflow": 0,
+  "id": "page-system"
+ },
+ "history": {
+  "h2s": [
+   "H1:监控历史"
+  ],
+  "segs": [
+   "historyRange"
+  ],
+  "tables": [
+   "table-full table-gap2|table-full table-gap2",
+   "table-full table-events|table-full table-events"
+  ],
+  "hidden": 5,
+  "btns": [
+   "page-overflow",
+   "24 小时",
+   "7 天",
+   "30 天",
+   "全部",
+   "historyRangeCustom",
+   "historyRangeCancel",
+   "historyRangeApply",
+   "gapsMoreBtn",
+   "evMoreBtn",
+   "btnExportCsv",
+   "btnExportGpuCsv",
+   "btnExportGapsCsv",
+   "btnExportEventsCsv"
+  ],
+  "overflow": 0,
+  "id": "page-history"
+ },
+ "settings": {
+  "h2s": [
+   "H1:设置",
+   "H2:推理服务器",
+   "H2:指标采集",
+   "H2:外观",
+   "H2:GPU 监控",
+   "H2:系统监控",
+   "H2:存储",
+   "H2:备份",
+   "H2:数据维护",
+   "H2:应用",
+   "H3:启动与后台",
+   "H3:Web 访问"
+  ],
+  "segs": [],
+  "tables": [],
+  "hidden": 38,
+  "btns": [
+   "page-overflow",
+   "rail-item",
+   "rail-item",
+   "rail-item",
+   "rail-item",
+   "rail-item",
+   "rail-item",
+   "rail-item",
+   "rail-item",
+   "btnTestConn",
+   "btnGpuSelectAll",
+   "btnGpuSelectNone",
+   "btnGpuRescan",
+   "btnSysRescan",
+   "btnRefreshData",
+   "btnBackup",
+   "btnRunCheck",
+   "btnAutostartRepair",
+   "btnOpenData",
+   "btnOpenLogs",
+   "btnOpenBackups",
+   "btnExitApp",
+   "btnUpdateCheck",
+   "btnUpdateDownload",
+   "btnUpdateInstall",
+   "btnUpdateCancel",
+   "btnUpdateOpenFolder",
+   "btnUpdateOpenRelease",
+   "btnClearLive",
+   "btnResetStats"
+  ],
+  "overflow": 0,
+  "id": "page-settings"
+ },
+ "about": {
+  "h2s": [
+   "H1:关于"
+  ],
+  "segs": [],
+  "tables": [],
+  "hidden": 2,
+  "btns": [
+   "page-overflow",
+   "btnAboutCopyDataDir",
+   "btnCopyDiag",
+   "btnAboutOpenData"
+  ],
+  "overflow": 0,
+  "id": "page-about"
+ }
+}
