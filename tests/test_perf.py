@@ -471,6 +471,68 @@ class TestPerfDb(unittest.TestCase):
         self.assertEqual(self.db.get_perf_config_profile_at("s1", T0 + 500), p2)
         self.assertIsNone(self.db.get_perf_config_profile_at("other", T0 + 1))
 
+    def test_profile_at_event_timeline_beats_first_seen(self):
+        # 1.5.1 #1：A-B-A——配置改回旧参数后归因跟事件时间线；
+        # profiles 表 first_seen 只记首次出现，表达不了重新生效
+        p1 = self.db.record_perf_config("s1", "fp_a", {}, None, None, now=T0)
+        p2 = self.db.record_perf_config("s1", "fp_b", {}, None, None,
+                                        now=T0 + 100)
+        self.db.record_perf_config("s1", "fp_a", {}, None, None, now=T0 + 200)
+        self.db.record_perf_config_event("s1", T0, "fp_a", profile_id=p1,
+                                         source="startup")
+        self.db.record_perf_config_event("s1", T0 + 100, "fp_b", profile_id=p2)
+        self.db.record_perf_config_event("s1", T0 + 200, "fp_a", profile_id=p1)
+        self.assertEqual(self.db.get_perf_config_profile_at("s1", T0 + 201), p1)
+        self.assertEqual(self.db.get_perf_config_profile_at("s1", T0 + 150), p2)
+        self.assertEqual(self.db.get_perf_config_profile_at("s1", T0 + 50), p1)
+        self.assertIsNone(self.db.get_perf_config_profile_at("s1", T0 - 1))
+
+    def test_profile_at_same_ts_tie_break_by_id(self):
+        # 同一 ts 并列：后写入的事件（id 更大）视为更晚观测
+        p1 = self.db.record_perf_config("s1", "fp_a", {}, None, None, now=T0)
+        p2 = self.db.record_perf_config("s1", "fp_b", {}, None, None, now=T0)
+        self.db.record_perf_config_event("s1", T0, "fp_a", profile_id=p1)
+        self.db.record_perf_config_event("s1", T0, "fp_b", profile_id=p2)
+        self.assertEqual(self.db.get_perf_config_profile_at("s1", T0), p2)
+
+    def test_profile_at_skips_null_profile_events(self):
+        # profile_id=NULL 的事件（档案写入失败）不参与归因，回退更早证据
+        p1 = self.db.record_perf_config("s1", "fp_a", {}, None, None, now=T0)
+        self.db.record_perf_config_event("s1", T0, "fp_a", profile_id=p1)
+        self.db.record_perf_config_event("s1", T0 + 50, "fp_b", profile_id=None)
+        self.assertEqual(self.db.get_perf_config_profile_at("s1", T0 + 60), p1)
+
+    def test_diff_perf_request_attribution_readonly(self):
+        # 1.5.1 #1：旧数据只读差异清单——changed/uncertain 标注，不重写存量
+        p1 = self.db.record_perf_config("s1", "fp_a", {}, None, None, now=T0)
+        p2 = self.db.record_perf_config("s1", "fp_b", {}, None, None,
+                                        now=T0 + 100)
+        self.db.record_perf_config_event("s1", T0, "fp_a", profile_id=p1)
+        self.db.record_perf_config_event("s1", T0 + 100, "fp_b", profile_id=p2)
+        self.db.record_perf_config_event("s1", T0 + 200, "fp_a", profile_id=p1)
+
+        def _srow(rid, pid, start):
+            return {"server_id": "s1", "instance_id": "i1", "request_id": rid,
+                    "profile_id": pid, "start_ts": start,
+                    "end_ts": start + 1, "duration_s": 1.0}
+
+        # r_aba 模拟旧逻辑错归的存量：改回后开始却存成 p2
+        self.db.record_perf_request(_srow("r_aba", p2, T0 + 201))
+        self.db.record_perf_request(_srow("r_ok", p1, T0 + 1))
+        # r_unknown：早于一切事件与 first_seen → 无证据
+        self.db.record_perf_request(_srow("r_unknown", None, T0 - 500))
+        rows = {r["request_id"]: r
+                for r in self.db.diff_perf_request_attribution("s1")}
+        self.assertEqual(rows["r_aba"]["recomputed_profile_id"], p1)
+        self.assertTrue(rows["r_aba"]["changed"])
+        self.assertFalse(rows["r_ok"]["changed"])
+        self.assertTrue(rows["r_unknown"]["uncertain"])
+        self.assertFalse(rows["r_unknown"]["changed"])
+        # 只读：存量 profile_id 不被差异清单改写
+        stored = {r["request_id"]: r["profile_id"] for r in
+                  self.db.get_perf_requests("s1", None, None, 10)}
+        self.assertEqual(stored["r_aba"], p2)
+
     def test_update_perf_config_meta(self):
         pid = self.db.record_perf_config("s1", "fp_a", {"kv": "q8_0"},
                                          None, None, now=T0)
@@ -1011,6 +1073,56 @@ class TestPerfPipeline142(unittest.TestCase):
         inserted2 = asyncio.run(self.collector._backfill_perf_requests("test"))
         self.assertEqual(inserted2, 0)
 
+    def test_return_to_profile_attributes_by_events(self):
+        # 1.5.1 #1 管线级（复刻 checks test_return_to_profile）：
+        # spec 2→4→2，请求归属应与事件时间线一致 [1,2,1]，
+        # 不再按 first_seen 落到中间档案
+        T = T0
+        for i, kv in enumerate(["q8_0", "q4_0", "q8_0"]):
+            at = T + 100 * i
+            self.collector._persist_perf(self._metrics(kv=kv), at)
+            self.collector._persist_perf(
+                self._metrics(requests=[{"id": f"r{i}", "time": at + 1,
+                                         "duration_s": 1.0}], kv=kv), at + 5)
+        events = self.db.get_perf_config_events(self.collector.server_id)
+        pids = [e["profile_id"] for e in reversed(events)]
+        got = [r["profile_id"] for r in reversed(
+            self.db.get_perf_requests(self.collector.server_id, None, None, 10))]
+        self.assertEqual(len(pids), 3)
+        self.assertEqual(pids[0], pids[2])       # A→…→A 回到同一档案
+        self.assertNotEqual(pids[0], pids[1])
+        self.assertEqual(got, pids)              # 请求归属 = 事件时间线
+
+    def test_backfill_new_fingerprint_upserts_profile(self):
+        # 1.5.1 #1：补采观测到轮询错过的新指纹——先 upsert 档案再记事件，
+        # 事件 profile_id 指向新指纹自己的档案而非最近旧档案
+        self.collector._persist_perf(self._metrics(kv="q8_0"), T0)
+        pid_a = self.db.get_perf_config_profile_at(self.collector.server_id, T0)
+        payload = {
+            "engine": {"model": "m.gguf", "max_context": 4096, "kv": "q4_0"},
+            "requests": [{"id": "r_new", "time": T0 + 5, "duration_s": 1.0}],
+        }
+
+        async def fake_fetch(path, limit, timeout=None, endpoint=None):
+            return payload, True, None
+
+        self.collector._fetch_json = fake_fetch
+        inserted = asyncio.run(self.collector._backfill_perf_requests("test"))
+        self.assertEqual(inserted, 1)
+        events = self.db.get_perf_config_events(self.collector.server_id)
+        self.assertEqual(len(events), 2)         # startup + backfill 观测
+        bf = next(e for e in events if e["source"] == "test")
+        profiles = {p["fingerprint"]: p for p in
+                    self.db.list_perf_configs(self.collector.server_id)}
+        self.assertEqual(len(profiles), 2)       # 新指纹有自己的档案
+        pid_b = next(p["id"] for fp, p in profiles.items() if p["id"] != pid_a)
+        self.assertEqual(bf["profile_id"], pid_b)
+        # backfill 事件之后的请求归到新档案（同 ts 并列按 id DESC 决胜）
+        self.assertEqual(
+            self.db.get_perf_config_profile_at(self.collector.server_id,
+                                               T0 + 100000),
+            pid_b)
+
 
 class TestPerfApi142(unittest.TestCase):
     """1.4.2 API：stats 同窗基线 / 新筛选透传 / config-events 端点。"""
@@ -1120,6 +1232,43 @@ class TestPerfApi142(unittest.TestCase):
         body = client.get("/api/perf/config-events",
                           params={"limit": 99999}).json()
         self.assertEqual(len(body["events"]), 1)
+
+    def test_config_diff_endpoint(self):
+        # 1.5.1 #1：旧数据只读差异清单端点
+        client = self._client()
+        sid = self.collector.server_id
+        pid_a, pid_b = client.portal.call(self._seed)
+
+        def _seed_events():
+            self.db.record_perf_config_event(
+                sid, T0 - 10, "fp_a", profile_id=pid_a)
+            self.db.record_perf_config_event(
+                sid, T0 + 2, "fp_b", profile_id=pid_b)
+
+        client.portal.call(_seed_events)
+        # _seed 的 s0@T0/s1@T0+1 归 pid_a、s2@T0+2 归 pid_b——与事件重算一致
+        body = client.get("/api/perf/config-diff").json()
+        self.assertEqual(body["server_id"], sid)
+        self.assertEqual(body["count"], 3)
+        self.assertEqual(body["changed"], 0)
+        # 模拟旧逻辑错归的存量：s2 存成 pid_a → changed=1，存量不被改写
+        # （UPDATE 包进 portal.call：_connect 的连接建在 portal 线程，
+        #  测试线程直接用会触发 sqlite 线程检查）
+        def _dirty():
+            conn = self.db._connect()
+            with conn:
+                conn.execute(
+                    "UPDATE perf_requests SET profile_id = ? "
+                    "WHERE request_id = 's2'", (pid_a,))
+
+        client.portal.call(_dirty)
+        body = client.get("/api/perf/config-diff").json()
+        self.assertEqual(body["changed"], 1)
+        row = next(r for r in body["diff"] if r["request_id"] == "s2")
+        self.assertEqual(row["stored_profile_id"], pid_a)
+        self.assertEqual(row["recomputed_profile_id"], pid_b)
+        self.assertTrue(row["changed"])
+        self.assertFalse(row["uncertain"])
 
 
 if __name__ == "__main__":

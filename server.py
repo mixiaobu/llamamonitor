@@ -2501,6 +2501,29 @@ def build_app(
         events = db.get_perf_config_events(server_id, limit)
         return {"server_id": server_id, "events": events}
 
+    @app.get("/api/perf/config-diff")
+    async def api_perf_config_diff(server: str | None = None,
+                                    start: float | None = None,
+                                    end: float | None = None,
+                                    limit: int = 2000) -> dict:
+        """1.5.1 #1：旧数据只读差异清单——每条已存请求的 profile_id 与
+        "事件时间线优先"重算结果对比，不改写任何表。uncertain=True 的行
+        无任何事件/档案证据，保留原 profile_id 并标识不确定（不当作确定
+        修正）；changed=True 的行重算结果不同且确有证据。"""
+        server_id = server or collector.server_id
+        try:
+            limit = max(1, min(int(limit), 5000))
+        except (TypeError, ValueError):
+            limit = 2000
+        rows = db.diff_perf_request_attribution(server_id, start, end, limit)
+        return {
+            "server_id": server_id,
+            "count": len(rows),
+            "changed": sum(1 for r in rows if r["changed"]),
+            "uncertain": sum(1 for r in rows if r["uncertain"]),
+            "diff": rows,
+        }
+
     def _is_local_server(server_id: str) -> bool:
         """server_id (host:port) 是否本机（回环地址 / localhost）。"""
         host = server_id.split(":")[0].lower() if server_id else ""

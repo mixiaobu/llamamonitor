@@ -870,9 +870,18 @@ class StrataCollector:
             fp = strata_perf.config_fingerprint(cfg)
             if fp != self.db.get_last_perf_config_fingerprint(self.server_id):
                 now_wall = self.clock.now()
-                pid = self.db.get_perf_config_profile_at(self.server_id, now_wall)
-                if pid is None and fp == self._perf_last_fp:
-                    pid = self._perf_last_pid
+                # 1.5.1 #1：补采观测到新指纹（轮询错过的切换）——先 upsert 档案
+                # （指纹=身份）再记事件，保证事件 profile_id 指向本轮观测到的
+                # 指纹而不是最近旧档案（否则事件优先归因会把新请求错系到旧档案）。
+                # first_seen 用观测时刻：真实生效时刻未知（上一事件与 now 之间
+                # 任意点），不伪造更早的覆盖窗。
+                pid = self.db.record_perf_config(
+                    self.server_id, fp, cfg,
+                    cfg.get("model"), cfg.get("engine_version"), now_wall)
+                if pid is None:
+                    pid = self.db.get_perf_config_profile_at(self.server_id, now_wall)
+                    if pid is None and fp == self._perf_last_fp:
+                        pid = self._perf_last_pid
                 self.db.record_perf_config_event(
                     self.server_id, now_wall, fp, profile_id=pid,
                     source=source, request_count=len(reqs))

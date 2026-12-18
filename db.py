@@ -2634,8 +2634,31 @@ class Database:
             return None
 
     def get_perf_config_profile_at(self, server_id: str, ts: float) -> int | None:
-        """ts 时刻生效的配置档案（first_seen <= ts 中最新者）；无法确定返回 None。"""
+        """
+        ts 时刻生效的配置档案（1.5.1 #1：事件时间线优先）。
+
+        两级映射（两级都无证据时返回 None = 归属未知）：
+        1. perf_config_events：ts <= 给定时刻、profile_id 非空的最晚一条事件
+           （同一 ts 并列时按 id DESC —— 后写入的视为更晚观测）。事件时间线
+           忠实记录每次生效/观测：A-B-A（配置改回旧参数）能正确归回旧档案；
+           profiles 表的 first_seen 只记"首次出现"，表达不了重新生效，
+           不再作为主判据（首次与末次出现之间不等于连续生效）。
+        2. perf_config_profiles 回退：first_seen <= ts 中最新者——覆盖
+           "监控启动前已完成"的请求（record_perf_config 的 first_seen 参数
+           把首见提前到首轮事件之前；事件在首轮轮询后才存在）。
+
+        归因只看请求 start_ts：迟到响应/切换后完成的旧请求不受观测时刻影响。
+        配置是引擎级的（同服务各实例共享），事件按 server_id 存放，
+        实例维度由请求行自带 instance_id 表达。
+        """
         conn = self._connect()
+        row = conn.execute(
+            "SELECT profile_id FROM perf_config_events "
+            "WHERE server_id = ? AND ts <= ? AND profile_id IS NOT NULL "
+            "ORDER BY ts DESC, id DESC LIMIT 1",
+            (server_id, ts)).fetchone()
+        if row is not None:
+            return int(row["profile_id"])
         row = conn.execute(
             "SELECT id FROM perf_config_profiles WHERE server_id = ? AND first_seen <= ? "
             "ORDER BY first_seen DESC LIMIT 1",
@@ -2903,6 +2926,60 @@ class Database:
             "SELECT fingerprint FROM perf_config_events WHERE server_id = ? "
             "ORDER BY ts DESC LIMIT 1", (server_id,)).fetchone()
         return row[0] if row else None
+
+    def diff_perf_request_attribution(self, server_id: str | None = None,
+                                       start_ts: float | None = None,
+                                       end_ts: float | None = None,
+                                       limit: int = 2000) -> list[dict]:
+        """
+        1.5.1 #1：旧数据只读差异清单（不改写任何表）。
+
+        背景：1.5.1 之前请求归因用 profiles 表 first_seen<=ts 倒序——
+        A-B-A 场景（配置改回旧参数）会把重新生效后的请求错归到中间档案。
+        现改为事件时间线优先（get_perf_config_profile_at）。本方法对已存
+        请求重算"应然归属"并与存量对比：
+
+        - changed=True：事件重算得出不同 profile_id 且有证据 → 原记录已过时
+          （可据此评估是否批量重刷；本方法本身不写库）；
+        - uncertain=True：重算也无任何事件/档案证据（None）→ 无法可靠修复，
+          保留原 profile_id 并标识不确定。
+
+        start_ts/end_ts 按请求 start_ts 过滤；结果按 start_ts 升序、limit 截断。
+        """
+        conn = self._connect()
+        where, args = [], []
+        if server_id:
+            where.append("server_id = ?")
+            args.append(server_id)
+        if start_ts is not None:
+            where.append("start_ts >= ?")
+            args.append(start_ts)
+        if end_ts is not None:
+            where.append("start_ts <= ?")
+            args.append(end_ts)
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        rows = conn.execute(
+            "SELECT id, server_id, request_id, profile_id, start_ts "
+            "FROM perf_requests" + clause + " ORDER BY start_ts ASC LIMIT ?",
+            (*args, limit)).fetchall()
+        out = []
+        for r in rows:
+            start = r["start_ts"]
+            recomputed = (self.get_perf_config_profile_at(r["server_id"], start)
+                          if start is not None else None)
+            stored = r["profile_id"]
+            uncertain = recomputed is None
+            out.append({
+                "id": int(r["id"]),
+                "server_id": r["server_id"],
+                "request_id": r["request_id"],
+                "start_ts": start,
+                "stored_profile_id": int(stored) if stored is not None else None,
+                "recomputed_profile_id": recomputed,
+                "uncertain": uncertain,
+                "changed": (not uncertain) and (stored != recomputed),
+            })
+        return out
 
     def close(self) -> None:
         if self._conn is not None:
