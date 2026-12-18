@@ -2291,25 +2291,44 @@ def build_app(
         dependencies=[Depends(_require_loopback)],
     )
     async def api_perf_config_meta(profile_id: int, request: Request) -> dict:
-        """编辑配置档案名称/备注（仅元数据）。"""
+        """
+        编辑配置档案名称/备注（仅元数据，1.5.1 #2 部分更新）。
+
+        字段三态语义：键缺失 = 不改该字段（perf.js saveEdit 每次只提交
+        一项）；键存在且为 null = 显式清空；键存在且为字符串 = 更新
+        （纯空白字符串视同清空）。未知 profile_id → 404；写失败 → 500
+        （带原错误），不再静默返回 200。
+        """
         try:
             body = await request.json()
         except Exception:
             raise HTTPException(status_code=400, detail="invalid json")
         if not isinstance(body, dict):
             raise HTTPException(status_code=400, detail="body must be object")
-        name = body.get("name")
-        note = body.get("note")
-        if name is not None and not isinstance(name, str):
-            raise HTTPException(status_code=400, detail="name must be string")
-        if note is not None and not isinstance(note, str):
-            raise HTTPException(status_code=400, detail="note must be string")
-        db.update_perf_config_meta(
-            profile_id,
-            (name or "").strip() or None,
-            (note or "").strip() or None,
-        )
-        return {"ok": True}
+        kwargs: dict = {}
+        for field in ("name", "note"):
+            if field not in body:
+                continue
+            value = body[field]
+            if value is not None and not isinstance(value, str):
+                raise HTTPException(status_code=400,
+                                    detail=f"{field} must be string")
+            if isinstance(value, str):
+                value = value.strip() or None
+            kwargs[field] = value
+        if not kwargs:
+            raise HTTPException(status_code=400,
+                                detail="no fields to update (name/note)")
+        try:
+            updated = db.update_perf_config_meta(profile_id, **kwargs)
+        except Exception as exc:
+            logger.exception("更新配置档案元数据失败")
+            raise HTTPException(status_code=500,
+                                detail=f"写入失败：{exc}") from exc
+        if not updated:
+            raise HTTPException(status_code=404,
+                                detail=f"配置档案不存在：{profile_id}")
+        return {"ok": True, "updated": sorted(kwargs)}
 
     @app.get("/api/perf/requests")
     async def api_perf_requests(

@@ -70,6 +70,9 @@ def _readonly_file_uri(path: str) -> str:
 # Phase 11：写锁 / 健康 / 事件保留
 BUSY_TIMEOUT_MS = 5000          # PRAGMA busy_timeout（短暂锁等待上限；不做无限 retry）
 TX_RETRY_DELAYS = (0.05, 0.10, 0.20)   # SQLITE_BUSY / "database is locked" 有限重试
+# 1.5.1 #2：update_perf_config_meta 部分更新哨兵——区分“参数未提供”
+# （保持原值）与显式 None（清空）。
+_META_UNSET = object()
 EVENT_RETENTION_DAYS = 365      # monitor_events 保留天数（data_gaps 永久保留）
 EVENT_RETENTION_MAX_ROWS = 100000  # 事件表行数硬上限（双保险，优先按天数）
 # AUDIT-DB-002：backup_history 行数上限（元数据表，文件系统才是备份本体）
@@ -2677,23 +2680,50 @@ class Database:
                 "SELECT * FROM perf_config_profiles ORDER BY first_seen ASC").fetchall()
         return [dict(r) for r in rows]
 
-    def update_perf_config_meta(self, profile_id: int, name: str | None,
-                                note: str | None) -> None:
-        """编辑配置档案名称/备注（仅元数据，不动指纹与窗口）。"""
+    def update_perf_config_meta(self, profile_id: int,
+                                name=_META_UNSET,
+                                note=_META_UNSET) -> bool:
+        """
+        编辑配置档案名称/备注（仅元数据，不动指纹与窗口）。
+
+        1.5.1 #2 部分更新：参数默认 _META_UNSET = 未提供 = 不改该字段；
+        显式传值（含 None）= 更新/清空该字段。perf.js saveEdit 每次只
+        提交一个字段——旧版无条件双写 name+note，只改备注会清空名称。
+
+        返回：True = 档案存在且已执行更新；False = 档案不存在（受影响
+        行数 0，端点映射 404）；未提供任何字段时仅做存在性检查。
+        写失败抛原异常（端点回 500，不再静默吞掉只记 warning）。
+        """
+        fields: list[str] = []
+        args: list = []
+        if name is not _META_UNSET:
+            fields.append("name = ?")
+            args.append(name)
+        if note is not _META_UNSET:
+            fields.append("note = ?")
+            args.append(note)
         conn = self._connect()
+        if not fields:
+            row = conn.execute(
+                "SELECT 1 FROM perf_config_profiles WHERE id = ?",
+                (profile_id,)).fetchone()
+            return row is not None
+        args.append(profile_id)
 
-        def _do() -> None:
+        def _do() -> int:
             with conn:
-                conn.execute(
-                    "UPDATE perf_config_profiles SET name = ?, note = ? WHERE id = ?",
-                    (name, note, profile_id))
+                cur = conn.execute(
+                    "UPDATE perf_config_profiles SET "
+                    + ", ".join(fields) + " WHERE id = ?",
+                    tuple(args))
+                return cur.rowcount
 
-        try:
-            with self._write_lock:
-                self._tx_with_retry(_do, what="update_perf_config_meta")
-            self._perf_write_version += 1  # 1.5.0 D4：档案名/备注变化 -> 统计缓存失效
-        except Exception:
-            logger.warning("更新 perf_config_profiles 元数据失败", exc_info=True)
+        with self._write_lock:
+            affected = self._tx_with_retry(_do, what="update_perf_config_meta")
+        if not affected:
+            return False
+        self._perf_write_version += 1  # 1.5.0 D4：档案名/备注变化 -> 统计缓存失效
+        return True
 
     def record_perf_request(self, row: dict) -> bool:
         """

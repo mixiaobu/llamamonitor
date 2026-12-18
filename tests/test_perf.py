@@ -543,6 +543,27 @@ class TestPerfDb(unittest.TestCase):
         # 指纹与 config 不动
         self.assertEqual(rows[0]["fingerprint"], "fp_a")
 
+    def test_update_perf_config_meta_partial(self):
+        # 1.5.1 #2：部分更新——未提供 = 不改；显式 None = 清空；
+        # 返回值 = 档案是否存在（端点据此映射 404）
+        pid = self.db.record_perf_config("s1", "fp_a", {"kv": "q8_0"},
+                                         None, None, now=T0)
+        self.db.update_perf_config_meta(pid, "实验 A", "基线·ctx4096")
+        # 只提供 name -> note 保持
+        self.assertTrue(self.db.update_perf_config_meta(pid, name="新名称"))
+        rows = self.db.list_perf_configs("s1")
+        self.assertEqual(rows[0]["name"], "新名称")
+        self.assertEqual(rows[0]["note"], "基线·ctx4096")
+        # 显式 None -> 清空
+        self.assertTrue(self.db.update_perf_config_meta(pid, note=None))
+        rows = self.db.list_perf_configs("s1")
+        self.assertEqual(rows[0]["name"], "新名称")
+        self.assertIsNone(rows[0]["note"])
+        # 未提供字段 -> 仅存在性检查
+        self.assertTrue(self.db.update_perf_config_meta(pid))
+        self.assertFalse(self.db.update_perf_config_meta(999999, name="x"))
+        self.assertFalse(self.db.update_perf_config_meta(999999))
+
     def test_record_perf_request_dedup(self):
         self.assertTrue(self.db.record_perf_request(self._row("r1")))
         self.assertFalse(self.db.record_perf_request(self._row("r1")))  # 去重
@@ -1269,6 +1290,70 @@ class TestPerfApi142(unittest.TestCase):
         self.assertEqual(row["recomputed_profile_id"], pid_b)
         self.assertTrue(row["changed"])
         self.assertFalse(row["uncertain"])
+
+    def _meta_pid(self, client) -> int:
+        return client.portal.call(lambda: self.db.record_perf_config(
+            self.collector.server_id, "fp_meta", {}, None, None))
+
+    def _meta_entry(self, client, pid: int) -> tuple:
+        items = client.get("/api/perf/configs").json()["configs"]
+        entry = next(v for v in items if v["id"] == pid)
+        return entry["name"], entry["note"]
+
+    def test_meta_partial_update_preserves_other_field(self):
+        # 1.5.1 #2：checks 契约——只交 note 保 name；只交 name 保 note
+        client = self._client()
+        pid = self._meta_pid(client)
+        client.portal.call(
+            lambda: self.db.update_perf_config_meta(pid, "旧名称", "旧备注"))
+        url = f"/api/perf/configs/{pid}/meta"
+        self.assertEqual(
+            client.put(url, json={"note": "新备注"}).status_code, 200)
+        self.assertEqual(self._meta_entry(client, pid), ("旧名称", "新备注"))
+        self.assertEqual(
+            client.put(url, json={"name": "新名称"}).status_code, 200)
+        self.assertEqual(self._meta_entry(client, pid), ("新名称", "新备注"))
+
+    def test_meta_explicit_null_clears_field(self):
+        # 键存在且 null = 显式清空（键缺失 = 不改）
+        client = self._client()
+        pid = self._meta_pid(client)
+        client.portal.call(
+            lambda: self.db.update_perf_config_meta(pid, "旧名称", "旧备注"))
+        url = f"/api/perf/configs/{pid}/meta"
+        self.assertEqual(
+            client.put(url, json={"name": None}).status_code, 200)
+        self.assertEqual(self._meta_entry(client, pid), (None, "旧备注"))
+
+    def test_meta_unknown_profile_returns_404(self):
+        # 1.5.1 #2：未知 profile_id -> 404（旧版无条件 200）
+        client = self._client()
+        r = client.put("/api/perf/configs/999999/meta", json={"name": "x"})
+        self.assertEqual(r.status_code, 404)
+
+    def test_meta_no_fields_returns_400(self):
+        # 两键都缺失 -> 无字段可更新 -> 400（不假装成功）
+        client = self._client()
+        pid = self._meta_pid(client)
+        r = client.put(f"/api/perf/configs/{pid}/meta", json={"other": 1})
+        self.assertEqual(r.status_code, 400)
+
+    def test_meta_write_failure_returns_500(self):
+        # 1.5.1 #2：写失败不再静默吞掉 -> 500 带原错误
+        client = self._client()
+        pid = self._meta_pid(client)
+        url = f"/api/perf/configs/{pid}/meta"
+
+        def _boom(*a, **k):
+            raise RuntimeError("disk I/O error")
+
+        self.db.update_perf_config_meta = _boom
+        try:
+            r = client.put(url, json={"name": "x"})
+        finally:
+            del self.db.update_perf_config_meta
+        self.assertEqual(r.status_code, 500)
+        self.assertIn("disk I/O error", r.json()["detail"])
 
 
 if __name__ == "__main__":
