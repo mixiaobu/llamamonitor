@@ -872,9 +872,33 @@ class Database:
                 return conn
             try:
                 # 1) 确保 v1 基础表存在（新建库或 legacy 库都适用，IF NOT EXISTS 不碰旧数据）
-                conn.executescript(_SCHEMA_V1)
                 # 2) 逐版本 schema migration（legacy 库先标记 v1 再升 v3）
-                self._migrate(conn)
+                # 1.6 风险4：首次建表/迁移也纳入有限重试——新建库瞬间撞上其它
+                # 进程的写事务（双实例同库/备份持锁）时，busy_timeout 耗尽即抛
+                # "database is locked"；此前该块在 _tx_with_retry 边界之外，一次
+                # 失败就让本次启动库不可用。与写事务同边界重试（TX_RETRY_DELAYS）；
+                # 重跑安全：IF NOT EXISTS 幂等 + migration 由 user_version 门控。
+                lock_exc: Exception | None = None
+                for _attempt, _delay in enumerate((0.0, *TX_RETRY_DELAYS)):
+                    if _delay:
+                        time.sleep(_delay)
+                    try:
+                        conn.executescript(_SCHEMA_V1)
+                        self._migrate(conn)
+                        lock_exc = None
+                        break
+                    except sqlite3.OperationalError as exc:
+                        msg = str(exc).lower()
+                        if ("database is locked" in msg) or ("busy" in msg):
+                            lock_exc = exc
+                            continue
+                        raise
+                if lock_exc is not None:
+                    logger.error(
+                        "首次建表/迁移重试 %d 次后仍失败（数据库被其它进程锁定）: %r",
+                        len(TX_RETRY_DELAYS), lock_exc,
+                    )
+                    raise lock_exc
             except Exception:
                 # migration 失败：释放连接（不留下打开的文件句柄），异常向上传播
                 conn.close()

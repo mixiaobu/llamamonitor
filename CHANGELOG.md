@@ -7,6 +7,95 @@
 > 互相视为"不同系列"：安装器降级保护按数值比较（1.0.0 > 0.13.x），从 1.0.0 安装
 > 0.13.x 会被识别为降级并拒绝（实测行为，非缺陷）。
 
+## [1.5.1] - 2026-12-18（验收进行中，暂未打 tag/发布）
+
+**正确性修复（任务书第二步）**：9 项已复现缺陷 + 4 项源码风险复核。
+审查基线 458b49f（v1.5.0，Schema 11）。
+
+### 修复（正确性 1–9）
+- **#1 perf 配置档案归属（events-first）**：`get_perf_config_profile_at`
+  改为优先查 `perf_config_events` 时间线上最近一条可信生效事件（同刻
+  tie-break=id DESC；`profiles.first_seen` 仅作补采/启动前覆盖回退）；
+  新增只读差异清单 `get_perf_config_diff`（升序重放、标注切换点、不改写
+  旧数据）。A-B-A 重激活不再错归中间档案。
+- **#2 perf 配置元数据部分更新**：`api_perf_config_meta` 区分未提交/
+  显式清空（空串）/非空更新三态；原子更新指定字段并检查受影响行数；
+  未知服务/档案返回 404（不再静默成功）；写入失败向界面回错。
+- **#3 Strata poll_interval 热生效**：`apply_config_update` 复用运行中的
+  `DeadlineScheduler.set_interval()` 并唤醒旧等待；llama.cpp 同步验证
+  长周期改短周期首轮即时执行；保存后配置、调度间隔、实际运行次数与
+  数据库时间戳一致（5→2 与 60→2 均验证）。
+- **#4 服务地址切换基线**：服务身份变化后重建档案与计数基线
+  （`_perf_last_fp`/`_perf_last_pid`/请求队列/直方图/在途归属）；同
+  指纹跨服务 `first_seen` 不再被抬高（min 合并，时间线首见序真实）。
+- **#5 设置页表单字段注册**：`settings.js` formIds 补
+  `setProvider/setApiKey/setGpuHistory/setPerfRetention`；统一注册/校验/
+  禁用/恢复默认；GPU 关闭时同步禁用历史间隔；密钥留空保持现值、保存后
+  清空输入框。
+- **#6 缺口统计日界切分**：`get_gap_stats/get_gap_stats_by_day/
+  split_daily_gaps` 采用左闭右开区间，缺口与日界×实际监测窗口求交、
+  重叠时段合并后算覆盖——23:50–00:10 缺口不再记成两天各 1200 秒
+  （应各 600 秒）；恰在零点结束的缺口不计入次日。
+- **#7 llama.cpp 模式 perf 能力**：统一服务身份与能力判断，`/api/perf/`
+  五项（configs/requests/requests.csv/stats/config-events）缺
+  `collector.server_id` 不再 500；响应含能力状态，前端停止无效轮询并
+  说明原因（无能力/请求失败/筛选为空三分）。
+- **#8 perf.js 加载更多 offset**：改为 `offset += limit` 累加（静态数据
+  期望 0,200,400,600）；稳定排序加唯一键第二排序条件；禁止并发重复
+  加载，失败后原页重试。
+- **#9 基线筛选与日期边界**：`perfBaselineFilter` 三态显性（关闭/同窗
+  全量/指定档案），主档案与基线共享时间/结束原因/实例/缓存筛选；自定义
+  日期先排序再按服务端本地日构造边界（含末日小数秒，反选不再得到
+  前一日 23:59:59）。
+
+### 风险复核（4 项源码风险；平台与复测结果）
+复核平台（本机）：**Windows 11 专业工作站版（NT 10.0.26200）+
+Python 3.13.14（.venv-final）**，2026-12-18；原审计环境为 Linux。
+- **风险1 能效外推**：`buildReport` 不再用固定 24h 功率均值乘窗口时长；
+  能效仅在功率与输出 Token 同时间轴/同设备范围/覆盖足够时给出，按样本
+  间隔积分（`/api/perf/hardware-trend` 响应附 `energy`：total_kwh/
+  coverage_seconds/samples/attribution 归因说明）；单档案无法归因整卡
+  用电时隐藏比值并给出原因；报告区分显卡能耗（Wh/kWh）、已监测组件
+  功耗（W）与整机功耗。
+- **风险2 失败不清空结果**：`loadConfigs/loadStats/loadEvents/
+  loadHardware` 失败保留同筛选条件下上次成功值与时间，`renderCycle`
+  标注「刷新失败」（全败仅更新提示条、不动其余 DOM）；切换筛选以
+  `filterKey`+序号使过期响应失效；分析页请求失败保留编辑/滚动/选中。
+- **风险3 用量徽标独立**：用量新鲜度不再依赖全局 status——请求级成败
+  跟踪（usage-summary/today-hourly 各自记 ok/failedAt）；status 正常但
+  usage-summary 超时显示「请求失败」而非「实时」；服务离线但历史可读时
+  仍显示历史新鲜度；「按小时」非今天范围禁用并说明条件（`setDisabled`
+  跟随范围切换）。
+- **风险4a SQLite 首次建表写锁（已修复）**：`db.py _connect` 的
+  `executescript(_SCHEMA_V1)`+`_migrate` 原在 `_tx_with_retry` 边界外；
+  现纳入重试循环（locked/busy 重试、耗尽 raise；`IF NOT EXISTS`+
+  `user_version` 门控保证幂等重跑）。新测试
+  `SchemaInitLockRetryTests`（占锁→释放后成功且 `user_version==
+  CURRENT_SCHEMA_VERSION`；锁不释放→重试耗尽 raise）。
+  既有预算测试 `test_lock_held_past_retry_budget_raises` 持锁时长
+  1.8s→4.0s：两层重试（首次建表 + 写事务，各 4 次尝试）最坏合计
+  ~3.1s，1.8s 锁末次建表尝试会被锁释放打断而成功（复现时间线：
+  schema 末次尝试 +1.73s 起等锁，holder +1.82s 提交→schema 成功→
+  事务首次即成→不抛错）；4.0s 留 ~0.9s 余量，负载下稳定。
+  **复测（Windows 11 / Python 3.13.14）：tests/test_persistence.py
+  17 tests OK（23.2s）**；原失败场景出自 Linux 审计环境，本机未复现
+  锁竞争（用例以 holder 事务显式构造）。
+- **风险4b Windows 文件名提取（复测通过；审计所指测试不存在）**：审计
+  所称 `tests/test_remote_model.py::test_windows_unc_filename_extraction`
+  全仓检索无匹配（**该测试不存在**）。实际相关测试：
+  `tests/test_runtime_privacy.py` ModelInfoTests（Windows 路径
+  `C:\Users\...`→`model_file_name` 只留文件名+完整路径不进 API）、
+  `tests/test_strata_parser.py` test_merged（fixture C:\ 路径）、
+  `tests/test_data_management.py` 远程 basename、
+  `tests/test_windows_integration.py`。提取实现
+  `Path(mp.replace("\\","/")).name`（strata_parser.py:841 /
+  llama_runtime_collector.py:203）跨平台一致。
+  **复测（Windows 11 / Python 3.13.14，2026-12-18）：
+  test_runtime_privacy 22 OK / test_strata_parser 48 OK /
+  test_data_management 16 OK / test_windows_integration 21 OK**；
+  Linux 侧失败主张在本机无法复现（无 Linux 环境），标记「待 Linux CI
+  复核」。
+
 ## [1.5.0] - 2026-12-17
 
 **功能完善、热配置与实时刷新改造**：中央调度器 v2（polling.js 页面级

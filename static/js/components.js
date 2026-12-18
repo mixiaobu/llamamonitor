@@ -502,9 +502,11 @@
 
   /* ================= Segmented（统一分段控件） =================
  segmented(el, options, initial, onChange)
- options: [{value, label}]。返回 {set(value), get}。 */
+ options: [{value, label, disabled?, title?}]。返回 {set(value), get, setDisabled(value, off)}。
+ 1.6 风险3：disabled 选项不参与选择（置灰+title 说明条件），setDisabled 动态切换。 */
   function segmented(el, options, initial, onChange) {
-    if (!el) return { set: function () {}, get: function () { return initial; } };
+    if (!el) return { set: function () {}, get: function () { return initial; },
+      setDisabled: function () {} };
     el.className = "seg";
     el.setAttribute("role", "group");
     el.innerHTML = "";
@@ -514,8 +516,11 @@
       var b = document.createElement("button");
       b.type = "button";
       b.textContent = o.label;
+      if (o.title) b.title = o.title;
+      if (o.disabled) b.disabled = true;
       b.setAttribute("aria-pressed", "false");
       b.addEventListener("click", function () {
+        if (b.disabled) return;
         if (current === o.value) return;
         current = o.value;
         sync();
@@ -539,6 +544,12 @@
         sync();
       },
       get: function () { return current; },
+      setDisabled: function (v, off) {
+        btns.forEach(function (b) {
+          if (b.value !== v) return;
+          b.el.disabled = !!off;
+        });
+      },
     };
   }
 

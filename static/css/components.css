@@ -402,6 +402,16 @@
   font-weight: var(--font-weight-semibold);
   box-shadow: var(--shadow-card);
 }
+/* 1.6 风险3：分段选项禁用态（如「按小时」仅「今天」范围可用）——
+ 置灰 + not-allowed；:hover 高亮不覆盖禁用态 */
+.seg button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.seg button:disabled:hover {
+  background: transparent;
+  color: var(--text-secondary);
+}
 
 /* ============ InfoBar（icon + title + message + action + close） ============ */
 .infobar {

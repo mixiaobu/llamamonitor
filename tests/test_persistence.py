@@ -440,5 +440,66 @@ class AuditDbRegressionTests(unittest.TestCase):
         self.assertEqual(len(db.get_gaps(date=today)), 1)
 
 
+class SchemaInitLockRetryTests(unittest.TestCase):
+    """1.6 风险4：首次建表/迁移（_connect 内 executescript+_migrate）此前在
+    _tx_with_retry 边界之外——新建库瞬间撞上其它进程写锁（双实例/备份持锁）
+    即一次失败、库不可用。修复后与写事务同边界有限重试（TX_RETRY_DELAYS）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.db_path = self.tmp / "locked.db"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_initial_schema_creation_retries_on_lock(self):
+        """锁在第一次重试等待期间释放 → 建表成功（而非直接抛 locked）。"""
+        import db as db_mod
+
+        holder = sqlite3.connect(str(self.db_path), timeout=0.01)
+        holder.execute("BEGIN EXCLUSIVE")  # 占住写锁，模拟另一进程的写事务
+        released = {"done": False}
+        real_sleep = __import__("time").sleep
+
+        def sleep_then_release(delay):
+            real_sleep(delay)
+            if not released["done"]:
+                released["done"] = True
+                holder.execute("COMMIT")  # 持锁方在首次重试等待期间释放
+
+        try:
+            with mock.patch.object(db_mod, "BUSY_TIMEOUT_MS", 10), \
+                 mock.patch.object(db_mod, "TX_RETRY_DELAYS", (0.05, 0.10, 0.20)), \
+                 mock.patch.object(db_mod.time, "sleep", sleep_then_release):
+                db = db_mod.Database(self.db_path)
+                conn = db._connect()  # 不抛异常 = 重试边界生效
+                n_tables = conn.execute(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table'"
+                ).fetchone()[0]
+                version = conn.execute("PRAGMA user_version").fetchone()[0]
+                db.close()
+            self.assertTrue(released["done"], "retry must have waited (sleep called)")
+            self.assertGreater(n_tables, 0, "schema tables must exist after retry")
+            self.assertEqual(version, db_mod.CURRENT_SCHEMA_VERSION)
+        finally:
+            holder.close()
+
+    def test_persistent_lock_still_raises_after_retries(self):
+        """锁始终不释放 → 重试耗尽后仍抛 OperationalError（边界不变）。"""
+        import db as db_mod
+
+        holder = sqlite3.connect(str(self.db_path), timeout=0.01)
+        holder.execute("BEGIN EXCLUSIVE")
+        try:
+            with mock.patch.object(db_mod, "BUSY_TIMEOUT_MS", 10), \
+                 mock.patch.object(db_mod, "TX_RETRY_DELAYS", (0.01, 0.01, 0.01)):
+                db = db_mod.Database(self.db_path)
+                with self.assertRaises(sqlite3.OperationalError):
+                    db._connect()
+        finally:
+            holder.close()
+
+
 if __name__ == "__main__":
     unittest.main()

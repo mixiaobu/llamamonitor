@@ -99,6 +99,15 @@
     hardware: [],      // /api/strata/hardware-trend 近 24h 序列（非 Strata 时为空）
     loading: false,
     editing: null, // { id, field: "name"|"note" } 内联编辑态
+    /* 1.6 风险2：失败保留与过期响应防护 */
+    statsSeq: 0,          // stats 序号——筛选切换后丢弃在途旧参数响应
+    cycleOk: 0,           // 本轮刷新成功域数（refresh/refreshAuto 重置）
+    failedDomains: {},    // 域 → 最近失败时刻（configs/stats/hardware/events/requests）
+    failedAt: 0,          // 最近一次失败时刻（0 = 当前无失败域）
+    lastGoodFilterKey: "",  // 上次成功 stats 对应的用户筛选快照（filterKey）
+    lastGoodStats: null,  // 上次成功的 stats/truncated/baselineStats（同筛选失败时保留）
+    lastGoodTruncated: false,
+    lastGoodBaselineStats: null,
   };
 
   /* ---------- 格式化 ---------- */
@@ -192,6 +201,19 @@
 
   /* ---------- 数据加载 ---------- */
 
+  /* 1.6 风险2：域级成功/失败标记——failedDomains 驱动「刷新失败」提示条；
+     cycleOk 供 refresh/refreshAuto 判定「整轮全败 → 不动 DOM（保编辑/滚动/选中）」 */
+  function markOk(domain) {
+    state.cycleOk++;
+    delete state.failedDomains[domain];
+    if (!Object.keys(state.failedDomains).length) state.failedAt = 0;
+  }
+
+  function markFailed(domain) {
+    state.failedDomains[domain] = Date.now();
+    state.failedAt = Date.now();
+  }
+
   function loadConfigs() {
     return LM.api.get("/api/perf/configs").then(function (data) {
       state.configs = (data && data.configs) || [];
@@ -202,8 +224,10 @@
       state.unsupported = (cap && cap.request_level === false)
         ? (cap.reason || "当前后端不提供请求级数据")
         : null;
+      markOk("configs");
     }).catch(function () {
-      state.configs = [];
+      /* 1.6 风险2：失败保留上次成功列表（首载失败 = 初始空数组，行为不变） */
+      markFailed("configs");
     });
   }
 
@@ -219,6 +243,15 @@
     if (state.filters.reuse) params.push("reuse=" + encodeURIComponent(state.filters.reuse));
     if (extra) params.push(extra);
     return params.join("&");
+  }
+
+  /* 1.6 风险2：用户筛选状态快照——相对范围的 start 是墙钟派生值
+     （每次调用都变），不能用 qs 字符串判断"同一筛选"；只比较用户可控
+     的档位/自定义日期/档案/结束原因/实例/复用/基线 */
+  function filterKey() {
+    return [state.range, state.customStart, state.customEnd, state.profileFilter,
+      state.baseline, state.filters.finish, state.filters.instance_id,
+      state.filters.reuse].join("\u0001");
   }
 
   function loadRequests(reset) {
@@ -244,9 +277,12 @@
          offset=0（序列变 0,0,200,400）；且 loadRequestsLoaded 的
          已加载窗口 [0,offset) 依赖 offset==requests.length 不变量 */
       state.offset += rows.length;
+      markOk("requests");
     }).catch(function () {
       if (token !== state.reqSeq) return;
+      /* 1.6 风险2：reset 失败仍清空（offset 不变量优先），但标记失败域供提示条 */
       if (reset) { state.requests = []; state.total = 0; }
+      markFailed("requests");
     }).then(function () {
       if (token === state.reqSeq) state.moreLoading = false;
     });
@@ -257,14 +293,32 @@
     /* 1.6 #9：基线档案随请求携带（baseline_id）——旧版只更新 state.baseline
        不发参数，基线选择从未生效；空 = 不传（后端按 1.4.2 语义回退） */
     var qs = filterQuery(state.baseline ? "baseline_id=" + encodeURIComponent(state.baseline) : "");
+    /* 1.6 风险2：序号丢弃过期响应——筛选切换后在途的旧参数响应不再覆盖新值 */
+    var token = ++state.statsSeq;
     return LM.api.get("/api/perf/stats" + (qs ? "?" + qs : "")).then(function (data) {
+      if (token !== state.statsSeq) return;
       state.stats = (data && data.stats) || null;
       state.truncated = !!(data && data.truncated);
       state.baselineStats = (data && data.baseline) || null;
+      state.lastGoodFilterKey = filterKey();
+      state.lastGoodStats = state.stats;
+      state.lastGoodTruncated = state.truncated;
+      state.lastGoodBaselineStats = state.baselineStats;
+      markOk("stats");
     }).catch(function () {
-      state.stats = null;
-      state.truncated = false;
-      state.baselineStats = null;
+      if (token !== state.statsSeq) return;
+      if (state.lastGoodFilterKey === filterKey() && state.lastGoodStats) {
+        /* 1.6 风险2：同筛选失败保留上次成功值（stale 优于空白） */
+        state.stats = state.lastGoodStats;
+        state.truncated = state.lastGoodTruncated;
+        state.baselineStats = state.lastGoodBaselineStats;
+      } else {
+        /* 筛选已切换（旧值不属于当前筛选）→ 清空，不展示错筛选数据 */
+        state.stats = null;
+        state.truncated = false;
+        state.baselineStats = null;
+      }
+      markFailed("stats");
     });
   }
 
@@ -272,8 +326,15 @@
   function loadHardware() {
     return LM.api.get("/api/strata/hardware-trend?minutes=1440").then(function (data) {
       state.hardware = (data && data.series) || [];
-    }).catch(function () {
-      state.hardware = [];
+      markOk("hardware");
+    }).catch(function (err) {
+      if (err && err.status === 404) {
+        /* 非 Strata 后端：404 是预期"无能力"，不算失败——静默为空 */
+        state.hardware = [];
+        return;
+      }
+      /* 1.6 风险2：网络/5xx 失败保留上次成功序列 */
+      markFailed("hardware");
     });
   }
 
@@ -281,24 +342,27 @@
   function loadEvents() {
     return LM.api.get("/api/perf/config-events?limit=500").then(function (data) {
       state.events = (data && data.events) || [];
+      markOk("events");
     }).catch(function () {
-      state.events = [];
+      /* 1.6 风险2：失败保留旧时间线（无筛选依赖，恒可保留） */
+      markFailed("events");
     });
   }
 
   function refresh() {
     if (state.loading) return Promise.resolve();
     state.loading = true;
+    state.cycleOk = 0; // 1.6 风险2：本轮成功域计数重置
     /* 1.6 #7：无能力时只探测 configs（自愈：切回 Strata 后能力恢复，
        全量刷新自动回来） */
     var jobs = state.unsupported ? [loadConfigs()]
       : [loadConfigs(), loadRequests(true), loadStats(), loadHardware(), loadEvents()];
     return Promise.all(jobs).then(function () {
       state.loading = false;
-      renderAll();
+      renderCycle();
     }, function () {
       state.loading = false;
-      renderAll();
+      renderCycle();
     });
   }
 
@@ -310,15 +374,27 @@
   function refreshAuto() {
     if (state.loading || state.editing) return Promise.resolve();
     state.loading = true;
+    state.cycleOk = 0; // 1.6 风险2
     var jobs = state.unsupported ? [loadConfigs()]  // 1.6 #7：无能力只探测
       : [loadConfigs(), loadRequestsLoaded(), loadStats(), loadHardware(), loadEvents()];
     return Promise.all(jobs).then(function () {
       state.loading = false;
-      renderAll();
+      renderCycle();
     }, function () {
       state.loading = false;
-      renderAll();
+      renderCycle();
     });
+  }
+
+  /* 1.6 风险2：轮末渲染策略——整轮全败（cycleOk=0 且有失败域）→ 只更新
+     「刷新失败」提示条，不动其余 DOM（保住行内编辑/滚动位置/选中态）；
+     部分或全部成功 → 正常 renderAll（失败域展示同筛选上次成功值） */
+  function renderCycle() {
+    if (state.cycleOk === 0 && Object.keys(state.failedDomains).length) {
+      renderStaleNote();
+      return;
+    }
+    renderAll();
   }
 
   /* 已加载窗口原位重载：1.6 #8 后 offset 即"已加载行数"（不变量
@@ -331,8 +407,10 @@
     return LM.api.get(url).then(function (data) {
       state.total = (data && data.total) || 0;
       state.requests = (data && data.requests) || [];
+      markOk("requests");
     }).catch(function () {
-      /* 保留旧数据 */
+      /* 保留旧数据（1.6 风险2：同时标记失败域供提示条） */
+      markFailed("requests");
     });
   }
 
@@ -753,6 +831,55 @@
     return out;
   }
 
+  /* ---------- 能效估算（1.6 风险1） ----------
+     任务书：仅在功率与输出 Token 同时间段、同设备范围、覆盖足够时给出能效；
+     按样本间隔步进积分（不用"均值功率 × 窗口时长"外推——loadHardware 固定
+     近 24h，7d/30d/自定义窗口下外推会失真）；选中单个档案且其未覆盖窗口内
+     全部流量时，整卡功耗（含其它档案空转）无法归因 → 隐藏比值并说明原因。
+     纯函数，便于 check_frontend 直接单测（LM.perf._energyEstimate 导出）。 */
+  var ENERGY_GAP_MAX_S = 120;      /* 采样周期 15s；间隔超过它视为缺失，不跨隙外推 */
+  var ENERGY_COVERAGE_MIN = 0.5;   /* 积分覆盖 < 报告窗口 50% → 覆盖不足，不给比值 */
+
+  /** rows=硬件遥测样本；winSecs=报告窗口秒数（rangeSeconds()，null=未知）；
+      outputTokens=窗口输出 Token；profileFilter=选中档案 id（""=未选）；
+      profiles=stats.profiles（归因检查用）。返回 {ok,kwh,coveredS,coverage}
+      或 {ok:false,reason}。 */
+  function energyEstimate(rows, winSecs, outputTokens, profileFilter, profiles) {
+    rows = rows || [];
+    if (!rows.length) return { ok: false, reason: "无硬件遥测数据" };
+    if (!(winSecs > 0)) return { ok: false, reason: "报告窗口时长未知（全部历史），不估算能效" };
+    var kwh = 0, covered = 0;
+    for (var i = 0; i + 1 < rows.length; i++) {
+      var t0 = Number(rows[i].timestamp), t1 = Number(rows[i + 1].timestamp);
+      var p = Number(rows[i].gpu_power);
+      var dt = t1 - t0;
+      if (!isFinite(t0) || !isFinite(t1) || !isFinite(p) || p < 0) continue;
+      if (dt <= 0 || dt > ENERGY_GAP_MAX_S) continue; /* 长间隙/重复时间戳不参与积分 */
+      kwh += (p / 1000) * (dt / 3600);
+      covered += dt;
+    }
+    if (covered <= 0) return { ok: false, reason: "功率样本间隔不足，无法积分" };
+    var coverage = covered / winSecs;
+    if (coverage < ENERGY_COVERAGE_MIN) {
+      return { ok: false, reason: "遥测仅覆盖报告窗口的 " + Math.round(coverage * 100)
+        + "%（硬件遥测最多回溯 24 小时），覆盖不足，不估算能效" };
+    }
+    if (profileFilter) {
+      var total = 0, mine = 0;
+      (profiles || []).forEach(function (pr) {
+        var n = Number(pr.n) || 0;
+        total += n;
+        if (String(pr.profile_id) === String(profileFilter)) mine += n;
+      });
+      if (total > 0 && mine < total) {
+        return { ok: false, reason: "选中档案仅占窗口内流量的 " + Math.round((mine / total) * 100)
+          + "%，整卡功耗无法归因到单个档案，不给能效比值" };
+      }
+    }
+    if (!(outputTokens > 0)) return { ok: false, reason: "窗口内无输出 Token，不估算能效" };
+    return { ok: true, kwh: kwh, coveredS: covered, coverage: coverage };
+  }
+
   function buildReport() {
     var lines = [];
     var st = state.stats;
@@ -941,17 +1068,21 @@
         if (hw.vram) {
           lines.push("- 显存占用：均值 " + fmtMemBytes(hw.vram.mean) + " / 峰值 " + fmtMemBytes(hw.vram.max));
         }
-        var secs = rangeSeconds();
-        if (hw.power && secs && st.tokens.output > 0) {
-          var kwh = (hw.power.mean / 1000) * (secs / 3600);
-          if (kwh > 0) {
-            lines.push("- 能效估算：≈ " + Math.round(st.tokens.output / kwh).toLocaleString("zh-CN")
-              + " 输出 Token/kWh（按窗口平均功率粗估；未接墙插功率计，实际随负载变化）");
-          }
+        /* 1.6 风险1：按样本间隔积分 + 覆盖/归因门槛，替代"均值×窗口"外推 */
+        var en = energyEstimate(state.hardware, rangeSeconds(), st.tokens.output,
+          state.profileFilter, st.profiles);
+        if (en.ok) {
+          lines.push("- 能效估算：≈ " + Math.round(st.tokens.output / en.kwh).toLocaleString("zh-CN")
+            + " 输出 Token/kWh（按 " + (en.coveredS / 3600).toFixed(1) + " 小时遥测积分 "
+            + en.kwh.toFixed(2) + " kWh，覆盖窗口 " + Math.round(en.coverage * 100) + "%）");
         } else if (!hw.power) {
           lines.push("- 能效估算：不可用（缺少功率遥测，不以配置值反推）");
+        } else {
+          lines.push("- 能效估算：" + en.reason);
         }
-        lines.push("- 注：硬件数据为近 24 小时窗口，与报告范围可能不完全重合。");
+        lines.push("- 注：能耗口径 = 被监控 Strata 主机显卡功率传感器读数积分（15s 采样）；"
+          + "不含 CPU/内存/存储/风扇的墙插功耗（整机功耗未测量，未接墙插功率计）；"
+          + "系统页的组件功耗为另一采集来源，两者不可直接相加。");
       }
       lines.push("");
 
@@ -1091,8 +1222,29 @@
     }
   }
 
+  var STALE_DOMAIN_LABELS = {
+    configs: "配置列表", stats: "统计", hardware: "硬件遥测",
+    events: "配置时间线", requests: "请求列表",
+  };
+
+  /* 1.6 风险2：「刷新失败」提示条——失败时刻 + 失败域 + 保留说明
+     （与 #7 能力横幅明确区分：能力横幅=后端无此数据，本条=取数失败） */
+  function renderStaleNote() {
+    var box = $("perfStaleNote");
+    if (!box) return;
+    var doms = Object.keys(state.failedDomains || {});
+    if (!doms.length) { box.hidden = true; box.innerHTML = ""; return; }
+    var names = doms.map(function (d) { return STALE_DOMAIN_LABELS[d] || d; }).join("、");
+    var t = state.failedAt ? new Date(state.failedAt) : null;
+    var ts = t ? pad2(t.getHours()) + ":" + pad2(t.getMinutes()) + ":" + pad2(t.getSeconds()) : "—";
+    box.hidden = false;
+    box.innerHTML = '<div class="stat-hint">⚠ ' + ts + " 刷新失败：" + esc(names)
+      + '——展示同筛选上次成功数据；点击"刷新"重试。</div>';
+  }
+
   function renderAll() {
     renderUnsupported();
+    renderStaleNote(); // 1.6 风险2
     renderConfigs();
     renderCompare();
     renderProfileFilter();
@@ -1147,7 +1299,7 @@
     var bl = $("perfBaselineFilter");
     if (bl) bl.addEventListener("change", function () {
       state.baseline = bl.value;
-      loadStats().then(renderReport);
+      loadStats().then(function () { renderReport(); renderStaleNote(); }); // 1.6 风险2
     });
     var mb = $("perfMoreBtn");
     if (mb) mb.addEventListener("click", function () {
@@ -1177,10 +1329,13 @@
       renderRequests();
       renderCompare();
       renderReport();
+      renderStaleNote(); // 1.6 风险2：筛选切换后同步失败域提示
     });
   }
 
   window.LM = window.LM || {};
   // 1.5.0 B4：refreshAuto 供 app.js "perfAuto" poller 调用（不重置分页/筛选）
-  LM.perf = { show: show, refresh: refresh, refreshAuto: refreshAuto };
+  // 1.6 风险1：_energyEstimate 导出仅供 check_frontend 单测（纯函数，无 DOM 依赖）
+  // 1.6 风险2：_state 导出仅供 check_frontend 行为测试（failedDomains/statsSeq）
+  LM.perf = { show: show, refresh: refresh, refreshAuto: refreshAuto, _energyEstimate: energyEstimate, _state: state };
 })();

@@ -598,29 +598,29 @@
   align-items: center;
   gap: 6px;
   font-size: var(--font-size-caption);
-  font-weight: var(--font-weight-medium);
+  font-weight: var(--font-weight-semibold);
   color: var(--text-secondary);
   padding: 3px 10px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--surface-elevated) 60%, transparent);
+  background: color-mix(in srgb, var(--bg-elevated) 60%, transparent);
   border: 1px solid var(--border-subtle);
   white-space: nowrap;
 }
 .freshness-badge .fb-dot {
   width: 7px; height: 7px; border-radius: 50%;
-  background: var(--color-success, #4cc38a);
+  background: var(--success);
 }
 /* 1.3.3 §15 新鲜度四态：实时（默认绿）/ 轻微延迟（黄）/ 数据延迟（橙红）/
    状态未知（灰）。后端实时 API 不可达超过阈值或尚无数据 -> 状态未知，
    绝不把"数据缺失"显示成"空闲"。 */
-.freshness-badge.slow { color: var(--color-warning, #f7b955); }
-.freshness-badge.slow .fb-dot { background: var(--color-warning, #f7b955); }
+.freshness-badge.slow { color: var(--warning); }
+.freshness-badge.slow .fb-dot { background: var(--warning); }
 .freshness-badge.stale { color: #ff9955; }
 .freshness-badge.stale .fb-dot { background: #ff9955; }
 .freshness-badge.unknown { color: var(--text-secondary); opacity: 0.75; }
 .freshness-badge.unknown .fb-dot { background: var(--text-secondary); }
-.freshness-badge.offline { color: var(--color-danger, #ff99a4); }
-.freshness-badge.offline .fb-dot { background: var(--color-danger, #ff99a4); }
+.freshness-badge.offline { color: var(--error); }
+.freshness-badge.offline .fb-dot { background: var(--error); }
 
 /* B. Token 吞吐率：窗口加权平均 Summary（Section Header 下轻量一行，§49） */
 .perf-window-avg {
@@ -641,7 +641,7 @@
 .perf-window-avg .pwa-sep { color: var(--text-disabled); }
 .perf-window-avg.partial::after {
   content: "\00B7 可用数据 " attr(data-note);
-  color: var(--color-warning, #f7b955);
+  color: var(--warning);
   font-size: var(--font-size-caption);
 }
 .perf-history-link { margin-top: var(--spacing-sm); }
@@ -763,8 +763,8 @@
   border-radius: 3px;
   background: var(--accent);
 }
-.ctx-progress.warn::after { background: var(--color-warning, #f7b955); }
-.ctx-progress.crit::after { background: var(--color-danger, #ff99a4); }
+.ctx-progress.warn::after { background: var(--warning); }
+.ctx-progress.crit::after { background: var(--error); }
 
 /* D. MTP：Summary 6 项（§92-§93：Desktop 6 列/3+3，Mobile 2x3） */
 .mtp-metrics-grid {
@@ -821,20 +821,20 @@
 .slot-state {
   display: inline-block;
   font-size: var(--font-size-caption);
-  font-weight: var(--font-weight-medium);
+  font-weight: var(--font-weight-semibold);
   padding: 1px 8px;
   border-radius: 999px;
   color: var(--text-secondary);
   background: var(--border-subtle);
 }
 .slot-state.busy {
-  color: var(--color-success, #4cc38a);
-  background: color-mix(in srgb, var(--color-success, #4cc38a) 14%, transparent);
+  color: var(--success);
+  background: color-mix(in srgb, var(--success) 14%, transparent);
 }
 .slot-ctx { min-width: 120px; }
 .slot-ctx-pct { color: var(--text-secondary); }
-.slot-ctx.warn .slot-ctx-pct { color: var(--color-warning, #f7b955); }
-.slot-ctx.crit .slot-ctx-pct { color: var(--color-danger, #ff99a4); }
+.slot-ctx.warn .slot-ctx-pct { color: var(--warning); }
+.slot-ctx.crit .slot-ctx-pct { color: var(--error); }
 .slot-detail-btn {
   font: inherit;
   font-size: var(--font-size-caption);
@@ -849,7 +849,7 @@
 .slot-detail-off { color: var(--text-disabled); }
 /* Progressive Disclosure 详情行（§137-§141：诊断配置，非聊天审计） */
 .slot-detail-row td {
-  background: color-mix(in srgb, var(--surface-elevated) 40%, transparent);
+  background: color-mix(in srgb, var(--bg-elevated) 40%, transparent);
   padding: 10px 14px;
   white-space: normal;
 }
@@ -1982,14 +1982,14 @@ details.core-heat[open] summary::before { content: "▾ "; }
 
 /* 图表标题 + 分析摘要（§46：当前 / 平均 / 峰值） */
 .card-title {
-  font-size: var(--font-size-small);
+  font-size: var(--font-size-card);
   font-weight: var(--font-weight-semibold);
   color: var(--text-primary);
   display: flex; align-items: baseline; gap: var(--spacing-sm); flex-wrap: wrap;
 }
 .card-sub {
   font-size: var(--font-size-caption);
-  font-weight: var(--font-weight-normal);
+  font-weight: var(--font-weight-regular);
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
@@ -2000,7 +2000,7 @@ details.core-heat[open] summary::before { content: "▾ "; }
 
 /* 网络接口选择器（§98-§100） */
 .sh-actions .select { min-width: 0; max-width: 220px; }
-.select.small { font-size: var(--font-size-small); }
+.select.small { font-size: var(--font-size-caption); }
 /* 图表摘要可换行/收缩（避免 320px 下 CPU/内存 区 header 摘要撑爆横向） */
 .sh-actions .sh-sub { min-width: 0; max-width: 100%; overflow-wrap: break-word; }
 .sh-sub, .card-sub { font-variant-numeric: tabular-nums; }
@@ -2014,7 +2014,7 @@ details.core-heat[open] summary::before { content: "▾ "; }
 .sensor-group { margin-bottom: var(--spacing-md); }
 .sensor-group:last-child { margin-bottom: 0; }
 .sensor-group-title {
-  font-size: var(--font-size-small);
+  font-size: var(--font-size-caption);
   font-weight: var(--font-weight-semibold);
   color: var(--text-secondary);
   margin-bottom: var(--spacing-xs);
@@ -2022,19 +2022,19 @@ details.core-heat[open] summary::before { content: "▾ "; }
 .sensor-group-list { display: grid; gap: 2px; }
 .sensor-row {
   display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-sm);
-  font-size: var(--font-size-small);
+  font-size: var(--font-size-caption);
   padding: 3px 0;
 }
 .sensor-name { color: var(--text-secondary); overflow-wrap: break-word; }
 .sensor-val { color: var(--text-primary); font-variant-numeric: tabular-nums; flex: none; }
-.sensor-table { width: 100%; border-collapse: collapse; font-size: var(--font-size-small); }
+.sensor-table { width: 100%; border-collapse: collapse; font-size: var(--font-size-caption); }
 .sensor-table th, .sensor-table td {
   text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border-subtle);
 }
-.sensor-table th { color: var(--text-secondary); font-weight: var(--font-weight-medium); }
+.sensor-table th { color: var(--text-secondary); font-weight: var(--font-weight-semibold); }
 .sensor-table td.num, .sensor-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .sensor-table .na { color: var(--text-muted); }
-#sensorProviderHint { font-weight: var(--font-weight-normal); color: var(--text-muted); font-size: var(--font-size-caption); margin-left: var(--spacing-xs); }
+#sensorProviderHint { font-weight: var(--font-weight-regular); color: var(--text-muted); font-size: var(--font-size-caption); margin-left: var(--spacing-xs); }
 
 /* 硬件信息：定义网格（§167-§168：Desktop 2-4 列 / Mobile 1 列） */
 .kv-grid {
@@ -2263,7 +2263,7 @@ details.core-heat[open] summary::before { content: "▾ "; }
 .ev-tl-line::before { content: ""; position: absolute; left: 4px; top: 4px; bottom: -12px; width: 1px; background: var(--border-subtle); }
 .ev-tl-item:last-child .ev-tl-line::before { display: none; }
 .ev-tl-dot { position: absolute; left: 0; top: 5px; width: 9px; height: 9px; border-radius: 50%; background: var(--info); }
-.ev-tl-title { font-size: var(--font-size-body); font-weight: var(--font-weight-medium); }
+.ev-tl-title { font-size: var(--font-size-body); font-weight: var(--font-weight-semibold); }
 .ev-tl-detail { font-size: var(--font-size-caption); color: var(--text-secondary); }
 
 /* F. 数据导出（desktop 横向 / mobile 2 列，§211-213） */

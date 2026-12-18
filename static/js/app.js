@@ -37,6 +37,7 @@
     trendGran: "day",      // 趋势粒度：day（按天）| hour（按小时，今天）
     todayHourly: null,     // /api/today-hourly（今天逐小时桶）
     todayHourlyFetched: false, // 今天范围下小时档是否已拉过一次（避免重复请求）
+    usageFresh: { ok: false, failedAt: null }, // 1.6 风险3：usage-summary 请求级成败（badge 证据）
     liveSamples: [],       // /api/live 60 分钟
     gpuStatus: null,       
     gpuLive: null,         // /api/gpu/live（当前范围）
@@ -444,9 +445,17 @@
     return api.get(usageSummaryQuery())
       .then(function (d) {
         state.usageSummary = d;
+        /* 1.6 风险3：badge 必须证明本次请求成功——全局 status 正常不代表
+           图表请求成功（超时/5xx），记录请求级成败供 renderUsageFreshness */
+        state.usageFresh = { ok: true, failedAt: null };
         renderUsageSummary();
+        renderUsageFreshness();
       })
-      .catch(function (e) { console.warn('usage summary failed:', e.message || e); });
+      .catch(function (e) {
+        console.warn('usage summary failed:', e.message || e);
+        state.usageFresh = { ok: false, failedAt: Date.now() / 1000 };
+        renderUsageFreshness();
+      });
   }
 
   /* ================= Runtime（Performance 页 + Overview 摘要） =================
@@ -2614,6 +2623,17 @@
       text.textContent = "服务器不可用 · 历史值";
       return;
     }
+    /* 1.6 风险3：status 正常 ≠ 图表请求成功——usage-summary 失败（超时/5xx）
+       时展示失败时刻与"展示上次值"；离线+历史可读已由上一分支覆盖 */
+    var uf = state.usageFresh;
+    if (uf && uf.ok === false && uf.failedAt != null) {
+      badge.hidden = false;
+      badge.className = "freshness-badge delayed";
+      var ft = new Date(uf.failedAt * 1000);
+      text.textContent = "用量汇总刷新失败 · " + _pad2(ft.getHours()) + ":" +
+        _pad2(ft.getMinutes()) + ":" + _pad2(ft.getSeconds()) + " · 展示上次值";
+      return;
+    }
     if (state.lastUpdateTs == null) { badge.hidden = true; return; }
     var ageS = Math.max(0, Date.now() / 1000 - state.lastUpdateTs);
     var st = fresh.state(ageS * 1000, state.pollIntervalSec || 2);
@@ -2807,6 +2827,8 @@
       }
       state.todayHourly = null;
     }
+    // 1.6 风险3：小时档禁用态跟随范围（仅「今天」范围可用）
+    if (usageTrendSeg && usageTrendSeg.setDisabled) usageTrendSeg.setDisabled("hour", mode !== "today");
     state.todayHourlyFetched = false;
     refreshDaily();
     refreshUsageSummary();
@@ -3737,11 +3759,14 @@
           })
         : null;
       // 趋势粒度分段（按天 / 按小时）：小时档仅"今天"范围可用
+      // 1.6 风险3：非今天范围直接禁用小时档并在 title 说明条件，
+      // 避免"按小时"看似选中、实际仍绘制日图的错位
       var trendEl = $("usageTrendRange");
       usageTrendSeg = trendEl
         ? ui.segmented(trendEl, [
             { value: "day", label: "按天" },
-            { value: "hour", label: "按小时" },
+            { value: "hour", label: "按小时", disabled: state.dailyRangeMode !== "today",
+              title: "仅「今天」范围可用" },
           ], state.trendGran, function (v) {
             state.trendGran = v;
             renderUsageTrend();

@@ -844,5 +844,139 @@ class Issue7PerfCapabilityContractTests(unittest.TestCase):
         self.assertGreaterEqual(self.js.count("state.unsupported ? [loadConfigs()]"), 2)
 
 
+class PerfRisk1EnergyContractTests(unittest.TestCase):
+    """1.6 风险1 回归防护：能效按样本间隔步进积分 + 覆盖/归因门槛，
+    替代"近 24h 均值功率 × 报告窗口时长"外推；注释区分显卡能耗/
+    组件功耗/整机功耗三种口径。静态断言（与本文件既有风格一致）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.js = (STATIC / "js" / "perf.js").read_text(encoding="utf-8")
+
+    def test_energy_integrates_samples_not_mean_extrapolation(self):
+        self.assertIn("function energyEstimate(", self.js)
+        self.assertIn("kwh += (p / 1000) * (dt / 3600)", self.js)
+        # 旧外推公式必须已移除
+        self.assertNotIn("(hw.power.mean / 1000) * (secs / 3600)", self.js)
+
+    def test_energy_gates_coverage_gap_and_attribution(self):
+        self.assertIn("ENERGY_GAP_MAX_S = 120", self.js)
+        self.assertIn("ENERGY_COVERAGE_MIN = 0.5", self.js)
+        self.assertIn("覆盖不足，不估算能效", self.js)
+        self.assertIn("整卡功耗无法归因到单个档案", self.js)
+        self.assertIn("功率样本间隔不足，无法积分", self.js)
+
+    def test_energy_note_distinguishes_power_scopes(self):
+        # 显卡能耗（传感器积分）/ 已监测组件功耗 / 整机功耗（未测）三口径区分
+        self.assertIn("显卡功率传感器读数积分", self.js)
+        self.assertIn("整机功耗未测量", self.js)
+        self.assertIn("组件功耗为另一采集来源", self.js)
+
+    def test_energy_estimate_exported_for_checks(self):
+        self.assertIn("_energyEstimate: energyEstimate", self.js)
+
+
+class PerfRisk2StaleRetentionContractTests(unittest.TestCase):
+    """1.6 风险2 回归防护：请求级失败按域保留同筛选上次成功数据 +
+    「刷新失败」提示条（时刻/失败域/重试指引），整轮全败只更新提示条
+    不动其余 DOM；与 #7 能力横幅（后端无此数据）明确区分。
+    静态断言（与本文件既有风格一致）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.js = (STATIC / "js" / "perf.js").read_text(encoding="utf-8")
+        cls.html = (STATIC / "index.html").read_text(encoding="utf-8")
+
+    def test_last_good_retention_gated_on_same_filter(self):
+        # 失败时仅当用户筛选未变（lastGoodFilterKey === filterKey()）才恢复
+        # 旧值，筛选已切换则清空——不展示错筛选数据。qs 字符串不可用：
+        # 相对范围的 start 是墙钟派生值，每次调用都变（debug_risk2 实证）
+        self.assertIn("lastGoodFilterKey", self.js)
+        self.assertIn("function filterKey()", self.js)
+        self.assertIn("state.lastGoodFilterKey === filterKey() && state.lastGoodStats", self.js)
+        self.assertIn("state.lastGoodStats", self.js)
+        self.assertNotIn("lastGoodStatsQs", self.js)
+
+    def test_stats_seq_guard_drops_stale_responses(self):
+        # 序号守卫：筛选切换后在途的旧参数响应不再覆盖新值
+        self.assertIn("var token = ++state.statsSeq", self.js)
+        self.assertIn("if (token !== state.statsSeq) return;", self.js)
+
+    def test_domain_failure_tracking_and_stale_note(self):
+        self.assertIn("function markOk(domain)", self.js)
+        self.assertIn("function markFailed(domain)", self.js)
+        self.assertIn("function renderStaleNote()", self.js)
+        self.assertIn("点击\"刷新\"重试", self.js)
+        # 能力横幅与失败提示条是两条独立通道
+        self.assertIn("function renderUnsupported()", self.js)
+
+    def test_total_failure_preserves_rendered_dom(self):
+        # 整轮全败（cycleOk=0 且有失败域）→ 只更新提示条
+        self.assertIn("function renderCycle()", self.js)
+        self.assertIn("state.cycleOk === 0 && Object.keys(state.failedDomains).length", self.js)
+
+    def test_hardware_404_is_expected_not_failure(self):
+        # 非 Strata 后端 404 = 预期"无能力"，静默为空不算失败域
+        self.assertIn("err.status === 404", self.js)
+
+    def test_stale_note_element_exists(self):
+        self.assertIn('id="perfStaleNote"', self.html)
+
+    def test_state_exported_for_checks(self):
+        self.assertIn("_state: state", self.js)
+
+
+class Risk3UsageBadgeContractTests(unittest.TestCase):
+    """1.6 风险3 回归防护：用量 badge 证明 usage-summary 请求级成败
+    （status 正常 ≠ 图表请求成功；离线+历史可读走 offline 分支），
+    非今天范围禁用「按小时」档并说明条件（不再出现"选中按小时却画日图"）。
+    静态断言（与本文件既有风格一致）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.js = (STATIC / "js" / "app.js").read_text(encoding="utf-8")
+        cls.components = (STATIC / "js" / "components.js").read_text(encoding="utf-8")
+        cls.css = (STATIC / "css" / "components.css").read_text(encoding="utf-8")
+
+    def test_usage_request_level_tracking(self):
+        self.assertIn("usageFresh: { ok: false, failedAt: null }", self.js)
+        # 成功与失败分支都记录请求级成败并即时刷新 badge
+        self.assertIn("state.usageFresh = { ok: true, failedAt: null };", self.js)
+        self.assertIn("state.usageFresh = { ok: false, failedAt: Date.now() / 1000 };", self.js)
+
+    def test_badge_failure_branch_between_offline_and_normal(self):
+        # 顺序：offline（服务器不可用 · 历史值）→ 请求失败 → 正常新鲜度。
+        # 必须在 renderUsageFreshness 函数体内定序——"服务器不可用 · 历史值"与
+        # 'if (state.lastUpdateTs == null)' 在同文件的 renderFreshnessBadge
+        # （GPU/系统徽标）里也出现，全文 index() 会取到前一个函数的拷贝。
+        fn_at = self.js.index("function renderUsageFreshness()")
+        body = self.js[fn_at:]
+        self.assertIn("服务器不可用 · 历史值", body)
+        self.assertIn("用量汇总刷新失败 · ", body)
+        self.assertIn("展示上次值", body)
+        self.assertIn('if (uf && uf.ok === false && uf.failedAt != null) {', body)
+        offline_at = body.index("服务器不可用 · 历史值")
+        failed_at = body.index("用量汇总刷新失败")
+        normal_at = body.index('if (state.lastUpdateTs == null)')
+        self.assertLess(offline_at, failed_at)
+        self.assertLess(failed_at, normal_at)
+
+    def test_hour_option_disabled_outside_today(self):
+        # 初始绑定：非今天范围禁用小时档 + title 说明条件
+        self.assertIn('disabled: state.dailyRangeMode !== "today"', self.js)
+        self.assertIn("仅「今天」范围可用", self.js)
+        # 范围切换：禁用态跟随
+        self.assertIn('setDisabled("hour", mode !== "today")', self.js)
+
+    def test_segmented_supports_disabled(self):
+        self.assertIn("if (b.disabled) return;", self.components)
+        self.assertIn("b.el.disabled = !!off;", self.components)
+        self.assertIn("setDisabled: function (v, off)", self.components)
+
+    def test_disabled_seg_css(self):
+        self.assertIn(".seg button:disabled", self.css)
+        self.assertIn("cursor: not-allowed", self.css)
+
+
 if __name__ == "__main__":
     unittest.main()

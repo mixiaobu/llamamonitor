@@ -31,6 +31,9 @@
   --font-weight-regular: 400;
   --font-weight-semibold: 600;
   --font-weight-bold: 700;
+  /* 等宽数字字体栈（1.5.1：pages.css 引用未定义修复——时间/百分比/功耗/ID 列；
+     原 var(--font-mono, monospace) 依赖回退，浅色主题下无级联来源） */
+  --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
   --line-height-tight: 1.2;     /* 1.1.3 §11：Page/Section 标题紧凑行高 */
   --line-height: 1.45;          /* Body 常规行高 */
   --line-height-relaxed: 1.6;   /* 长说明 / 多行描述 */

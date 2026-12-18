@@ -185,11 +185,17 @@ class WriteLockRetryTests(TestBase):
                 holder.join()
 
     def test_lock_held_past_retry_budget_raises(self):
-        """锁 1.8s：所有尝试（apply 从 ~0.15s 起，末次 ~1.7s 结束）都失败
-        -> 抛出异常，baseline 不更新（写失败绝不更新 baseline）。"""
+        """锁 4.0s：所有尝试都失败 -> 抛出异常，baseline 不更新（写失败绝不更新 baseline）。
+
+        1.6 风险4 后重试预算分两层：首次建表/迁移（_connect 内，apply  lazy 连接时
+        也在此层）与写事务（_tx_with_retry）各有 4 次尝试（0.05/0.10/0.20s 间隔 +
+        busy_timeout 0.3s），合计最坏 ~3.1s+。锁必须长于**两层合计**预算才能稳定
+        触发抛错——1.8s 时代末次尝试会被锁释放打断而成功（复现时间线：schema 末次
+        尝试 +1.73s 起等锁，holder +1.82s 提交 -> schema 成功 -> 事务首次即成 ->
+        不抛）。4.0s 留出 ~0.9s 余量，负载下也稳定。"""
         with mock.patch.object(db_module, "BUSY_TIMEOUT_MS", 300):
             d = Database(self.path(), wal=False)
-            holder = self._hold_write_lock(str(d.path), 1.8)
+            holder = self._hold_write_lock(str(d.path), 4.0)
             try:
                 with self.assertRaises(sqlite3.OperationalError):
                     d.apply_sample({"llamacpp:prompt_tokens_total": 9}, self.live_row(),
