@@ -1,0 +1,218 @@
+test_gap_split (__main__.Checks.test_gap_split) ... 
+  test_gap_split (__main__.Checks.test_gap_split) (source='batched', start='2026-12-15 23:50') ... FAIL
+  test_gap_split (__main__.Checks.test_gap_split) (source='single', start='2026-12-15 23:50') ... FAIL
+  test_gap_split (__main__.Checks.test_gap_split) (source='batched', start='2026-12-12 23:50') ... FAIL
+  test_gap_split (__main__.Checks.test_gap_split) (source='single', start='2026-12-12 23:50') ... FAIL
+test_identical_profile_on_new_server (__main__.Checks.test_identical_profile_on_new_server) ... FAIL
+test_invalid_config_rejection (__main__.Checks.test_invalid_config_rejection) ... ok
+test_llama_analysis_endpoints (__main__.Checks.test_llama_analysis_endpoints) ... 
+  test_llama_analysis_endpoints (__main__.Checks.test_llama_analysis_endpoints) (endpoint='configs') ... FAIL
+  test_llama_analysis_endpoints (__main__.Checks.test_llama_analysis_endpoints) (endpoint='requests') ... FAIL
+  test_llama_analysis_endpoints (__main__.Checks.test_llama_analysis_endpoints) (endpoint='requests.csv') ... FAIL
+  test_llama_analysis_endpoints (__main__.Checks.test_llama_analysis_endpoints) (endpoint='stats') ... FAIL
+  test_llama_analysis_endpoints (__main__.Checks.test_llama_analysis_endpoints) (endpoint='config-events') ... FAIL
+test_metadata_independent (__main__.Checks.test_metadata_independent) ... 
+  test_metadata_independent (__main__.Checks.test_metadata_independent) (field='note') ... FAIL
+  test_metadata_independent (__main__.Checks.test_metadata_independent) (field='name') ... FAIL
+  test_metadata_independent (__main__.Checks.test_metadata_independent) (field='missing') ... FAIL
+test_return_to_profile (__main__.Checks.test_return_to_profile) ... FAIL
+test_warm_after_save (__main__.Checks.test_warm_after_save) ... FAIL
+
+======================================================================
+FAIL: test_gap_split (__main__.Checks.test_gap_split) (source='batched', start='2026-12-15 23:50')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<scratch>/review/../checks/check_backend.py", line 128, in test_gap_split
+    self.assertEqual([rows[d]["total_gap_seconds"] for d in (d1,d2)],expected)
+AssertionError: Lists differ: [1200.0, 1200.0] != [600, 600]
+
+First differing element 0:
+1200.0
+600
+
+- [1200.0, 1200.0]
++ [600, 600]
+
+======================================================================
+FAIL: test_gap_split (__main__.Checks.test_gap_split) (source='single', start='2026-12-15 23:50')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<scratch>/review/../checks/check_backend.py", line 128, in test_gap_split
+    self.assertEqual([rows[d]["total_gap_seconds"] for d in (d1,d2)],expected)
+AssertionError: Lists differ: [1200.0, 1200.0] != [600, 600]
+
+First differing element 0:
+1200.0
+600
+
+- [1200.0, 1200.0]
++ [600, 600]
+
+======================================================================
+FAIL: test_gap_split (__main__.Checks.test_gap_split) (source='batched', start='2026-12-12 23:50')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<scratch>/review/../checks/check_backend.py", line 128, in test_gap_split
+    self.assertEqual([rows[d]["total_gap_seconds"] for d in (d1,d2)],expected)
+AssertionError: Lists differ: [600.0, 600.0] != [600, 0]
+
+First differing element 1:
+600.0
+0
+
+- [600.0, 600.0]
++ [600, 0]
+
+======================================================================
+FAIL: test_gap_split (__main__.Checks.test_gap_split) (source='single', start='2026-12-12 23:50')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<scratch>/review/../checks/check_backend.py", line 128, in test_gap_split
+    self.assertEqual([rows[d]["total_gap_seconds"] for d in (d1,d2)],expected)
+AssertionError: Lists differ: [600.0, 600.0] != [600, 0]
+
+First differing element 1:
+600.0
+0
+
+- [600.0, 600.0]
++ [600, 0]
+
+======================================================================
+FAIL: test_identical_profile_on_new_server (__main__.Checks.test_identical_profile_on_new_server)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<scratch>/review/../checks/check_backend.py", line 116, in test_identical_profile_on_new_server
+    self.assertEqual(len(profiles),1,"new server must have its own profile")
+AssertionError: 0 != 1 : new server must have its own profile
+
+======================================================================
+FAIL: test_llama_analysis_endpoints (__main__.Checks.test_llama_analysis_endpoints) (endpoint='configs')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<scratch>/review/../checks/check_backend.py", line 187, in test_llama_analysis_endpoints
+    self.assertLess(result.status_code,500,"unsupported capabilities must not raise internal errors")
+AssertionError: 500 not less than 500 : unsupported capabilities must not raise internal errors
+
+======================================================================
+FAIL: test_llama_analysis_endpoints (__main__.Checks.test_llama_analysis_endpoints) (endpoint='requests')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<scratch>/review/../checks/check_backend.py", line 187, in test_llama_analysis_endpoints
+    self.assertLess(result.status_code,500,"unsupported capabilities must not raise internal errors")
+AssertionError: 500 not less than 500 : unsupported capabilities must not raise internal errors
+
+======================================================================
+FAIL: test_llama_analysis_endpoints (__main__.Checks.test_llama_analysis_endpoints) (endpoint='requests.csv')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<scratch>/review/../checks/check_backend.py", line 187, in test_llama_analysis_endpoints
+    self.assertLess(result.status_code,500,"unsupported capabilities must not raise internal errors")
+AssertionError: 500 not less than 500 : unsupported capabilities must not raise internal errors
+
+======================================================================
+FAIL: test_llama_analysis_endpoints (__main__.Checks.test_llama_analysis_endpoints) (endpoint='stats')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<scratch>/review/../checks/check_backend.py", line 187, in test_llama_analysis_endpoints
+    self.assertLess(result.status_code,500,"unsupported capabilities must not raise internal errors")
+AssertionError: 500 not less than 500 : unsupported capabilities must not raise internal errors
+
+======================================================================
+FAIL: test_llama_analysis_endpoints (__main__.Checks.test_llama_analysis_endpoints) (endpoint='config-events')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<scratch>/review/../checks/check_backend.py", line 187, in test_llama_analysis_endpoints
+    self.assertLess(result.status_code,500,"unsupported capabilities must not raise internal errors")
+AssertionError: 500 not less than 500 : unsupported capabilities must not raise internal errors
+
+======================================================================
+FAIL: test_metadata_independent (__main__.Checks.test_metadata_independent) (field='note')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<scratch>/review/../checks/check_backend.py", line 172, in test_metadata_independent
+    self.assertEqual(await pair(),("old name","new note"))
+AssertionError: Tuples differ: (None, 'new note') != ('old name', 'new note')
+
+First differing element 0:
+None
+'old name'
+
+- (None, 'new note')
+?  ^
+
++ ('old name', 'new note')
+?  ^ +++ ++ +
+
+
+======================================================================
+FAIL: test_metadata_independent (__main__.Checks.test_metadata_independent) (field='name')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<scratch>/review/../checks/check_backend.py", line 175, in test_metadata_independent
+    self.assertEqual(await pair(),("new name","new note"))
+AssertionError: Tuples differ: ('new name', None) != ('new name', 'new note')
+
+First differing element 1:
+None
+'new note'
+
+- ('new name', None)
+?              ^^
+
++ ('new name', 'new note')
+?              ^  +++++++
+
+
+======================================================================
+FAIL: test_metadata_independent (__main__.Checks.test_metadata_independent) (field='missing')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<scratch>/review/../checks/check_backend.py", line 177, in test_metadata_independent
+    self.assertEqual((await api.put("/api/perf/configs/999999/meta",json={"name":"x"})).status_code,404)
+AssertionError: 200 != 404
+
+======================================================================
+FAIL: test_return_to_profile (__main__.Checks.test_return_to_profile)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<scratch>/review/../checks/check_backend.py", line 103, in test_return_to_profile
+    self.assertEqual(got,ids,"request profiles must agree with A-B-A events")
+AssertionError: Lists differ: [1, 2, 2] != [1, 2, 1]
+
+First differing element 2:
+2
+1
+
+- [1, 2, 2]
+?        ^
+
++ [1, 2, 1]
+?        ^
+ : request profiles must agree with A-B-A events
+
+======================================================================
+FAIL: test_warm_after_save (__main__.Checks.test_warm_after_save)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<scratch>/review/../checks/check_backend.py", line 79, in run
+    return asyncio.run(fn(self))
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "<python>/asyncio/runners.py", line 195, in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+  File "<python>/asyncio/runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<python>/asyncio/base_events.py", line 691, in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+  File "<scratch>/review/../checks/check_backend.py", line 144, in test_warm_after_save
+    self.assertEqual(applied["interval_ms"],2000,applied)
+AssertionError: 5000 != 2000 : {'name': 'strata-warm', 'category': 'strata', 'kind': 'deadline', 'paused': False, 'runs': 0, 'last_run_at': None, 'last_error': None, 'consecutive_failures': 0, 'task_state': 'running', 'interval_ms': 5000, 'staleness': {'age_ms': None, 'status': 'unknown'}, 'diagnostics': {'round_count': 0, 'last_duration_s': 0.0, 'overrun': False, 'overrun_count': 0, 'interval_changes': 0}}
+
+----------------------------------------------------------------------
+Ran 7 tests in 2.921s
+
+FAILED (failures=15)
+TokenMonitor 1.5.0 | Python 3.12.16 linux

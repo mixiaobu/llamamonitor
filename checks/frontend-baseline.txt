@@ -1,0 +1,144 @@
+✔ editing setPollInterval alone marks the draft dirty (8.672351ms)
+✖ editing setProvider alone marks the draft dirty (3.914016ms)
+✖ editing setApiKey alone marks the draft dirty (4.86143ms)
+✖ editing setGpuHistory alone marks the draft dirty (1.55568ms)
+✖ editing setPerfRetention alone marks the draft dirty (1.763492ms)
+✖ four pages of 700 records request consecutive offsets (63.754967ms)
+✖ reversed date range starts at midnight on the earlier day (18.201679ms)
+✖ baseline profile selection changes the requested comparison (9.321076ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 1
+ℹ fail 7
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 120.010207
+
+✖ failing tests:
+
+test at ../checks/check_frontend.cjs:55:5
+✖ editing setProvider alone marks the draft dirty (3.914016ms)
+  AssertionError [ERR_ASSERTION]: setProvider must enable draft tracking
+  
+  false !== true
+  
+      at TestContext.<anonymous> (<scratch>/checks/check_frontend.cjs:61:10)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at ../checks/check_frontend.cjs:55:5
+✖ editing setApiKey alone marks the draft dirty (4.86143ms)
+  AssertionError [ERR_ASSERTION]: setApiKey must enable draft tracking
+  
+  false !== true
+  
+      at TestContext.<anonymous> (<scratch>/checks/check_frontend.cjs:61:10)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at ../checks/check_frontend.cjs:55:5
+✖ editing setGpuHistory alone marks the draft dirty (1.55568ms)
+  AssertionError [ERR_ASSERTION]: setGpuHistory must enable draft tracking
+  
+  false !== true
+  
+      at TestContext.<anonymous> (<scratch>/checks/check_frontend.cjs:61:10)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at ../checks/check_frontend.cjs:55:5
+✖ editing setPerfRetention alone marks the draft dirty (1.763492ms)
+  AssertionError [ERR_ASSERTION]: setPerfRetention must enable draft tracking
+  
+  false !== true
+  
+      at TestContext.<anonymous> (<scratch>/checks/check_frontend.cjs:61:10)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at ../checks/check_frontend.cjs:64:1
+✖ four pages of 700 records request consecutive offsets (63.754967ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    [
+      0,
+      200,
+  -   400,
+      600,
+  +   1100
+    ]
+  
+      at TestContext.<anonymous> (<scratch>/checks/check_frontend.cjs:70:10)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [Array],
+    expected: [Array],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at ../checks/check_frontend.cjs:74:1
+✖ reversed date range starts at midnight on the earlier day (18.201679ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 1797407999
+  - 1797321600
+        ^
+  
+      at TestContext.<anonymous> (<scratch>/checks/check_frontend.cjs:83:10)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 1797407999,
+    expected: 1797321600,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at ../checks/check_frontend.cjs:86:1
+✖ baseline profile selection changes the requested comparison (9.321076ms)
+  AssertionError [ERR_ASSERTION]: Selecting B must load B or request its statistics alongside A. If switching to local group comparison, test the actual B values instead.
+      at TestContext.<anonymous> (<scratch>/checks/check_frontend.cjs:94:10)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
