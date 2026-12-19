@@ -587,11 +587,14 @@
       default: return null;
     }
   }
+  /* 1.6 阶段六：差异方向色——改善=success/退化=error/持平与中性=secondary
+     （任务书：对比结果含差异方向色）。返回受控 HTML（无用户数据），调用方不得再 esc。 */
   function deltaMark(d, dir, isPp) {
     var txt = (d >= 0 ? "+" : "") + d.toFixed(1) + (isPp ? " pp" : "%");
-    if (!dir || Math.abs(d) < 0.05) return txt + " 持平";
+    if (!dir || Math.abs(d) < 0.05) return '<span class="delta-flat">' + txt + " 持平</span>";
     var better = dir === "up" ? d > 0 : d < 0;
-    return txt + (better ? " ↑改善" : " ↓退化");
+    return '<span class="' + (better ? "delta-better" : "delta-worse") + '">' + txt
+      + (better ? " ↑改善" : " ↓退化") + "</span>";
   }
   function deltaCell(label, pa, pb) {
     if (!pa || !pb || label === "样本数") return "—";
@@ -679,7 +682,7 @@
       metrics.forEach(function (m) {
         var sa = m[1](pa), sb = m[1](pb);
         rows2 += '<tr><td class="al" data-label="指标">' + esc(m[0]) + '</td><td data-label="A">' + esc(sa)
-          + '</td><td data-label="B">' + esc(sb) + '</td><td data-label="变化">' + esc(deltaCell(m[0], pa, pb)) + "</td></tr>";
+          + '</td><td data-label="B">' + esc(sb) + '</td><td data-label="变化">' + deltaCell(m[0], pa, pb) + "</td></tr>";
       });
       html += '<table class="table-full table-perf-cmp"><thead><tr><th class="al">指标</th><th>A</th><th>B</th><th>变化（B vs A）</th></tr></thead><tbody>'
         + rows2 + "</tbody></table>";
@@ -820,7 +823,7 @@
     state.requests.forEach(function (r) {
       var key = reqKey(r);
       var open = !!state.expandedReqs[key];
-      rows += "<tr>"
+      rows += '<tr data-req-key="' + esc(key) + '">'
         + '<td class="al"><button class="perf-req-exp" data-req-toggle="' + esc(key) + '" type="button" aria-label="' + (open ? "收起明细" : "展开明细") + '">' + (open ? "▾" : "▸") + "</button>" + esc(fmtTs(r.start_ts)) + "</td>"
         + '<td class="al">' + esc(profileName(r.profile_id)) + "</td>"
         + "<td>" + esc(fmtNum(r.prompt_tokens)) + "</td>"
@@ -831,11 +834,31 @@
         + "</tr>";
       if (open) rows += reqDetailRow(r);
     });
+    /* 1.6 阶段六：状态保持——重渲染前记录滚动锚点（首个可见行键+视口偏移），
+       渲染后补偿 .content 滚动；自动刷新/加载更多不再把阅读位置跳回顶部。
+       视图隐藏（offsetParent=null）时跳过。 */
+    var anchorKey = null, anchorTop = null, scroller = null;
+    if (wrap.offsetParent) {
+      scroller = document.querySelector(".content");
+      var visTop = (scroller ? scroller.getBoundingClientRect().top : 0) + 8;
+      var trs = wrap.querySelectorAll("tr[data-req-key]");
+      for (var ti = 0; ti < trs.length; ti++) {
+        var r0 = trs[ti].getBoundingClientRect();
+        if (r0.bottom > visTop) { anchorKey = trs[ti].getAttribute("data-req-key"); anchorTop = r0.top; break; }
+      }
+    }
     wrap.innerHTML =
       '<table class="table-full table-perf-req"><thead><tr>'
       + '<th class="al">时间</th><th class="al">配置</th><th>输入</th><th>输出</th>'
       + "<th>生成速度 tok/s</th><th>首 Token 延迟</th><th>结束原因</th>"
       + "</tr></thead><tbody>" + rows + "</tbody></table>";
+    if (anchorKey !== null && scroller) {
+      var trNew = wrap.querySelector('tr[data-req-key="' + window.CSS.escape(anchorKey) + '"]');
+      if (trNew) {
+        var delta = trNew.getBoundingClientRect().top - anchorTop;
+        if (Math.abs(delta) > 1) scroller.scrollTop += delta;
+      }
+    }
     if (hint) {
       hint.textContent = "共 " + state.total + " 条，已显示 " + state.requests.length + " 条。"
         + "（表格为分页展示；统计口径见下方报告，来自服务端全量聚合）";
@@ -888,6 +911,46 @@
       if (hint) hint.textContent = "暂无配置变更记录——引擎配置指纹变化时自动记录。";
       return;
     }
+    /* 1.6 阶段六：A→B→A 阶段带（任务书：时间线 A→B→A 三阶段）——events 为 ts
+       倒序，反转成时间正序后连续同指纹合并为一个阶段；段宽 ∝ 时长（最小可见
+       宽），字母按出现顺序指派（A/B/C…），摘要行给阶段数/切换次数/模式。
+       最后一段=进行中（至当前时刻）。悬停 title 给指纹/时长/来源/档案/请求数。 */
+    var band = "";
+    var asc = state.events.slice().reverse();
+    var phases = [];
+    asc.forEach(function (e) {
+      var fp = String(e.fingerprint || "");
+      var last = phases.length ? phases[phases.length - 1] : null;
+      if (last && last.fp === fp) last.end = e.ts;
+      else phases.push({ fp: fp, start: e.ts, end: e.ts, source: e.source, profileId: e.profile_id, requests: e.request_count || 0 });
+    });
+    if (phases.length) {
+      var letters = {}, order = 0;
+      phases.forEach(function (p) {
+        if (!(p.fp in letters)) letters[p.fp] = String.fromCharCode(65 + order++);
+      });
+      var nowS = Date.now() / 1000;
+      var totalSec = Math.max(1, nowS - phases[0].start);
+      var segs = "";
+      phases.forEach(function (p, i) {
+        var end = i + 1 < phases.length ? phases[i + 1].start : nowS;
+        var dur = Math.max(0, end - p.start);
+        var grow = Math.max(3, Math.round(dur / totalSec * 100));
+        var L = letters[p.fp];
+        var tip = L + " · 指纹 " + p.fp.slice(0, 12) + "… · " + fmtTs(p.start, true) + " 起 · 时长 "
+          + fmtDur(dur) + (i + 1 < phases.length ? "" : " · 进行中")
+          + " · 来源 " + (p.source || "—")
+          + " · 档案 " + (p.profileId === null || p.profileId === undefined ? "—" : profileName(p.profileId))
+          + " · 回填请求 " + fmtNum(p.requests);
+        segs += '<div class="perf-phase-seg phase-' + (i % 6) + '" style="flex-grow:' + grow
+          + '" title="' + esc(tip) + '"><span>' + esc(L) + "</span></div>";
+      });
+      var pattern = phases.map(function (p) { return letters[p.fp]; }).join("→");
+      band = '<div class="perf-phase-band-wrap"><div class="perf-phase-summary">配置阶段 '
+        + phases.length + " 个 · 切换 " + (phases.length - 1) + " 次"
+        + (phases.length <= 8 ? " · 模式 " + esc(pattern) : "") + "</div>"
+        + '<div class="perf-phase-band" aria-hidden="true">' + segs + "</div></div>";
+    }
     var rows = "";
     state.events.forEach(function (e) {
       rows += "<tr>"
@@ -898,7 +961,8 @@
         + '<td data-label="回填请求数">' + esc(e.request_count === null || e.request_count === undefined ? "—" : fmtNum(e.request_count)) + "</td>"
         + "</tr>";
     });
-    wrap.innerHTML = '<table class="table-full table-perf-tl"><thead><tr>'
+    wrap.innerHTML = band
+      + '<table class="table-full table-perf-tl"><thead><tr>'
       + "<th>时间</th><th>配置指纹</th><th>来源</th><th>对应档案</th><th>回填请求数</th>"
       + "</tr></thead><tbody>" + rows + "</tbody></table>";
     if (hint) {
