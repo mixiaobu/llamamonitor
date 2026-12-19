@@ -98,7 +98,7 @@
 .gpu-device {
   background: var(--bg-card);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-large);
+  border-radius: var(--radius-card);
   padding: var(--card-pad) var(--card-pad-lg);
   min-width: 0;
 }
@@ -258,7 +258,7 @@
 .settings-card {
   background: var(--bg-card);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-large);
+  border-radius: var(--radius-card);
   box-shadow: var(--shadow-card);
   padding: var(--card-pad) var(--card-pad-lg);
 }
@@ -296,7 +296,7 @@
   padding: var(--spacing-md) var(--spacing-lg);
   background: var(--bg-card);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-large);
+  border-radius: var(--radius-card);
   position: sticky;
   bottom: 0; /* 固定钉在滚动视口最底部 */
   /* 宽度 = settings-shell 右侧内容列（总宽 - 168px 菜单 - 28px 间隙，§13/§15） */
@@ -1370,7 +1370,7 @@
 /* 危险区（与常规设置视觉分离） */
 .danger-zone {
   border: 1px solid var(--error-subtle-border, var(--border-default));
-  border-radius: var(--radius-large);
+  border-radius: var(--radius-card);
   background: var(--bg-card);
   padding: var(--spacing-lg) var(--spacing-lg);
 }
@@ -1551,7 +1551,7 @@ a.link:hover .arr { transform: translateX(2px); }
   width: 56px;
   height: 56px;
   flex: none;
-  border-radius: var(--radius-large);
+  border-radius: var(--radius-card);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2716,7 +2716,7 @@ details.core-heat[open] summary::before { content: "▾ "; }
 /* 1.6 步骤三：提醒条目可点击跳转监控历史（保留范围与筛选定位条件）——
    手型 + hover/键盘焦点反馈；焦点环用项目 accent，浅深主题通用。 */
 .attention-item,
-.attention-more[role="button"] { cursor: pointer; border-radius: var(--radius-small); }
+.attention-more[role="button"] { cursor: pointer; border-radius: var(--radius-micro); }
 .attention-item:hover,
 .attention-more[role="button"]:hover { background: var(--bg-subtle-hover, rgba(255, 255, 255, 0.04)); }
 .attention-item:focus-visible,

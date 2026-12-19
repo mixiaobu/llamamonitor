@@ -11,7 +11,7 @@
 .card {
   background: var(--bg-card);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-large);
+  border-radius: var(--radius-card);
   box-shadow: var(--shadow-card);
   padding: var(--card-pad) var(--card-pad-lg);
   min-width: 0;
@@ -318,7 +318,7 @@
   width: 40px;
   height: 20px;
   flex: none;
-  border-radius: var(--radius-large);
+  border-radius: var(--radius-card);
   background: var(--bg-input);
   border: 1px solid var(--border-strong);
   position: relative;
@@ -474,7 +474,7 @@
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  border-radius: var(--radius-small);
+  border-radius: var(--radius-micro);
   cursor: pointer;
   font-size: var(--font-size-card);
   line-height: 1;
@@ -523,7 +523,7 @@
   gap: var(--spacing-md);
   background: var(--bg-elevated);
   border: 1px solid var(--border-default);
-  border-radius: var(--radius-medium);
+  border-radius: var(--radius-control);
   box-shadow: var(--shadow-pop);
   padding: var(--spacing-md) var(--spacing-lg);
   font-size: var(--font-size-body);
@@ -571,7 +571,7 @@
 .modal {
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-large);
+  border-radius: var(--radius-card);
   box-shadow: var(--shadow-pop);
   padding: var(--spacing-2xl);
   width: 440px;
@@ -610,7 +610,7 @@
   max-height: 420px;
   background: var(--bg-card);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-large);
+  border-radius: var(--radius-card);
   box-shadow: var(--shadow-card);
   min-width: 0;
 }

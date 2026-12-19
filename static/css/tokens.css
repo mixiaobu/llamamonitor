@@ -39,7 +39,7 @@
   --line-height-relaxed: 1.6;   /* 长说明 / 多行描述 */
 
   /* ---------- 圆角（统一 7 级：micro 4 / control 8 / control-primary 10 /
- card-sm 10 / card 12 / sheet 16 / pill 999）；旧名保留兼容 ---------- */
+ card-sm 10 / card 12 / sheet 16 / pill 999）；1.6 阶段三：旧名 small/medium/large 已迁移主名并删除定义 ---------- */
   --radius-micro: 4px;
   --radius-control: 8px;
   --radius-control-primary: 10px;
@@ -47,11 +47,6 @@
   --radius-card: 12px;          /* 卡片 */
   --radius-sheet: 16px;         /* 底部 sheet / 移动端 Modal */
   --radius-pill: 999px;
-  /* DEPRECATED（1.1.3：组件代码改用上方主名；此三行仅过渡兼容，下版删除）：
-  small→micro / medium→control / large→card */
-  --radius-small: var(--radius-micro);
-  --radius-medium: var(--radius-control);
-  --radius-large: var(--radius-card);
 
   /* ---------- 间距（只用 4/8/12/16/20/24/32/40） ---------- */
   --spacing-xs: 4px;
