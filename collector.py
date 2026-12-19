@@ -286,6 +286,11 @@ class MetricsCollector:
         self.sample_timestamp: float | None = None
         self.live_last_update: float | None = None
         self.sequence: int = 0          # 单调样本序号（前端竞态防护 §23）
+        # 1.6 项4：采集链诊断时间戳（attempt=实际发起抓取；success=取得新鲜
+        # 数据；persisted=落库成功——三者分离才能区分"没抓/抓了没存/存了没见"）
+        self.last_attempt_at: float | None = None
+        self.last_success_at: float | None = None
+        self.last_persisted_at: float | None = None
         # activity（§6 判定规则；每 HOT 轮重算，失败保留上一轮并标注 stale）
         self.activity_state: dict | None = None
         self._last_activity: dict | None = None
@@ -577,14 +582,19 @@ class MetricsCollector:
         """
         now_wall = self.clock.now()
         now_mono = self.clock.monotonic()
+        self.last_attempt_at = now_wall  # 1.6 项4：本轮实际发起抓取（含节流轮）
 
         # 1) 并行抓取 /metrics + /slots（独立错误处理，互不阻塞）
         # §18：/metrics 能力型错误（unsupported/auth/rate_limited）期间
         # 恢复探测按 15s 节流——不每秒重复请求已知 501 的端点
+        metrics_skipped = False
         if self.endpoints.get("metrics").should_poll(now_mono):
             parsed, slots_raw = await asyncio.gather(
                 self._fetch_parsed(), self._fetch_slots())
         else:
+            # 1.6：能力退避节流轮（skip≠failure）——不计失败、不开缺口、
+            # 不清 pending（/slots 本轮成功则快照仍为最近有效值）
+            metrics_skipped = True
             parsed = None
             slots_raw = await self._fetch_slots()
         slots_ok = slots_raw is not None
@@ -593,28 +603,34 @@ class MetricsCollector:
             self.last_slots_update = now_wall
 
         if parsed is None:
-            self._offline_streak += 1
-            # 离线轮：开启 server_offline 缺口（起点 = 上一个有效样本的 wall+mono）
-            start_wall, start_mono = (
-                (self._last_valid[0], self._last_valid[1]) if self._last_valid else (now_wall, now_mono)
-            )
-            self._maybe_open_gap(start_wall, start_mono, "server_offline")
-            self._pending_sample = None  # 失败轮不重放旧样本（会误关缺口/重复落库）
-            if self._offline_streak < OFFLINE_TOLERANCE:
-                # 1.3.1 容忍：连续 <5 次抓取失败保留最近一次有效快照——
-                # 数据与 online 标志不变（不翻转状态、不记 server_offline 事件）；
-                # 连续 >=5 次才切离线。
+            if metrics_skipped:
+                # 节流轮快照保持最近有效值（与容忍分支同语义，但不计 streak）
                 snapshot = (self.last_snapshot
                             if self.last_snapshot is not None
                             else offline_snapshot())
             else:
-                snapshot = offline_snapshot()
-                # 服务端离线（**越限时刻一次性**清零实时 TPS 基线，恢复后重建，
-                # 不跨重启混算）。只在 streak 恰好越过阈值的那一轮清——离线持续
-                # 期间（如 /metrics 501 被 15s 节流的构建）每轮都清会让
-                # /slots 计数器 delta 永远没有存活两轮的机会（TPS 恒 None）。
-                if self._offline_streak == OFFLINE_TOLERANCE:
-                    self._slot_tps_state = {}
+                self._offline_streak += 1
+                # 离线轮：开启 server_offline 缺口（起点 = 上一个有效样本的 wall+mono）
+                start_wall, start_mono = (
+                    (self._last_valid[0], self._last_valid[1]) if self._last_valid else (now_wall, now_mono)
+                )
+                self._maybe_open_gap(start_wall, start_mono, "server_offline")
+                self._pending_sample = None  # 失败轮不重放旧样本（会误关缺口/重复落库）
+                if self._offline_streak < OFFLINE_TOLERANCE:
+                    # 1.3.1 容忍：连续 <5 次抓取失败保留最近一次有效快照——
+                    # 数据与 online 标志不变（不翻转状态、不记 server_offline 事件）；
+                    # 连续 >=5 次才切离线。
+                    snapshot = (self.last_snapshot
+                                if self.last_snapshot is not None
+                                else offline_snapshot())
+                else:
+                    snapshot = offline_snapshot()
+                    # 服务端离线（**越限时刻一次性**清零实时 TPS 基线，恢复后重建，
+                    # 不跨重启混算）。只在 streak 恰好越过阈值的那一轮清——离线持续
+                    # 期间（如 /metrics 501 被 15s 节流的构建）每轮都清会让
+                    # /slots 计数器 delta 永远没有存活两轮的机会（TPS 恒 None）。
+                    if self._offline_streak == OFFLINE_TOLERANCE:
+                        self._slot_tps_state = {}
         else:
             # 成功一次即清零连续失败计数（离线容忍 + 无效容忍）
             self._offline_streak = 0
@@ -658,6 +674,7 @@ class MetricsCollector:
         if parsed is not None or slots_ok:
             self.sample_timestamp = now_wall
             self.live_last_update = now_wall
+            self.last_success_at = now_wall  # 1.6 项4：本轮取得新鲜数据
             self.sequence += 1
 
         # 5) 在线/离线 + 有效/无效 状态转换才写日志与事件（正常每轮不打日志）
@@ -1068,6 +1085,7 @@ class MetricsCollector:
         __init__ 期快照属性。HTTP 客户端按 (timeout, api_key, metrics_url)
         签名在下次 _get_client 时自动重建，无需显式动作。
         """
+        old_metrics_url = self.metrics_url
         self.config = new_cfg
         self.metrics_url = new_cfg.metrics_url
         self.interval = new_cfg.collector.poll_interval_seconds
@@ -1075,8 +1093,18 @@ class MetricsCollector:
         self.api_key = getattr(new_cfg.llama_server, "api_key", "") or ""
         self._gaps.interval = self.interval
         if self._warm_sched is not None:
-            # DeadlineScheduler.run 每轮读 self.interval -> 改属性即热生效
-            self._warm_sched.interval = self.interval
+            # 1.6 项6：必须走 set_interval——DeadlineScheduler.run 每轮锚定
+            # deadline（轮首 deadline = 轮首 + interval）且不自重锚，直接改
+            # interval 属性会让旧周期跑到自然到期（如 60s 改 2s 后首轮仍等
+            # 旧 deadline）。set_interval 唤醒等待 + 重锚。
+            self._warm_sched.set_interval(self.interval)
+        if self.metrics_url != old_metrics_url and self._pending_sample is not None:
+            # 1.6 项1（llama 侧）：服务地址变化——pending 属于旧服务，先消费
+            # 落库（baseline 键全局，旧样本不先写会让新服务首轮 delta 混入
+            # 旧服务计数器）。与 Strata 侧 _flush_pending_sample 同语义。
+            parsed, snapshot, now_wall, now_mono = self._pending_sample
+            self._pending_sample = None
+            self._handle_valid_sample(parsed, snapshot, now_wall, now_mono)
 
     def public_scheds(self) -> dict:
         """
@@ -1152,6 +1180,7 @@ class MetricsCollector:
                 logger.info("数据库恢复健康，写入继续")
             try:
                 detail = self.persist_sample(parsed, now=now_wall, core_reset_seen=core_reset)
+                self.last_persisted_at = now_wall  # 1.6 项4：落库成功才推进
                 # 数据库从错误中恢复：上一轮写失败、本轮成功
                 if self.last_db_error is not None:
                     logger.info("数据库写入恢复（上轮失败: %r）", self.last_db_error)

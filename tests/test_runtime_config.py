@@ -204,7 +204,17 @@ class CollectorApplyConfigUpdateTests(unittest.TestCase):
         from collector import MetricsCollector
 
         collector = MetricsCollector(self.cfg, db=None)
-        collector._warm_sched = SimpleNamespace(interval=collector.interval)
+
+        # 1.6 项6：apply_config_update 改走 set_interval（唤醒+重锚），fake 需同名方法
+        class _FakeWarm:
+            def __init__(self, iv):
+                self.interval = iv
+                self.calls = []
+            def set_interval(self, v):
+                self.calls.append(float(v))
+                self.interval = float(v)
+
+        collector._warm_sched = _FakeWarm(collector.interval)
         mgr = RuntimeConfigManager(self.loaded, db=None)
         mgr.add_subscriber(collector)
 
