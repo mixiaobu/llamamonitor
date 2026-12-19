@@ -5063,10 +5063,17 @@ def build_app(
         - peak_day：区间内 Token 总量最大的日子 {date, logical_tokens}（无 -> null）；
         - coverage_percent：采集覆盖率 = Σ窗口内有效时间 / Σ窗口总时间 * 100
           （**加权**，非逐日算术平均；无窗口 -> null）；
-        - gap_seconds / gap_count / possible_token_loss：区间内采集缺口聚合；
-        - valid_days / calendar_days / no_data_days。
+        - gap_seconds / gap_count / possible_token_loss：区间内采集缺口聚合
+          （1.6 项7：gap_count = start_timestamp 落入区间的原始行数，与历史页
+          get_gap_range_stats 同语义——跨午夜缺口只计 1 次；有 live 样本的日
+          缺口秒自窗口起点（首样本）起算，首样本前的缺口不再侵蚀覆盖）；
+        - valid_days / calendar_days / no_data_days；
+        - range：回显 {start_date, end_date}（自然日窗口）。
 
         参数校验与 /api/daily 自定义范围一致（非法 400）。
+
+        窗口口径为自然日（cutoff = 今天-(days-1)）；历史页 preset=7d 是滚动
+        168h——两页对同区间对账时请用历史页自定义范围（start_date/end_date）。
         """
         now = collector.clock.now()
         today = local_date(now)
@@ -5131,25 +5138,46 @@ def build_app(
                           if gap_dates else {})
         except Exception:
             batch_gaps = {}
+        # 1.6 项7：gap_count 用区间原始行数（与历史页 get_gap_range_stats 同
+        # 语义，按 start_timestamp ∈ [start_s 00:00, end_s 次日00:00) 计数）——
+        # 旧口径逐日求和 gap_count，跨午夜缺口被双计（用量页 50 vs 历史页 48）。
+        try:
+            _gap_range = db.get_gap_range_stats(
+                datetime.strptime(start_s, "%Y-%m-%d").timestamp(),
+                (datetime.strptime(end_s, "%Y-%m-%d")
+                 + timedelta(days=1)).timestamp())
+            gap_count_total = int(_gap_range.get("gap_count") or 0)
+        except Exception:
+            gap_count_total = sum(v.get("gap_count", 0) for v in batch_gaps.values())
         total_window = 0.0
         valid_window = 0.0
         gap_seconds = 0.0
-        gap_count = 0
         possible_loss = False
         for r in rows:
             date = r["date"]
             gap_stats = batch_gaps.get(date)
             if gap_stats is None:
                 gap_stats = db.get_gap_stats(date)
+            day_samples = live_by_date.get(date, [])
             win = _range_coverage_window(gap_stats, date, today,
-                                         live_by_date.get(date, []), now)
+                                         day_samples, now)
             if win:
                 window, _full = win
                 total_window += window
-                in_window = min(gap_stats["total_gap_seconds"], window) if window > 0 else 0.0
+                # 1.6 项7：有 live 样本的日，缺口秒自窗口起点（首样本）起算，
+                # 与历史页 _coverage_window_for_day 一致——旧批量口径为整日，
+                # 首样本前的缺口也会侵蚀今日覆盖（历史页 85.5% vs 用量页 43.5%）。
+                if day_samples:
+                    try:
+                        gs_day = db.get_gap_stats(
+                            date, start_ts=day_samples[0]["timestamp"])
+                    except Exception:
+                        gs_day = gap_stats
+                else:
+                    gs_day = gap_stats
+                in_window = min(gs_day["total_gap_seconds"], window) if window > 0 else 0.0
                 valid_window += max(0.0, window - in_window)
                 gap_seconds += in_window
-            gap_count += gap_stats["gap_count"]
             if gap_stats["possible_token_loss"]:
                 possible_loss = True
         cal_days = max(1, (datetime.strptime(end_s, "%Y-%m-%d") - datetime.strptime(start_s, "%Y-%m-%d")).days + 1)
@@ -5164,11 +5192,13 @@ def build_app(
             "peak_day": peak,
             "coverage_percent": coverage,
             "gap_seconds": round(gap_seconds, 1),
-            "gap_count": gap_count,
+            "gap_count": gap_count_total,
             "possible_token_loss": possible_loss,
             "valid_days": valid_days,
             "calendar_days": cal_days,
             "no_data_days": max(0, cal_days - valid_days),
+            # 1.6 项7：回显实际窗口（自然日），供前端/历史页对账同区间
+            "range": {"start_date": start_s, "end_date": end_s},
         }
 
     @app.get("/api/throughput")
