@@ -255,6 +255,40 @@ test_strata_reliability_160 适配命名空间键与三元组缓存身份键。�
 `_isolate_service` 对只读属性 `_last_valid` 赋值（AttributeError；GapTracker
 重建已重置，删该行——新测试暴露）。
 
+### 阶段二~五：UI 改版（改版八阶段任务书 · 阶段二~五，2026-12-19）
+
+> 改版八阶段任务书阶段二~五：Win11 Fluent 设计方向 + 统一设计基础 +
+> 概览页/性能页重构。提交 02a2a06（基础清理）/a9bce69（阶段四）/
+> 本提交（阶段五）。不打 tag、不发布、version.py 保持 1.5.0。
+
+**阶段二/三（设计方向+基础，02a2a06）**：tokens.css 已具备字号阶梯/
+tabular-nums/间距/圆角 8-12/Win 蓝/状态色体系；圆角旧名（small/medium/
+large）14 处迁移主名（micro/control/card，值不变零视觉变化），DEPRECATED
+定义删除。审计结论：.stat-value nowrap+ellipsis（mid/small 档刻意允许换行
+防窄列截断）；全部图表 setOption animation:false（刷新不抖动）；交互态
+hover/active/focus-visible/disabled 已覆盖（focus 为全局 ring）；loading 态
+由既有空值/过期提示体系承载。
+
+**阶段四（概览页重构，a9bce69）**：新增横向关键指标条（Prompt TPS/Decode
+TPS/今日 Token 总量/上下文已用 四格横排，data-phase 活动阶段突出）；左
+60% 由「推理状态」改为吞吐趋势图（复用 renderTpsChart +
+/api/throughput?minutes=60，15s 低频轮询，阶段徽章入面板头）；紧凑行改
+推理资源（运行中/排队/KV Cache/草稿接受率——KV 为新增字段，llama.cpp
+0~1 gauge，Strata 恒 NULL 显示 "--"）；1366×768 首屏预算：图高 176px +
+主区垂直内边距 lg→md，服务信息/指标条/60-40/推理资源四区全入首屏（实测
+折叠线 766）。
+
+**阶段五（性能页重构，本提交）**：Token 吞吐率双图 renderDualTpsChart——
+单实例双 grid（上 Prompt/下 Decode，独立 Y 轴各自 +15% headroom 与轴名，
+axisPointer link 十字光标，tooltip 从时间戳索引直取双通道值防跨 grid
+params 缺失，缺口断线/单点符号/空态沿用原图）；G 段实时推理状态 11 项按
+口径分三组（当前请求 5/引擎速率 4/会话状态 2，元素 ID 不变渲染 JS 零
+改动）；当前任务收紧（#llmSlotList/#stReqList max-height 320px 内滚）；
+MTP 段适配 Strata（注释/tooltip 改 llamacpp/Strata 通用——daily_usage
+同源已可用，位置图 Strata 空态如实）。验证：1366×768+1920×1080 双视口
+审计 grid=2/series=2/Y 轴名/pointer link/三分组/11 ID 无缺/列表封顶/零
+横向溢出（artifacts/ui-160-stage5/）。
+
 ## [1.5.1] - 2026-12-18（验收进行中，暂未打 tag/发布）
 
 **正确性修复（任务书第二步）**：9 项已复现缺陷 + 4 项源码风险复核。

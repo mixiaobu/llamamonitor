@@ -130,7 +130,8 @@
       chartUsage: function () { renderUsageTrend(); },
       chartTps: function () {
         if (state.throughputData) {
-          charts.renderTpsChart("chartTpsBox", "chartTps", state.throughputData.samples || [], {
+          // 1.6 阶段五：双图（Prompt/Decode 独立 Y 轴，共享时间轴）
+          charts.renderDualTpsChart("chartTpsBox", "chartTps", state.throughputData.samples || [], {
             pollIntervalSec: state.pollIntervalSec,
             lastActivityTs: state.throughputData.last_activity_ts,
             availableMinutes: state.throughputData.available_minutes,
@@ -3214,7 +3215,9 @@
     return api.get("/api/throughput?minutes=" + state.throughputRangeMinutes)
       .then(function (d) {
         state.throughputData = d;
-        charts.renderTpsChart("chartTpsBox", "chartTps", d.samples || [], {
+        // 1.6 阶段五：双图（Prompt/Decode 独立 Y 轴，共享时间轴——单 Y 轴时
+        // Decode 曲线被 Prompt 量级压底无法读变化）
+        charts.renderDualTpsChart("chartTpsBox", "chartTps", d.samples || [], {
           pollIntervalSec: state.pollIntervalSec,
           lastActivityTs: d.last_activity_ts,
           availableMinutes: d.available_minutes,

@@ -559,7 +559,10 @@
 
         <!-- G. 实时推理状态（Strata /metrics live + /status；§33-§40）
              1.6 步骤三：从 #strataOnly 前置到吞吐区之前——主区先看实时阶段（任务书：阶段/吞吐/延迟）。
-             处理中/等待请求与活跃 Slot 的重复数字已去重（顶部 KPI 唯一展示，1.6 步骤三）。 -->
+             处理中/等待请求与活跃 Slot 的重复数字已去重（顶部 KPI 唯一展示，1.6 步骤三）。
+             1.6 阶段五（统计分组）：11 项按口径分三组——当前请求 / 引擎速率 /
+             会话状态；全部元素 ID 不变（渲染 JS 零改动）。顶部 KPI 条（A 段）
+             仍是唯一实时摘要套（单一指标套），本段为 Strata 明细。 -->
         <div class="section js-strata-only">
           <div class="section-header">
             <span class="sh-title">实时推理状态</span>
@@ -567,55 +570,68 @@
           </div>
           <div class="section-body">
             <div class="card">
-              <div class="stat-grid strata-live-grid">
-                <div class="stat">
-                  <div class="stat-label">当前阶段 <span class="info-tip-slot" data-tip="Strata 实时推理阶段（1.3.6 统一活动判定）：空闲 / 排队 / 处理 Prompt / 生成（含思考阶段）/ 收尾 / 状态未知。信号来源：Telemetry work.active + /metrics live.state + /status busy，任一新鲜有效信号即视为有活动。"></span></div>
-                  <div class="stat-value mid" id="stPhase">--</div>
+              <div class="st-live-group">
+                <div class="st-group-label">当前请求</div>
+                <div class="stat-grid strata-live-grid">
+                  <div class="stat">
+                    <div class="stat-label">当前阶段 <span class="info-tip-slot" data-tip="Strata 实时推理阶段（1.3.6 统一活动判定）：空闲 / 排队 / 处理 Prompt / 生成（含思考阶段）/ 收尾 / 状态未知。信号来源：Telemetry work.active + /metrics live.state + /status busy，任一新鲜有效信号即视为有活动。"></span></div>
+                    <div class="stat-value mid" id="stPhase">--</div>
+                  </div>
+                  <div class="stat">
+                    <div class="stat-label">当前请求进度 <span class="info-tip-slot" data-tip="当前请求已生成 Token / 生成预算；仅处理中有效。来源：/metrics live.generated 与 max_tokens。Prompt 处理中时副标显示 Prompt Read 真实进度（prompt_read / prompt_total）。"></span></div>
+                    <div class="stat-value mid" id="stProgress">--</div>
+                    <div class="stat-hint" id="stProgressHint"></div>
+                  </div>
+                  <div class="stat">
+                    <div class="stat-label">最新请求首 Token <span class="info-tip-slot" data-tip="1.3.6（§16/§17）：最新请求从准入到首个引擎 Token 的耗时（服务器侧口径，非客户端网络端到端 TTFT）。来源：Telemetry work.requests[].first_engine_token_s / activity first_token 事件。无数据显示 --。"></span></div>
+                    <div class="stat-value mid" id="stFirstToken">--</div>
+                    <div class="stat-hint" id="stFirstTokenHint"></div>
+                  </div>
+                  <div class="stat">
+                    <div class="stat-label">思考恢复 <span class="info-tip-slot" data-tip="当前请求 Reasoning 恢复次数。来源：/status reasoning_recoveries（仅处理中有效）。"></span></div>
+                    <div class="stat-value mid" id="stRecoveries">--</div>
+                  </div>
+                  <div class="stat">
+                    <div class="stat-label">当前请求缓存复用 <span class="info-tip-slot" data-tip="1.3.6（§13）：当前请求的 Prompt 复用率 = live.reused / live.prompt_tokens（不是服务生命周期累计复用率）。副标显示 复用/逻辑 Prompt Token 数。"></span></div>
+                    <div class="stat-value mid" id="stReuse">--</div>
+                    <div class="stat-hint" id="stReuseHint"></div>
+                  </div>
                 </div>
-                <div class="stat">
-                  <div class="stat-label">当前生成速度 <span class="info-tip-slot" data-tip="实时生成吞吐（tok/s），仅在生成中有效。1.3.6：优先 Telemetry 引擎报告速率（通常 2s 窗口，副标注明窗口长度），回退 /metrics live.tok_s。"></span></div>
-                  <div class="stat-value mid" id="stTokS">--</div>
-                  <div class="stat-hint" id="stTokSHint"></div>
+              </div>
+              <div class="st-live-group">
+                <div class="st-group-label">引擎速率</div>
+                <div class="stat-grid strata-live-grid">
+                  <div class="stat">
+                    <div class="stat-label">当前生成速度 <span class="info-tip-slot" data-tip="实时生成吞吐（tok/s），仅在生成中有效。1.3.6：优先 Telemetry 引擎报告速率（通常 2s 窗口，副标注明窗口长度），回退 /metrics live.tok_s。"></span></div>
+                    <div class="stat-value mid" id="stTokS">--</div>
+                    <div class="stat-hint" id="stTokSHint"></div>
+                  </div>
+                  <div class="stat">
+                    <div class="stat-label">平均生成速度 <span class="info-tip-slot" data-tip="会话平均生成吞吐（tok/s）。来源：/metrics live.tok_s_mean。"></span></div>
+                    <div class="stat-value mid" id="stTokSMean">--</div>
+                  </div>
+                  <div class="stat">
+                    <div class="stat-label">Prompt 处理速度 <span class="info-tip-slot" data-tip="Prefill 阶段平均吞吐（tok/s）。来源：/metrics live.prefill_tok_s_mean。"></span></div>
+                    <div class="stat-value mid" id="stPrefill">--</div>
+                  </div>
+                  <div class="stat">
+                    <div class="stat-label">服务整体输出吞吐 <span class="info-tip-slot" data-tip="1.3.6：服务整体实时输出吞吐（tok/s）= Telemetry rates.output_tokens_server_counter 差分（同实例、Counter 不倒退、时间差 ≤30s）。与单请求引擎速率口径不同，不做平均；首个采样/重启后显示 --。"></span></div>
+                    <div class="stat-value mid" id="stAggTps">--</div>
+                    <div class="stat-hint" id="stAggTpsHint"></div>
+                  </div>
                 </div>
-                <div class="stat">
-                  <div class="stat-label">平均生成速度 <span class="info-tip-slot" data-tip="会话平均生成吞吐（tok/s）。来源：/metrics live.tok_s_mean。"></span></div>
-                  <div class="stat-value mid" id="stTokSMean">--</div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">Prompt 处理速度 <span class="info-tip-slot" data-tip="Prefill 阶段平均吞吐（tok/s）。来源：/metrics live.prefill_tok_s_mean。"></span></div>
-                  <div class="stat-value mid" id="stPrefill">--</div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">当前请求进度 <span class="info-tip-slot" data-tip="当前请求已生成 Token / 生成预算；仅处理中有效。来源：/metrics live.generated 与 max_tokens。Prompt 处理中时副标显示 Prompt Read 真实进度（prompt_read / prompt_total）。"></span></div>
-                  <div class="stat-value mid" id="stProgress">--</div>
-                  <div class="stat-hint" id="stProgressHint"></div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">服务整体输出吞吐 <span class="info-tip-slot" data-tip="1.3.6：服务整体实时输出吞吐（tok/s）= Telemetry rates.output_tokens_server_counter 差分（同实例、Counter 不倒退、时间差 ≤30s）。与单请求引擎速率口径不同，不做平均；首个采样/重启后显示 --。"></span></div>
-                  <div class="stat-value mid" id="stAggTps">--</div>
-                  <div class="stat-hint" id="stAggTpsHint"></div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">当前请求缓存复用 <span class="info-tip-slot" data-tip="1.3.6（§13）：当前请求的 Prompt 复用率 = live.reused / live.prompt_tokens（不是服务生命周期累计复用率）。副标显示 复用/逻辑 Prompt Token 数。"></span></div>
-                  <div class="stat-value mid" id="stReuse">--</div>
-                  <div class="stat-hint" id="stReuseHint"></div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">最新请求首 Token <span class="info-tip-slot" data-tip="1.3.6（§16/§17）：最新请求从准入到首个引擎 Token 的耗时（服务器侧口径，非客户端网络端到端 TTFT）。来源：Telemetry work.requests[].first_engine_token_s / activity first_token 事件。无数据显示 --。"></span></div>
-                  <div class="stat-value mid" id="stFirstToken">--</div>
-                  <div class="stat-hint" id="stFirstTokenHint"></div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">思考恢复 <span class="info-tip-slot" data-tip="当前请求 Reasoning 恢复次数。来源：/status reasoning_recoveries（仅处理中有效）。"></span></div>
-                  <div class="stat-value mid" id="stRecoveries">--</div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">引擎运行时长 <span class="info-tip-slot" data-tip="Strata 引擎进程运行时长（/v1/status uptime_s，5 分钟低频刷新）。"></span></div>
-                  <div class="stat-value mid" id="stUptime">--</div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">并发 <span class="info-tip-slot" data-tip="服务中 / 已请求并发数（/v1/status concurrency.serving / requested，5 分钟低频刷新）。"></span></div>
-                  <div class="stat-value mid" id="stConcurrency">--</div>
+              </div>
+              <div class="st-live-group">
+                <div class="st-group-label">会话状态</div>
+                <div class="stat-grid strata-live-grid">
+                  <div class="stat">
+                    <div class="stat-label">引擎运行时长 <span class="info-tip-slot" data-tip="Strata 引擎进程运行时长（/v1/status uptime_s，5 分钟低频刷新）。"></span></div>
+                    <div class="stat-value mid" id="stUptime">--</div>
+                  </div>
+                  <div class="stat">
+                    <div class="stat-label">并发 <span class="info-tip-slot" data-tip="服务中 / 已请求并发数（/v1/status concurrency.serving / requested，5 分钟低频刷新）。"></span></div>
+                    <div class="stat-value mid" id="stConcurrency">--</div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -633,7 +649,7 @@
           <div class="section-body">
             <div class="perf-window-avg" id="perfWindowAvg"></div>
             <div class="card chart-box" id="chartTpsBox">
-              <div class="chart" id="chartTps" data-chart="chartTps"></div>
+              <div class="chart" id="chartTps" data-chart="chartTps" style="height:280px"></div>
               <div class="chart-empty-overlay"></div>
             </div>
             <div class="perf-history-link" id="perfHistoryLink" hidden">
@@ -712,10 +728,12 @@
         </div>
 
         <!-- D. MTP（Multi-Token Prediction）（范围控制整个 Section：Summary + 趋势 + 位置）
-             1.3.0：llama.cpp 专属（Strata 后端的 Draft 数据在「会话缓存与 Draft」段） -->
+             1.6 阶段五：llama.cpp/Strata 通用——接受率/Draft/已接受/趋势来自 daily_usage
+             （双 provider 落库同源）；按位置图为 llama.cpp 专属（Strata 无逐位置数据，
+             显示空态）。Strata 的会话级 Draft 口径另见「会话缓存与 Draft」段。 -->
         <div class="section" id="mtpSection">
           <div class="section-header">
-            <span class="sh-title">MTP（Multi-Token Prediction） <span class="info-tip-slot" data-tip="Multi-Token Prediction：多 Token 预测。在当前 llama.cpp 中，MTP 可作为 Draft 来源用于推测解码，草稿 Token 由主模型批量验证。"></span></span>
+            <span class="sh-title">MTP（Multi-Token Prediction） <span class="info-tip-slot" data-tip="Multi-Token Prediction：多 Token 预测。草稿 Token 由主模型批量验证；llama.cpp 与 Strata 的接受率/趋势同源（daily_usage）。Strata 无逐位置 Draft 数据（位置图空态）。"></span></span>
             <span class="sh-actions">
               <div class="seg" id="perfMtpRange" role="group" aria-label="MTP 时间范围"></div>
               <!-- 1.5.0 B10：趋势聚合粒度（日/周/月；纯前端对 /api/mtp/range 的逐日行分桶） -->

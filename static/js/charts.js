@@ -680,6 +680,114 @@
   }
 
   /* ================================================================
+  1.6 阶段五（性能页吞吐双图）：Prompt/Decode 各占一个独立 Y 轴的图，
+  共享时间轴（axisPointer link 十字线同步）——Prompt（数百~数千）与
+  Decode（数十~数百）共用单 Y 轴时 Decode 曲线被压底无法读变化；
+  双轴各自自动缩放 +15% headroom。数据与 renderTpsChart 同源
+  （/api/throughput samples），缺口断线/单点 symbol/tooltip 口径一致。
+  tooltip 从 tsIndex 直取双通道值（不依赖悬停 grid 的 params，
+  跨 grid 悬停也完整显示两路）。
+  ================================================================ */
+  function renderDualTpsChart(containerId, id, samples, opts) {
+    var c = chart(id);
+    if (!c) return;
+    opts = opts || {};
+    var p = pal(), col = colors();
+    var pts = samples || [];
+    var actPts = pts.filter(function (s) {
+      return s.prompt_tps != null || s.decode_tps != null;
+    });
+    if (actPts.length === 0) {
+      setEmpty(containerId, true, "暂无推理吞吐数据", "");
+      return;
+    }
+    setEmpty(containerId, false);
+    var breaks = _gapBreaks(pts, opts.pollIntervalSec);
+    function seriesData(field) {
+      var data = [];
+      for (var i = 0; i < pts.length; i++) {
+        var ts = Math.round(pts[i].timestamp * 1000);
+        if (breaks[i]) data.push([ts, null]);
+        data.push([ts, pts[i][field] == null ? null : Number(pts[i][field])]);
+      }
+      return data;
+    }
+    function mkSeries(name, field, color, xIdx, yIdx) {
+      return {
+        name: name, type: "line",
+        xAxisIndex: xIdx, yAxisIndex: yIdx,
+        symbol: "circle", symbolSize: 5,
+        showSymbol: actPts.length <= 7,
+        emphasis: { focus: "series" },
+        lineStyle: { width: 2, color: color },
+        itemStyle: { color: color },
+        connectNulls: false,
+        data: seriesData(field),
+      };
+    }
+    var tsIndex = {};
+    pts.forEach(function (s) { tsIndex[s.timestamp] = s; });
+    function dot(color) {
+      return "<span style='display:inline-block;width:8px;height:8px;border-radius:50%;background:" +
+        color + ";margin-right:6px'></span>";
+    }
+    function tpsRow(marker, name, val) {
+      return "<div style='display:flex;justify-content:space-between;gap:16px'>" +
+        "<span>" + marker + name + "</span><span style='font-variant-numeric:tabular-nums'>" +
+        (val == null ? "--" : F.formatTps(val) + " tok/s") + "</span></div>";
+    }
+    function dualTooltip(params) {
+      if (!params || !params.length) return "";
+      var ts0 = Math.round(((params[0] && params[0].value) ? params[0].value[0] : 0) / 1000);
+      var src = tsIndex[ts0] || {};
+      var lines = "<div style='font-weight:600;margin-bottom:4px'>" + F.formatHM(ts0) + "</div>";
+      lines += tpsRow(dot(col.tpsPrompt), "Prompt TPS", src.prompt_tps);
+      lines += tpsRow(dot(col.tpsDecode), "Decode TPS", src.decode_tps);
+      if (src.requests_processing != null) {
+        lines += "<div style='display:flex;justify-content:space-between;gap:16px;border-top:1px solid " + p.split +
+          ";margin-top:4px;padding-top:4px'><span>处理中请求</span><span style='font-variant-numeric:tabular-nums'>" +
+          src.requests_processing + "</span></div>";
+      }
+      return lines;
+    }
+    function dualY(name) {
+      return {
+        type: "value", name: name,
+        nameTextStyle: { color: p.axis, fontSize: 10, align: "left" },
+        // Y 轴自动缩放 + ~15% headroom（与 renderTpsChart 同规则）
+        max: function (v) { return v && v.max ? Math.ceil(v.max * 1.15) : undefined; },
+        axisLabel: baseAxisLabel(p, { formatter: function (v) { return F.formatInt(v); } }),
+        splitLine: { lineStyle: { color: p.split } },
+      };
+    }
+    var xTop = _gpuTimeAxis(p, id, pts);
+    xTop.gridIndex = 0;
+    // 时间标签只在下图显示（上图省出绘图高度）
+    xTop.axisLabel = Object.assign({}, xTop.axisLabel, { show: false });
+    var xBottom = _gpuTimeAxis(p, id, pts);
+    xBottom.gridIndex = 1;
+    c.setOption({
+      animation: false,
+      axisPointer: { link: [{ xAxisIndex: "all" }] },
+      tooltip: Object.assign(baseTooltip(), { trigger: "axis", formatter: dualTooltip }),
+      legend: mobileLegend(p, ["Prompt TPS", "Decode TPS"]),
+      grid: [
+        { left: 8, right: 8, top: 30, height: "42%", containLabel: true },
+        { left: 8, right: 8, top: "56%", bottom: 4, containLabel: true },
+      ],
+      xAxis: [xTop, xBottom],
+      yAxis: [
+        Object.assign(dualY("Prompt tok/s"), { gridIndex: 0 }),
+        Object.assign(dualY("Decode tok/s"), { gridIndex: 1 }),
+      ],
+      series: [
+        mkSeries("Prompt TPS", "prompt_tps", col.tpsPrompt, 0, 0),
+        mkSeries("Decode TPS", "decode_tps", col.tpsDecode, 1, 1),
+      ],
+    }, true);
+  }
+
+  /* ================================================================
   1.3.2 图表：PCIe 吞吐趋势（Strata 主机；RX/TX MB/s，15s 采样落库）
   points: /api/strata/hardware-trend 的 {timestamp, pcie_rx_mb, pcie_tx_mb, ...}
   ================================================================ */
@@ -1677,6 +1785,7 @@
     renderUsageHourlyChart: renderUsageHourlyChart,
     setEmpty: setEmpty,
     renderTpsChart: renderTpsChart,
+    renderDualTpsChart: renderDualTpsChart,
     renderMtpChart: renderMtpChart,
     renderMtpPosChart: renderMtpPosChart,
     renderEnergyTrendChart: renderEnergyTrendChart,

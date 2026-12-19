@@ -887,6 +887,20 @@
 
 /* E. Slot 监控（Desktop 紧凑 Table / Mobile Card，同一 DOM；§117-§144） */
 .slot-card-wrap { padding: var(--spacing-md) var(--spacing-lg) var(--spacing-lg); }
+/* 1.6 阶段五（当前任务收紧）：Slot 监控 / 最近请求列表高度封顶 + 内部滚动——
+   任务多时不撑爆首屏/推走后续分区（紧凑方向；表头随内容滚动属可接受代价） */
+#llmSlotList,
+#stReqList { max-height: 320px; overflow-y: auto; }
+/* 1.6 阶段五（统计分组）：Strata 实时状态段按口径分组——当前请求 / 引擎速率 /
+   会话状态；组标题小字号弱化，网格沿用 .strata-live-grid（ID 不变零 JS 改动） */
+.st-live-group { margin-bottom: var(--spacing-md); }
+.st-live-group:last-child { margin-bottom: 0; }
+.st-group-label {
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-semibold);
+  color: var(--text-secondary);
+  margin-bottom: var(--spacing-sm);
+}
 .slot-table-wrap { overflow-x: auto; }
 .slot-table {
   width: 100%;
