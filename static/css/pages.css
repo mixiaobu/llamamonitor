@@ -2596,9 +2596,9 @@ details.core-heat[open] summary::before { content: "▾ "; }
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--spacing-md) var(--spacing-lg);
-  /* 1.6 阶段四：md→sm——1366×768 首屏预算 */
+  /* 1.6 阶段四：md→sm、下边距 section-gap→md——1366×768 首屏预算 */
   padding: var(--spacing-sm) var(--spacing-xl);
-  margin-bottom: var(--section-gap);
+  margin-bottom: var(--spacing-md);
 }
 .ov-metrics-strip .stat { min-width: 0; }
 .ov-metrics-strip .stat-value.mid {
@@ -2629,7 +2629,8 @@ details.core-heat[open] summary::before { content: "▾ "; }
 .ov-main-wrap {
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  margin-bottom: var(--section-gap);
+  /* 1.6 阶段四：section-gap 24→md 12——1366×768 首屏预算（紧凑方向） */
+  margin-bottom: var(--spacing-md);
 }
 /* 1.6 阶段四：垂直内边距 lg→md——1366×768 首屏预算（推理资源行入首屏） */
 .ov-main-left,
