@@ -217,13 +217,22 @@ class StrataCollector:
         self._histo_prev: dict[tuple, dict] = {}
         self._histo_capable: bool | None = None  # prometheus 端点可达性探测
         self._uptime_info: dict | None = None    # /v1/status 摘要（内存态）
-        self._requests_all_cache: tuple | None = None  # (mono, [entries])
+        # ((server_id, metrics_rel_path), mono, [entries])——1.6 项1：身份键含
+        # 服务与路径，切服务/改路径后旧缓存自然失效（不会回给新服务）
+        self._requests_all_cache: tuple | None = None
         # ---- 1.3.3：分层采集状态（HOT/WARM/COLD + 端点健康 + 新鲜度）----
         self.hot_interval = HOT_INTERVAL
         # 默认（未指定 per-endpoint timeout 时的）请求超时
         self._client_timeout: float = WARM_TIMEOUT
         # 端点健康状态（§16 故障隔离：每端点独立 available/age/连续失败/错误分类）
         self.endpoints = EndpointRegistry()
+        # 1.6 项2 诊断：端点 -> 名义轮询间隔（to_dict 据此计算 next_probe_at）
+        for _n, _iv in (("metrics", HOT_INTERVAL), ("telemetry", TELEMETRY_INTERVAL),
+                        ("status", STATUS_INTERVAL), ("slots", SLOTS_INTERVAL),
+                        ("health", HEALTH_INTERVAL), ("prometheus", HISTOGRAM_INTERVAL),
+                        ("v1status", V1_STATUS_INTERVAL), ("props", METADATA_INTERVAL),
+                        ("models", METADATA_INTERVAL)):
+            self.endpoints.get(_n).probe_interval_s = _iv
         # 新鲜度（§14：live_last_update = 最近一次 HOT PATH 成功取得实时数据
         # 的时刻——**不是**所有后台任务完成时刻；/v1/status 卡 3s 不影响它）
         self.sample_timestamp: float | None = None   # 最近成功 HOT /metrics（wall）
@@ -283,6 +292,15 @@ class StrataCollector:
         # 下一有效样本重算完整 delta，不重复累计）。
         self._state_cache: dict[str, float] = {}
         self._state_loaded: bool = False
+        # ---- 1.6 项1：采集代际（服务切换隔离）----
+        self._epoch = 0                    # server_id 切换 +1；在途旧代结果 HTTP 返回后丢弃
+        # ---- 1.6 项4：四时刻（尝试/成功/样本/落库语义各异，不得混用）----
+        self.last_attempt_at: float | None = None    # 最近一次 HOT 轮开始（不论成败/跳过）
+        self.last_success_at: float | None = None    # 最近一次 HOT 成功（=sample_timestamp 语义别名）
+        self.last_persisted_at: float | None = None  # 最近一次样本成功落库（写失败不推进）
+        # ---- 1.6 项2：旧 HTTP 客户端退役（配置热更重建不泄漏连接池）----
+        self._retired_clients: list = []
+        self._close_tasks: set = set()
 
     # ---- 缺口 API（与 MetricsCollector 同名，server 层统一调用） ----
 
@@ -305,6 +323,34 @@ class StrataCollector:
     def open_gap_property(self) -> dict | None:
         return self._gaps.open_gap_property()
 
+    # ---- 1.6 项2：生效超时（用户配置=llama_server.timeout_seconds 为唯一来源）----
+
+    @property
+    def _t_hot(self) -> float:
+        """HOT 生效超时（=T，用户配置）。/metrics、/v1/telemetry 实时跟随。
+
+        政策（1.6 项2）：T=llama_server.timeout_seconds 热配置（默认 3.0，
+        PUT 即生效）。旧硬编码 HOT 1.5s/WARM 3s/COLD 5s 退居兜底/下限——
+        用户设 9s 时 /metrics 读超时就是 9s（不再被钳在 1.5s）。
+        """
+        try:
+            t = float(self.timeout)
+        except (TypeError, ValueError):
+            return WARM_TIMEOUT
+        return t if t > 0 else WARM_TIMEOUT
+
+    @property
+    def _t_warm(self) -> float:
+        """WARM 生效超时（=T；/status /slots /health 等实时辅助端点跟随用户配置）。"""
+        return self._t_hot
+
+    @property
+    def _t_cold(self) -> float:
+        """COLD 生效超时 = max(T, COLD_TIMEOUT)——慢速端点（prometheus/v1status/
+        metadata/requests=all 补采）不因用户调小配置而更紧（实时与慢速端点
+        的独立性，spec 要求 3：结构性隔离在独立任务/独立超时，数值上保留下限）。"""
+        return max(self._t_hot, COLD_TIMEOUT)
+
     # ---- HTTP ----
 
     def _get_client(self) -> httpx.AsyncClient:
@@ -315,6 +361,7 @@ class StrataCollector:
         # 1.5.0 阶段二：timeout/api_key/metrics_url 热更后按签名重建客户端
         sig = (self.timeout, self.api_key, self.metrics_url)
         if self._http is None or self._http_loop is not loop or self._http_sig != sig:
+            old = self._http
             keepalive = max(30.0, self.interval * 4)
             headers = {}
             if self.api_key:
@@ -327,7 +374,33 @@ class StrataCollector:
             )
             self._http_loop = loop
             self._http_sig = sig
+            if old is not None:
+                # 1.6 项2 要求6：旧客户端优雅关闭（连接池不泄漏）
+                self._retire_client(old)
         return self._http
+
+    def _retire_client(self, old: httpx.AsyncClient) -> None:
+        """1.6 项2 要求6：配置热更重建后旧客户端优雅关闭。
+
+        有事件循环：后台任务关闭（不阻塞配置提交路径）；无循环（同步/测试
+        上下文）：保留引用，aclose() 统一关闭。旧客户端上的在途请求由 httpx
+        优雅语义自然完成，其结果由 _epoch 代际守卫决定去留。
+        """
+        self._retired_clients.append(old)
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _close() -> None:
+            try:
+                await old.aclose()
+            except Exception:
+                logger.debug("旧 HTTP 客户端关闭异常（忽略）", exc_info=True)
+
+        task = asyncio.create_task(_close())
+        self._close_tasks.add(task)
+        task.add_done_callback(self._close_tasks.discard)
 
     async def _fetch_text(self, path: str, limit: int,
                           headers: dict | None = None,
@@ -366,7 +439,8 @@ class StrataCollector:
                     if status != 200:
                         return None, False, self._fetch_error(
                             endpoint, now_wall, now_mono,
-                            classify_http_status(status), status, t0)
+                            classify_http_status(status), status, t0,
+                            timeout=eff_timeout)
                     async for chunk in response.aiter_bytes(65536):
                         buf.extend(chunk)
                         if len(buf) > limit:
@@ -374,7 +448,8 @@ class StrataCollector:
                                            path, limit / 1048576)
                             return None, False, self._fetch_error(
                                 endpoint, now_wall, now_mono,
-                                "response_too_large", status, t0)
+                                "response_too_large", status, t0,
+                                timeout=eff_timeout)
                 text = bytes(buf).decode("utf-8", "replace")
             else:
                 response = await client.get(
@@ -385,7 +460,8 @@ class StrataCollector:
                 if status != 200:
                     return None, False, self._fetch_error(
                         endpoint, now_wall, now_mono,
-                        classify_http_status(status), status, t0)
+                        classify_http_status(status), status, t0,
+                        timeout=eff_timeout)
                 # Content-Length 声明超限：下载前拒绝（不无限下载再检查）
                 try:
                     declared = int(response.headers.get("content-length") or 0)
@@ -396,13 +472,15 @@ class StrataCollector:
                                    path, declared / 1048576, limit / 1048576)
                     return None, False, self._fetch_error(
                         endpoint, now_wall, now_mono,
-                        "response_too_large", status, t0)
+                        "response_too_large", status, t0,
+                        timeout=eff_timeout)
                 if len(response.content) > limit:
                     logger.warning("Strata %s 响应超过 %.1fMB 上限，按不可用处理",
                                    path, limit / 1048576)
                     return None, False, self._fetch_error(
                         endpoint, now_wall, now_mono,
-                        "response_too_large", status, t0)
+                        "response_too_large", status, t0,
+                        timeout=eff_timeout)
                 text = response.content.decode("utf-8", "replace")
         except asyncio.CancelledError:
             raise
@@ -410,29 +488,37 @@ class StrataCollector:
             if endpoint is not None:
                 err = classify_exception(exc)
                 self._record_endpoint(endpoint, now_wall, now_mono, err,
-                                      http_status=None, t0=t0)
+                                      http_status=None, t0=t0,
+                                      timeout=eff_timeout)
             return None, False, classify_exception(exc)
         if endpoint is not None:
             self._record_endpoint(endpoint, now_wall, now_mono, None,
-                                  http_status=status, t0=t0)
+                                  http_status=status, t0=t0,
+                                  timeout=eff_timeout)
         return text, True, None
 
     def _fetch_error(self, endpoint: str | None, now_wall: float, now_mono: float,
-                     err: str, http_status: int | None, t0: float) -> str:
+                     err: str, http_status: int | None, t0: float,
+                     timeout: float | None = None) -> str:
         """记录失败（含 http_status/duration——§33 诊断）并返回错误分类。"""
         if endpoint is not None:
             self._record_endpoint(endpoint, now_wall, now_mono, err,
-                                  http_status=http_status, t0=t0)
+                                  http_status=http_status, t0=t0,
+                                  timeout=timeout)
         return err
 
     def _record_endpoint(self, name: str, now_wall: float, now_mono: float,
                          error: str | None, http_status: int | None = None,
-                         t0: float | None = None) -> None:
+                         t0: float | None = None,
+                         timeout: float | None = None) -> None:
         """记录端点尝试结果（状态转换才记日志，不逐轮刷屏 §32）。
 
         1.3.6（§33）：附带 http_status 与响应耗时（t0=请求开始 monotonic）。
+        1.6 项2：timeout=本次请求实际生效超时（诊断"生效超时"字段来源）。
         """
         st = self.endpoints.get(name)
+        if timeout is not None:
+            st.effective_timeout_s = timeout
         prev_error = st.last_error
         duration_ms = (
             round(max(0.0, self.clock.monotonic() - t0) * 1000.0, 1)
@@ -472,6 +558,22 @@ class StrataCollector:
         # 1.3.3：先取消全部后台采集任务（HOT/WARM/COLD），再关 HTTP client
         if self._started:
             await self.stop_tasks()
+        # 1.6 项2：退役客户端清理——取消在途优雅关闭任务，统一关闭保留引用
+        for t in list(self._close_tasks):
+            t.cancel()
+        if self._close_tasks:
+            try:
+                await asyncio.gather(*list(self._close_tasks),
+                                     return_exceptions=True)
+            except Exception:
+                pass
+            self._close_tasks.clear()
+        for old in self._retired_clients:
+            try:
+                await old.aclose()
+            except Exception:
+                pass
+        self._retired_clients.clear()
         if self._http is not None:
             try:
                 await self._http.aclose()
@@ -503,12 +605,22 @@ class StrataCollector:
         old_server_id = self.server_id
         self.server_id = server_identity(new_cfg.llama_server.url)
         self._gaps.interval = self.interval
+        # 1.6 项5：metrics 路径变化——旧 requests=all 缓存属旧路径，立即失效
+        if "llama_server.metrics_path" in changed:
+            self._requests_all_cache = None
+        # 1.6 项2：客户端默认超时随用户配置同步（per-request eff_timeout 优先）
+        self._client_timeout = self._t_warm
         # 1.6 #4：服务身份切换后重建 perf 归属基线——新身份获得全新档案/计数器。
         # 否则新服务与旧服务同指纹时 _perf_last_fp 误判"配置未变"，不建档案、
         # 不发 startup 事件，新请求全部落 profile_id=null（归属丢失/跨库混算）。
         # _perf_backfill_running 不重置：旧补采任务若仍在跑，重置会让两个补采
         # 并发；旧任务结束自然置回 False，新身份首落库轮即触发全量重归属。
         if self.server_id != old_server_id:
+            # 1.6 项1：服务切换=显式隔离——先冲刷旧服务未落库样本（按旧身份
+            # 落库），再代际+1 与全量状态重置（baseline/端点健康/新鲜度/
+            # 节流时钟/缺口重建）。
+            self._flush_pending_sample()
+            self._isolate_service(old_server_id)
             self._perf_last_fp = None       # 新身份首观测重建档 + startup 事件
             self._perf_last_pid = None
             self._perf_event_seen = False   # 新身份尚未发过 startup 事件
@@ -521,6 +633,119 @@ class StrataCollector:
         warm = getattr(self, "_scheds", {}).get("strata-warm")
         if warm is not None and warm[0].interval != self.interval:
             warm[0].set_interval(self.interval)
+
+    def _flush_pending_sample(self) -> None:
+        """1.6 项1：切换前显式处理旧服务未落库样本（不静默丢失、不错误归属）。
+
+        调用时机：apply_config_update 发现 server_id 变化、_isolate_service
+        之前——此时 _gaps/_state_cache 仍属旧服务。pending 样本身份 ≠ 当前
+        （新）身份且 DB 可用时立即按旧身份落库；DB 不可用则丢弃（缺口由
+        _isolate_service 收口，新服务首个有效样本重建 baseline）。
+        """
+        pending = self._pending_sample
+        self._pending_sample = None
+        if pending is None:
+            return
+        if len(pending) >= 6:
+            normalized, metrics, now_wall, now_mono, sid, _ep = pending
+        else:
+            normalized, metrics, now_wall, now_mono = pending
+            sid = self.server_id
+        if sid == self.server_id or self.db is None:
+            return
+        try:
+            self._persist_valid_sample(normalized, metrics, now_wall, now_mono,
+                                       server_id=sid)
+        except Exception:
+            logger.warning("服务切换：旧服务待落库样本落库失败（丢弃，sid=%s）",
+                           sid, exc_info=True)
+
+    def _isolate_service(self, old_server_id: str) -> None:
+        """1.6 项1：server_id 变化后的全量状态重置（代际机制，spec 场景 A-E）。
+
+        - 代际+1：旧服务在途结果 HTTP 返回后丢弃（_hot/_telemetry/各 poll/
+          backfill 持 ep 守卫）；
+        - 旧服务未结束缺口显式收口，GapTracker 重建（新服务缺口从零开始）；
+        - Baseline 缓存清空（_state_cache/_state_loaded）-> 首个有效样本从
+          新服务 DB 命名空间（strata:{server_id}:*）重建 baseline，不再新旧混算；
+        - 端点健康重新初始化（连续失败/错误/available），endpoint_ok 清空；
+        - 内存态清空（live/status/slots/health/props/models/telemetry/hardware/
+          histogram 基线/v1status 缓存/requests=all 缓存）；
+        - 新鲜度归零（sample_timestamp=None -> 数据年龄从切换时刻起算，不继承旧服务）；
+        - 节流时钟归零 -> WARM/COLD 立即探测新服务端点；
+        - 请求队列映射/跟踪器实例重建（旧服务请求 id 不污染新服务）。
+        """
+        self._epoch += 1
+        now_wall = self.clock.now()
+        now_mono = self.clock.monotonic()
+        # 1) 缺口：旧服务未结束缺口显式收口，tracker 重建
+        try:
+            self._gaps.close_open_gap(self.db, now_wall, False, source="strata")
+        except Exception:
+            logger.debug("服务切换收口缺口异常（忽略）", exc_info=True)
+        self._gaps = GapTracker(self.interval, self.clock)
+        self._gaps._gap_source = "strata"
+        self._restart_pending_done = False
+        # 2) Baseline 缓存：从新服务命名空间重建
+        self._state_cache = {}
+        self._state_loaded = False
+        # 3) 端点健康重新初始化（probe_interval_s 由 registry.get 建同一对象保留）
+        self.endpoints.reset()
+        self.endpoint_ok = {}
+        # 4) 内存态
+        self._metrics = None
+        self._status = None
+        self._slots = []
+        self._health = None
+        self._props = None
+        self._models = None
+        self.live = None
+        self.engine_info = None
+        self.conversation_cache = None
+        self.recent_requests = []
+        self.backend_hardware = None
+        self.model_info = None
+        self.server_state = STATE_WAITING
+        self._last_state = STATE_WAITING
+        self._last_loaded = None
+        self.activity_state = None
+        self._last_activity = None
+        self.aggregate_output_tps = None
+        self._counter_tracker.reset()
+        self._event_tracker.reset()
+        self._lifecycle = LifecycleTracker()
+        self._telemetry = None
+        self._telemetry_received_mono = None
+        self._telemetry_sampled_at = None
+        self._telemetry_schema_error = None
+        self._last_schema_error_logged = None
+        self._last_event_gap_logged = None
+        self._last_metrics_mono = None
+        self._uptime_info = None
+        self._v1status_done = False
+        self._histo_prev = {}
+        self._histo_capable = None
+        self._requests_all_cache = None
+        self._reconnect_pending = True   # 新服务需重取 /props+/v1/models
+        # 5) 新鲜度/序号：归零——数据年龄从切换时刻起算
+        self.sample_timestamp = None
+        self.live_last_update = None
+        self.sequence = 0
+        self.last_snapshot = None
+        self._last_online = None
+        self._offline_streak = 0
+        self._invalid_streak = 0
+        self._round = 0
+        # 6) 节流时钟归零 -> 立即探测新服务（不等旧服务节奏）
+        self._last_status_mono = 0.0
+        self._last_slots_mono = 0.0
+        self._last_health_mono = 0.0
+        self._last_histo_mono = 0.0
+        self._last_v1status_mono = 0.0
+        # 7) 请求队列映射（旧服务请求 id 不污染新服务排队推断）
+        self._perf_queue.clear()
+        logger.info("Strata 服务切换隔离完成: %s -> %s（代际=%d）",
+                    old_server_id, self.server_id, self._epoch)
 
     def shutdown(self) -> None:
         if getattr(self, "_shutdown_done", False):
@@ -541,7 +766,8 @@ class StrataCollector:
         """
         1.3.3 HOT PATH（~1s，由 _hot_loop 的 deadline 调度驱动）：
 
-        只做一件事——GET /metrics（独立 1.5s 超时）-> 解析 -> **立即**更新内存态
+        只做一件事——GET /metrics（1.6 项2：超时=llama_server.timeout_seconds，
+        经 _t_hot 实时跟随用户配置）-> 解析 -> **立即**更新内存态
         （live / engine_info / conversation_cache / recent_requests /
         backend_hardware / server_state / 快照 / sample_timestamp / sequence）。
         不写数据库、不请求其它端点（WARM/COLD 任务负责）。
@@ -559,14 +785,24 @@ class StrataCollector:
         """
         now_wall = self.clock.now()
         now_mono = self.clock.monotonic()
+        self.last_attempt_at = now_wall  # 1.6 项4：最近一次 HOT 轮开始（不论成败/跳过）
+        ep = self._epoch                 # 1.6 项1：采集代际（服务切换守卫）
 
         # 1) /metrics（实时数据第一来源）
         # §18：/metrics 能力型错误（unsupported/auth/rate_limited）期间
         # 恢复探测按 15s 节流——不每秒重复请求已知 501 的端点
+        metrics_skipped = False
         if self.endpoints.get("metrics").should_poll(now_mono):
             metrics_text, metrics_ok, _ = await self._fetch_text(
-                self.metrics_rel_path, MAX_METRICS_BYTES, timeout=HOT_TIMEOUT, endpoint="metrics")
+                self.metrics_rel_path, MAX_METRICS_BYTES,
+                timeout=self._t_hot, endpoint="metrics")
+            if ep != self._epoch:
+                # 1.6 项1：请求期间服务切换——旧代结果不进内存态/DB/快照
+                return self.last_snapshot
         else:
+            # 1.6 项2 要求9：能力退避跳过≠失败——记 skip（不计连续失败）
+            metrics_skipped = True
+            self.endpoints.get("metrics").record_skip()
             metrics_text, metrics_ok = None, False
         metrics = parse_metrics_json(metrics_text) if metrics_ok else None
         self.endpoint_ok["metrics"] = metrics is not None
@@ -579,11 +815,27 @@ class StrataCollector:
             and (now_mono - h.last_attempt_mono) <= HEALTH_INTERVAL * 3
         )
 
+        # 1.6 项3 补充：status 合并按新鲜度门控——status 端点陈旧（不可用/
+        # 过期）时其 payload 不再并入 live 快照（queued/busy/进度兜底字段
+        # 同受门控：陈旧 status.queued 曾长期钉住 queued 态，与陈旧 busy
+        # 钉住 busy 同根因）。口径与 _compute_activity.status_fresh 一致。
+        _st_ep = self.endpoints.get("status")
+        _status_for_live = (
+            self._status
+            if (_st_ep.available and _st_ep.last_attempt_mono is not None
+                and (now_mono - _st_ep.last_attempt_mono)
+                <= STATUS_FRESH_TTL)
+            else None
+        )
+
         if metrics is None:
-            self._offline_streak += 1
-            # 离线轮：开启 server_offline 缺口（GapTracker 幂等，起点=最后有效样本）
-            self._gaps.on_offline(now_wall, now_mono)
-            self._pending_sample = None  # 失败轮不重放旧样本（会误关缺口/重复落库）
+            if not metrics_skipped:
+                self._offline_streak += 1
+                # 离线轮：开启 server_offline 缺口（GapTracker 幂等，起点=最后有效样本）
+                self._gaps.on_offline(now_wall, now_mono)
+                self._pending_sample = None  # 失败轮不重放旧样本（会误关缺口/重复落库）
+            # 1.6 项2 要求9：能力退避跳过≠失败——不计连续失败、不开缺口、
+            # 不丢 pending（15s 节流重探不应中途判离线/误关缺口）
             if self._offline_streak < OFFLINE_TOLERANCE:
                 if self.last_snapshot is not None and self.last_snapshot.get("online"):
                     # 保留最近一次有效数据与状态（状态机不翻转、不记事件）
@@ -592,7 +844,7 @@ class StrataCollector:
                     # 从未在线过：保持离线表现（waiting 状态机表达"等待服务响应"）
                     snapshot = self._offline_snapshot()
             else:
-                self.live = build_live_state(metrics, self._status)
+                self.live = build_live_state(metrics, _status_for_live)
                 self.engine_info = build_engine_info(metrics, self._props)
                 self.conversation_cache = build_conversation_cache(metrics)
                 self.recent_requests = build_recent_requests(metrics, limit=20)
@@ -602,16 +854,28 @@ class StrataCollector:
                 snapshot = self._offline_snapshot()
         else:
             self._offline_streak = 0
-            self.live = build_live_state(metrics, self._status)
+            self.live = build_live_state(metrics, _status_for_live)
             self.engine_info = build_engine_info(metrics, self._props)
             self.conversation_cache = build_conversation_cache(metrics)
             self.recent_requests = build_recent_requests(metrics, limit=20)
             self._metrics = metrics
             self.backend_hardware = self._sanitize_hardware(metrics)
             self._update_capabilities()
-            self._update_server_state(metrics, health_fresh)
-            # 1.3.6：新鲜度/生命周期/请求完成估计（§17/§25/§27）
+            # 1.6 项3：activity/状态机单一来源——先按 live.busy 算临时状态
+            # （unified_activity 对 waiting 短路 unknown 的循环依赖由此解除：
+            # 本轮 metrics 已成功，服务必然不再是 waiting），临时状态作为
+            # activity 输入，再用 activity 精化 busy/ready：active True ->
+            # busy；False -> ready（stale status.busy 不再长期钉住 busy）；
+            # None（过渡未收敛）-> 保持临时态（≤3 轮过渡窗收敛）。
             self._last_metrics_mono = now_mono
+            provisional = self._compute_server_state(metrics, health_fresh)
+            self._compute_activity(server_state=provisional)
+            act = self._last_activity or {}
+            if provisional in (STATE_BUSY, STATE_READY) and \
+                    act.get("active") is not None:
+                provisional = STATE_BUSY if act["active"] is True else STATE_READY
+            self._set_state(provisional)
+            # 1.3.6：新鲜度/生命周期/请求完成估计（§17/§25/§27）
             self._note_engine_gen(metrics)
             for _rr in self.recent_requests:
                 _rid = _rr.get("id")
@@ -636,15 +900,19 @@ class StrataCollector:
                 # 有效样本：快照即刻发布；DB 写入在 WARM 轮（_persist_round）
                 snapshot = self._online_snapshot(metrics)
                 snapshot["_valid"] = True
-                self._pending_sample = (normalized, metrics, now_wall, now_mono)
+                self._pending_sample = (normalized, metrics, now_wall, now_mono,
+                                        self.server_id, ep)
 
-        # 2) activity（成功轮按最新数据重算；失败轮保留上一轮并标注 stale）
-        self._compute_activity()
+        # 2) activity：失败/跳过轮按陈旧数据重算并标注 stale（成功轮已在
+        #    OK 分支计算——1.6 项3：与 server_state 同源）
+        if metrics is None:
+            self._compute_activity()
 
         # 3) 新鲜度（仅 HOT 成功时推进——live_last_update 绝不代表
         #    "所有后台任务完成时刻"，/v1/status 卡 3s 不影响它，spec §14）
         if metrics is not None:
             self.sample_timestamp = now_wall
+            self.last_success_at = now_wall  # 1.6 项4：最近成功样本（=sample_timestamp 语义）
             self.live_last_update = now_wall
             self.sequence += 1
 
@@ -666,7 +934,7 @@ class StrataCollector:
         self.last_update = self.clock.now()
         return snapshot
 
-    def _compute_activity(self) -> None:
+    def _compute_activity(self, server_state: str | None = None) -> None:
         """
         统一 activity 判定（1.3.6，spec §8——**唯一实现**在
         strata_telemetry.unified_activity；Parser / Collector / Overview /
@@ -703,7 +971,9 @@ class StrataCollector:
         )
         act = unified_activity(
             self._telemetry, self.live, self._status, self._health,
-            self.server_state,
+            # 1.6 项3：OK 分支传入本轮临时状态（避免对陈旧 waiting 短路
+            # unknown 的循环依赖）；失败轮缺省用当前状态机
+            server_state if server_state is not None else self.server_state,
             {"telemetry": tele_fresh, "metrics": metrics_fresh,
              "status": status_fresh},
             previous=self._last_activity,
@@ -726,10 +996,15 @@ class StrataCollector:
             return
         if pending is not None:
             self._pending_sample = None
-            normalized, metrics, now_wall, now_mono = pending
-            self._persist_valid_sample(normalized, metrics, now_wall, now_mono)
+            if len(pending) >= 6:
+                normalized, metrics, now_wall, now_mono, sid, _ep = pending
+            else:
+                normalized, metrics, now_wall, now_mono = pending
+                sid = self.server_id
+            self._persist_valid_sample(normalized, metrics, now_wall, now_mono,
+                                       server_id=sid)
             # 1.4.0：性能参数档案 + 请求级历史落库（WARM 节奏；失败不中断采集）
-            self._persist_perf(metrics, now_wall)
+            self._persist_perf(metrics, now_wall, server_id=sid)
         # 1.3.6：Telemetry 事件缓冲落库（§16/§28：已按 instance.id+seq 去重，
         # 不会每秒重复写入；同步 DB 写只发生在 WARM 轮，不进实时发布路径）
         if self._pending_events:
@@ -773,7 +1048,8 @@ class StrataCollector:
             for rid in list(q.keys())[: len(q) - 512]:
                 del q[rid]
 
-    def _persist_perf(self, metrics: dict | None, now_wall: float) -> None:
+    def _persist_perf(self, metrics: dict | None, now_wall: float,
+                      server_id: str | None = None) -> None:
         """
         WARM 轮性能落库：
         1. 配置档案：指纹变化 → perf_config_profiles upsert（同指纹只更 last_seen）；
@@ -784,6 +1060,7 @@ class StrataCollector:
         """
         if self.db is None or not isinstance(metrics, dict):
             return
+        sid = server_id or self.server_id  # 1.6 项1：归属=样本身份（flush 场景显式传旧服务 id）
         try:
             reqs = [r for r in (metrics.get("requests") or []) if isinstance(r, dict)]
             earliest = None
@@ -796,14 +1073,14 @@ class StrataCollector:
                 fp = strata_perf.config_fingerprint(cfg)
                 if fp != self._perf_last_fp:
                     self._perf_last_pid = self.db.record_perf_config(
-                        self.server_id, fp, cfg,
+                        sid, fp, cfg,
                         cfg.get("model"), cfg.get("engine_version"), now_wall,
                         first_seen=earliest)
                     self._perf_last_fp = fp
                     # 1.4.2 §5：配置事件时间线——首见 source=startup，
                     # 之后每次指纹变化 source=poll（backfill/重连触发另记）。
                     self.db.record_perf_config_event(
-                        self.server_id, now_wall, fp,
+                        sid, now_wall, fp,
                         profile_id=self._perf_last_pid,
                         source="poll" if self._perf_event_seen else "startup")
                     self._perf_event_seen = True
@@ -815,13 +1092,13 @@ class StrataCollector:
                     in self._perf_queue.items() if adm is not None}
             for req in reqs[-200:]:
                 row = strata_perf.request_row(
-                    req, server_id=self.server_id, instance_id=instance_id,
+                    req, server_id=sid, instance_id=instance_id,
                     queue_map=qmap)
                 if row is None:
                     continue
                 start = row.get("start_ts")
                 row["profile_id"] = (
-                    self.db.get_perf_config_profile_at(self.server_id, start)
+                    self.db.get_perf_config_profile_at(sid, start)
                     if start is not None else None)
                 self.db.record_perf_request(row)
             if now_wall >= self._perf_prune_next:
@@ -866,8 +1143,11 @@ class StrataCollector:
         """
         if self.db is None:
             return 0
+        sid = self.server_id   # 1.6 项1 场景C：数据归属=请求时身份（非切换后身份）
+        ep = self._epoch       # 代际守卫：旧代补采结果不推进内存指纹
         payload, ok, _ = await self._fetch_json(
-            "/metrics?requests=all", MAX_METRICS_BYTES, timeout=COLD_TIMEOUT)
+            f"{self.metrics_rel_path}?requests=all", MAX_METRICS_BYTES,
+            timeout=self._t_cold)
         if not ok or not isinstance(payload, dict):
             return 0
         reqs = [r for r in (payload.get("requests") or []) if isinstance(r, dict)]
@@ -880,19 +1160,19 @@ class StrataCollector:
         inserted = 0
         for req in reqs[:limit]:
             row = strata_perf.request_row(
-                req, server_id=self.server_id, instance_id=instance_id)
+                req, server_id=sid, instance_id=instance_id)
             if row is None:
                 continue
             start = row.get("start_ts")
             row["profile_id"] = (
-                self.db.get_perf_config_profile_at(self.server_id, start)
+                self.db.get_perf_config_profile_at(sid, start)
                 if start is not None else None)
             if self.db.record_perf_request(row):
                 inserted += 1
         cfg = strata_perf.extract_config(payload)
         if cfg:
             fp = strata_perf.config_fingerprint(cfg)
-            if fp != self.db.get_last_perf_config_fingerprint(self.server_id):
+            if fp != self.db.get_last_perf_config_fingerprint(sid):
                 now_wall = self.clock.now()
                 # 1.5.1 #1：补采观测到新指纹（轮询错过的切换）——先 upsert 档案
                 # （指纹=身份）再记事件，保证事件 profile_id 指向本轮观测到的
@@ -900,16 +1180,18 @@ class StrataCollector:
                 # first_seen 用观测时刻：真实生效时刻未知（上一事件与 now 之间
                 # 任意点），不伪造更早的覆盖窗。
                 pid = self.db.record_perf_config(
-                    self.server_id, fp, cfg,
+                    sid, fp, cfg,
                     cfg.get("model"), cfg.get("engine_version"), now_wall)
                 if pid is None:
-                    pid = self.db.get_perf_config_profile_at(self.server_id, now_wall)
+                    pid = self.db.get_perf_config_profile_at(sid, now_wall)
                     if pid is None and fp == self._perf_last_fp:
                         pid = self._perf_last_pid
                 self.db.record_perf_config_event(
-                    self.server_id, now_wall, fp, profile_id=pid,
+                    sid, now_wall, fp, profile_id=pid,
                     source=source, request_count=len(reqs))
-                self._perf_last_fp = fp
+                if ep == self._epoch and sid == self.server_id:
+                    # 1.6 项1：当前身份才推进内存指纹（旧代不挡新服务建档）
+                    self._perf_last_fp = fp
         logger.info("requests=all 补采完成（%s）：新增 %d / 拉取 %d 条",
                     source, inserted, len(reqs))
         return inserted
@@ -934,8 +1216,11 @@ class StrataCollector:
         """WARM：/status（5s 节流；辅助源，失败保留上一轮值——故障隔离）。"""
         if not self.endpoints.get("status").should_poll(self.clock.monotonic()):
             return
+        ep = self._epoch  # 1.6 项1：代际守卫
         raw, ok, _ = await self._fetch_json(
-            "/status", MAX_SMALL_BYTES, timeout=WARM_TIMEOUT, endpoint="status")
+            "/status", MAX_SMALL_BYTES, timeout=self._t_warm, endpoint="status")
+        if ep != self._epoch:
+            return  # 1.6 项1：请求期间服务切换——旧代结果不进内存态
         if ok and isinstance(raw, dict):
             # 隐私边界：tail / tool 剥离（tail 是正在生成的实际文本）
             self._status = {k: v for k, v in raw.items() if k not in ("tail", "tool")}
@@ -948,8 +1233,11 @@ class StrataCollector:
         """WARM：/slots（10s；Slot 信息/数量/辅助诊断——不参与 activity）。"""
         if not self.endpoints.get("slots").should_poll(self.clock.monotonic()):
             return
+        ep = self._epoch  # 1.6 项1：代际守卫
         raw, ok, _ = await self._fetch_json(
-            "/slots", MAX_SMALL_BYTES, timeout=WARM_TIMEOUT, endpoint="slots")
+            "/slots", MAX_SMALL_BYTES, timeout=self._t_warm, endpoint="slots")
+        if ep != self._epoch:
+            return  # 1.6 项1：请求期间服务切换——旧代结果不进内存态
         if ok and isinstance(raw, list):
             self._slots = raw
             self.endpoint_ok["slots"] = True
@@ -960,8 +1248,11 @@ class StrataCollector:
         """WARM：/health（10s；metrics 失败时立即重探——区分 unreachable/monitoring_error）。"""
         if not self.endpoints.get("health").should_poll(self.clock.monotonic()):
             return
+        ep = self._epoch  # 1.6 项1：代际守卫
         raw, ok, _ = await self._fetch_json(
-            "/health", MAX_SMALL_BYTES, timeout=WARM_TIMEOUT, endpoint="health")
+            "/health", MAX_SMALL_BYTES, timeout=self._t_warm, endpoint="health")
+        if ep != self._epoch:
+            return  # 1.6 项1：请求期间服务切换——旧代结果不进内存态
         if ok and isinstance(raw, dict):
             self._health = build_health_info(raw)
             self._note_model_loaded()
@@ -975,10 +1266,15 @@ class StrataCollector:
         """COLD：/props + /v1/models（模型元数据；600s + 重连）。"""
         if not self.endpoints.get("props").should_poll(self.clock.monotonic()):
             return
+        ep = self._epoch  # 1.6 项1：代际守卫
         props_raw, props_ok, _ = await self._fetch_json(
-            "/props", MAX_SMALL_BYTES, timeout=COLD_TIMEOUT, endpoint="props")
+            "/props", MAX_SMALL_BYTES, timeout=self._t_cold, endpoint="props")
         models_raw, models_ok, _ = await self._fetch_json(
-            "/v1/models", MAX_SMALL_BYTES, timeout=COLD_TIMEOUT, endpoint="models")
+            "/v1/models", MAX_SMALL_BYTES, timeout=self._t_cold, endpoint="models")
+        if ep != self._epoch:
+            # 1.6 项1：请求期间服务切换——旧代不写 _props/_models，也不清
+            # _reconnect_pending（新服务仍需取自己的元数据）
+            return
         self.endpoint_ok["props"] = props_ok and isinstance(props_raw, dict)
         self.endpoint_ok["models"] = models_ok and isinstance(models_raw, dict)
         if props_ok and isinstance(props_raw, dict):
@@ -1022,6 +1318,7 @@ class StrataCollector:
         - 失败只记端点状态——保留上一份 Last Good Snapshot，绝不覆盖为 None。
         """
         now_mono = self.clock.monotonic()
+        ep = self._epoch  # 1.6 项1：代际守卫
         st = self.endpoints.get("telemetry")
         if not st.should_poll(now_mono):
             st.record_skip()
@@ -1029,7 +1326,9 @@ class StrataCollector:
         text, ok, _err = await self._fetch_text(
             "/v1/telemetry", MAX_TELEMETRY_BYTES,
             headers={"Accept": "application/json"},
-            timeout=HOT_TIMEOUT, endpoint="telemetry", stream=True)
+            timeout=self._t_hot, endpoint="telemetry", stream=True)
+        if ep != self._epoch:
+            return  # 1.6 项1：请求期间服务切换——旧代 telemetry 不进内存态
         if not ok or text is None:
             # 旧版回退（404）：保持旧 /metrics 监控路径；鉴权失败（401/403）
             # 不绕过——两者都只表现为 telemetry 端点不可用
@@ -1338,6 +1637,11 @@ class StrataCollector:
                 "sample_timestamp": self.sample_timestamp,
                 "age_ms": age_ms,
                 "source": "strata.metrics",
+                # 1.6 项4：四时刻——尝试（轮开始）/成功（样本）/落库（写成功）
+                # 语义各异；last_success_at == sample_timestamp（别名，显性暴露）
+                "last_attempt_at": self.last_attempt_at,
+                "last_success_at": self.last_success_at,
+                "last_persisted_at": self.last_persisted_at,
                 # 1.3.6（§27）：各来源独立新鲜度（monotonic 接收 age）
                 "telemetry_age_ms": _age_ms(self._telemetry_received_mono),
                 "metrics_age_ms": _age_ms(self._last_metrics_mono),
@@ -1360,7 +1664,8 @@ class StrataCollector:
                 "source": {
                     name: self.endpoints.get(name).to_dict(now)
                     for name in ("metrics", "telemetry", "slots", "status",
-                                 "health")
+                                 "health", "prometheus", "v1status",
+                                 "props", "models")
                 },
             },
         }
@@ -1595,15 +1900,20 @@ class StrataCollector:
         # 1) 延迟 Histogram（content negotiation：?format=prometheus + Accept text/plain）
         # 1.3.3：COLD 独立任务（_histo_work 驱动），绝不进 HOT PATH；
         # 本方法阻塞多久都不影响 /metrics 的 1s 节奏（single-flight 保护）。
+        ep = self._epoch  # 1.6 项1：代际守卫
         try:
             text, ok, _ = await self._fetch_text(
                 f"{self.metrics_rel_path}?format=prometheus", MAX_METRICS_BYTES,
                 headers={"Accept": "text/plain"},
-                timeout=COLD_TIMEOUT, endpoint="prometheus")
+                timeout=self._t_cold, endpoint="prometheus")
         except asyncio.CancelledError:
             raise
         except Exception:
             ok, text = False, None
+        if ep != self._epoch:
+            # 1.6 项1：请求期间服务切换——旧代 histogram/硬件结果不写库
+            # （_histo_prev 基线与 server_id 归属必须同代）
+            return
         if ok and text is not None:
             self._histo_capable = True
             self.endpoint_ok["prometheus"] = True
@@ -1697,8 +2007,11 @@ class StrataCollector:
         1.3.3：COLD 独立任务（_v1status_work 驱动）——卡住/失败绝不影响
         实时 activity（它只负责 uptime/并发）。
         """
+        ep = self._epoch  # 1.6 项1：代际守卫
         payload, ok, _ = await self._fetch_json(
-            "/v1/status", MAX_SMALL_BYTES, timeout=COLD_TIMEOUT, endpoint="v1status")
+            "/v1/status", MAX_SMALL_BYTES, timeout=self._t_cold, endpoint="v1status")
+        if ep != self._epoch:
+            return  # 1.6 项1：请求期间服务切换——旧代 uptime 不进内存态
         if not ok or not isinstance(payload, dict):
             if self._v1status_done:
                 self.endpoint_ok["v1status"] = False
@@ -1729,16 +2042,20 @@ class StrataCollector:
         返回 (entries, ok)；ok=False 时 entries=[]。
         """
         mono = self.clock.monotonic()
+        identity = (self.server_id, self.metrics_rel_path)  # 1.6 项1/项5：缓存身份键
         cached = self._requests_all_cache
-        if cached is not None and (mono - cached[0]) < REQUESTS_ALL_TTL:
-            return cached[1], True
+        if (cached is not None and cached[0] == identity
+                and (mono - cached[1]) < REQUESTS_ALL_TTL):
+            return cached[2], True
         payload, ok, _ = await self._fetch_json(
-            "/metrics?requests=all", MAX_METRICS_BYTES, timeout=WARM_TIMEOUT)
+            f"{self.metrics_rel_path}?requests=all", MAX_METRICS_BYTES,
+            timeout=self._t_warm)
         entries: list = []
         if ok and isinstance(payload, dict):
             entries = build_recent_requests(payload, limit=REQUESTS_ALL_MAX)
-        if ok:
-            self._requests_all_cache = (mono, entries)
+        if ok and identity == (self.server_id, self.metrics_rel_path):
+            # 1.6 项1 场景D：请求期间服务切换——旧身份结果不写入新服务缓存
+            self._requests_all_cache = (identity, mono, entries)
         return entries, ok
 
     # ---- 静态信息（props/models/health 合并） ----
@@ -1761,13 +2078,16 @@ class StrataCollector:
     def _update_capabilities(self) -> None:
         self.capabilities = strata_capabilities(self.endpoint_ok, self._metrics)
 
-    def _update_server_state(self, metrics: dict | None, health_polled: bool) -> None:
+    def _compute_server_state(self, metrics: dict | None, health_polled: bool) -> str:
         """
-        服务状态机（§32/§33/§34）：
+        服务状态机纯计算（§32/§33/§34），返回目标状态、无副作用。
+        1.6 项3 拆分：OK 分支用它算临时状态并作为 unified_activity 输入，
+        解除"activity 需要 server_state、server_state 需要 activity"的循环
+        依赖（旧顺序下首轮 waiting 会让 activity 短路成 unknown）：
         - props.is_sleeping -> sleeping（props 权威；唤醒后下次 /props 刷新恢复）；
         - metrics 有效：
             - 本轮 health 刚探测且 loaded=false -> loading（模型切换中）；
-            - 否则按 busy/ready（metrics 是运行态权威）；
+            - 否则临时 busy/ready（live.busy 原始信号 OR，activity 随后精化）；
         - metrics 无效：
             - 本轮 health 可达：loaded=false -> loading；否则 monitoring_error
               （健康正常但指标坏了 = 监测异常）；
@@ -1775,26 +2095,27 @@ class StrataCollector:
               尚未启动/端口未就绪，不假装确认）；曾在线 -> unreachable。
         """
         if (self._props or {}).get("is_sleeping") is True:
-            self._set_state(STATE_SLEEPING)
-            return
+            return STATE_SLEEPING
         metrics_ok = metrics is not None and isinstance(metrics.get("totals"), dict)
         if metrics_ok:
             if health_polled and self._health and not bool(self._health.get("loaded")):
-                state = STATE_LOADING
-            else:
-                state = STATE_BUSY if (self.live or {}).get("busy") else STATE_READY
+                return STATE_LOADING
+            return STATE_BUSY if (self.live or {}).get("busy") else STATE_READY
         elif health_polled and self._health:
-            state = (
+            return (
                 STATE_LOADING if not bool(self._health.get("loaded"))
                 else STATE_MONITORING_ERROR
             )
         else:
-            state = (
+            return (
                 STATE_UNREACHABLE
                 if self._last_state not in (None, STATE_WAITING)
                 else STATE_WAITING
             )
-        self._set_state(state)
+
+    def _update_server_state(self, metrics: dict | None, health_polled: bool) -> None:
+        """应用状态机结果（去重 + 转换日志/事件）；计算见 _compute_server_state。"""
+        self._set_state(self._compute_server_state(metrics, health_polled))
 
     def _set_state(self, state: str) -> None:
         if state == self._last_state:
@@ -1851,8 +2172,14 @@ class StrataCollector:
     def _persist_valid_sample(
         self, normalized: dict, metrics: dict,
         now_wall: float, now_mono: float,
+        server_id: str | None = None,
     ) -> dict:
-        """1.3.3 WARM：预校验通过的样本落库（单事务）+ 缺口关闭 + 事件。"""
+        """1.3.3 WARM：预校验通过的样本落库（单事务）+ 缺口关闭 + 事件。
+
+        1.6 项1：server_id 参数=样本归属身份（None=当前服务）——服务切换
+        flush 场景按旧身份显式落库。
+        """
+        sid = server_id or self.server_id
         totals = metrics.get("totals")
         self._invalid_streak = 0
         core_reset = any(
@@ -1881,7 +2208,7 @@ class StrataCollector:
             logger.warning("Strata Counter 重置: %s", counter)
             self._record_event(
                 "counter_reset", "warning", "collector",
-                {"provider": "strata", "metric": f"strata:{self.server_id}:{counter}"},
+                {"provider": "strata", "metric": f"strata:{sid}:{counter}"},
                 now,
             )
 
@@ -1904,7 +2231,9 @@ class StrataCollector:
                 self._protective_logged = False
                 logger.info("数据库恢复健康，写入继续")
             try:
-                self.persist_sample(normalized, now=now)
+                self.persist_sample(normalized, now=now, server_id=sid)
+                # 1.6 项4：落库成功才推进"最近落库时刻"（写失败不推进）
+                self.last_persisted_at = now
                 # 1.3.6 §28：落库成功才推进 HOT 路径的 Baseline 状态缓存
                 #（DB 失败不推进——下一有效样本重算完整 delta，不重复累计）
                 for _counter, _value in normalized["counters"].items():
@@ -1956,12 +2285,17 @@ class StrataCollector:
             return (v if v is not None else live.get("tok_s")), None
         return None, None
 
-    def persist_sample(self, normalized: dict, now: float | None = None) -> dict:
+    def persist_sample(self, normalized: dict, now: float | None = None,
+                       server_id: str | None = None) -> dict:
         """
         单事务落库（db.apply_sample + 来源级 daily_usage_by_source）：
         state（namespaced baseline）+ daily（统一口径）+ live + by_source。
+
+        1.6 项1：server_id=归属身份（None=当前服务）——服务切换 flush 场景
+        按旧身份落库（baseline 键/daily_usage source/by_source 均随之）。
         """
         now = self.clock.now() if now is None else now
+        sid = server_id or self.server_id
         daily = local_date(now)
         deltas = normalized["deltas"]
 
@@ -1969,9 +2303,9 @@ class StrataCollector:
         state_values: dict[str, float | int] = {}
         for counter, value in normalized["counters"].items():
             if counter == "totals.since" or counter.endswith("_ms"):
-                state_values[counter_state_key(self.server_id, counter)] = float(value)
+                state_values[counter_state_key(sid, counter)] = float(value)
             else:
-                state_values[counter_state_key(self.server_id, counter)] = int(value)
+                state_values[counter_state_key(sid, counter)] = int(value)
 
         new_prompt = deltas.get("new_prompt")
         reused = deltas.get("reused")
@@ -2045,7 +2379,7 @@ class StrataCollector:
             daily,
             daily_increments,
             now=now,
-            source=("strata", self.server_id),
+            source=("strata", sid),
         )
         return {"deltas": deltas, "daily_date": daily}
 

@@ -225,7 +225,8 @@ def server_identity(url: str) -> str:
 
     缺省端口按 scheme 补齐（http 80 / https 443）；解析失败返回原字符串截断，
     绝不抛异常。同一台机器的两个不同端口、同一端口的两次不同 Provider 监控
-    都得到不同/可区分的身份。
+    都得到不同/可区分的身份。1.6 项1：非 root 的 base path 拼入身份
+    （root path 保持 host:port 旧格式，兼容存量 DB 键；截断 120）。
     """
     from urllib.parse import urlparse
     try:
@@ -236,7 +237,13 @@ def server_identity(url: str) -> str:
         port = p.port
         if port is None:
             port = 443 if p.scheme == "https" else 80
-        return f"{host}:{port}"
+        ident = f"{host}:{port}"
+        # 1.6 项1：非 root base path 拼入（同 host:port 不同路径的多服务
+        # 必须可区分——Counter Baseline 隔离键不能撞；root path 保持旧格式）
+        base = (p.path or "").rstrip("/")
+        if base:
+            ident = f"{ident}{base}"
+        return ident[:120]
     except Exception:
         return (url or "").strip()[:64]
 

@@ -388,8 +388,15 @@ class ServerIdentityTests(unittest.TestCase):
         self.assertEqual(server_identity("http://127.0.0.1:9091"), "127.0.0.1:9091")
 
     def test_default_port(self):
-        self.assertEqual(server_identity("http://example.com/metrics"), "example.com:80")
+        # 1.6 项1：非 root base path 拼入身份（同 host:port 不同路径的多服务可区分）
+        self.assertEqual(server_identity("http://example.com/metrics"),
+                         "example.com:80/metrics")
         self.assertEqual(server_identity("https://example.com"), "example.com:443")
+        # root path 保持旧格式（兼容存量 DB 键）
+        self.assertEqual(server_identity("http://example.com/"), "example.com:80")
+        # 多行 base path 与截断上限
+        self.assertEqual(server_identity("http://gw.local:8080/v1/llama"),
+                         "gw.local:8080/v1/llama")
 
     def test_counter_key_isolation(self):
         k1 = counter_state_key("127.0.0.1:9091", "totals.prompt_tokens")

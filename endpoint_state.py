@@ -10,13 +10,17 @@ timeout / 5xx / 4xx / 坏 JSON 都**只能局部化**——不能让整个监控
     {available, last_success, last_attempt, age_ms,
      consecutive_failures, last_error}
 
-错误分类（§17）：
+错误分类（§17；1.6 项7 细分）：
     404 / 501            -> unsupported（端点不存在/版本不支持）
     401                  -> authentication_error
     429                  -> rate_limited
     500 / 502 / 503      -> temporarily_unavailable
-    timeout              -> timeout
-    connection refused   -> unreachable
+    连接超时             -> connect_timeout
+    读取超时             -> read_timeout
+    写超时               -> write_timeout
+    连接池超时           -> pool_timeout
+    其它超时             -> timeout
+    连接拒绝 / 网络错误  -> unreachable
     JSON parse 失败      -> invalid_response
 
 能力缓存（§18）：unsupported / authentication_error / rate_limited 是
@@ -36,6 +40,12 @@ ERR_AUTH = "authentication_error"
 ERR_RATE_LIMITED = "rate_limited"
 ERR_TEMP = "temporarily_unavailable"
 ERR_TIMEOUT = "timeout"
+# 1.6 项7：超时按阶段细分（仅用于诊断展示；重试语义与 timeout 一致——
+# 都是瞬时故障，按正常节奏快速恢复，不进能力节流）
+ERR_CONNECT_TIMEOUT = "connect_timeout"
+ERR_READ_TIMEOUT = "read_timeout"
+ERR_WRITE_TIMEOUT = "write_timeout"
+ERR_POOL_TIMEOUT = "pool_timeout"
 ERR_UNREACHABLE = "unreachable"
 ERR_INVALID = "invalid_response"
 
@@ -72,15 +82,38 @@ def classify_http_status(status_code: int | None) -> str:
 
 
 def classify_exception(exc: BaseException) -> str:
-    """异常 -> 错误分类（httpx 优先；未知异常按暂时不可用）。"""
+    """异常 -> 错误分类（httpx 优先；未知异常按暂时不可用）。
+
+    1.6 项7：超时按阶段细分——connect/read/write/pool_timeout 各自归类，
+    其它超时仍归 timeout；连接拒绝等网络层错误仍归 unreachable。
+    细分仅用于诊断展示（重试语义与 timeout 一致：瞬时故障按正常节奏
+    恢复，不进能力节流）。
+    """
     name = type(exc).__name__
-    if name in ("ReadTimeout", "ConnectTimeout", "PoolTimeout", "WriteTimeout",
-                "TimeoutException", "HTTPTimeout"):
+    if name == "ConnectTimeout":
+        return ERR_CONNECT_TIMEOUT
+    if name == "ReadTimeout":
+        return ERR_READ_TIMEOUT
+    if name == "WriteTimeout":
+        return ERR_WRITE_TIMEOUT
+    if name == "PoolTimeout":
+        return ERR_POOL_TIMEOUT
+    if name in ("TimeoutException", "HTTPTimeout"):
         return ERR_TIMEOUT
     if name in ("ConnectError", "NetworkError", "RemoteProtocolError"):
         return ERR_UNREACHABLE
     try:
         import httpx
+        # 子类优先：Connect/Read/Write/PoolTimeout 都是 TimeoutException
+        # 的子类，必须先于父类判定
+        if isinstance(exc, httpx.ConnectTimeout):
+            return ERR_CONNECT_TIMEOUT
+        if isinstance(exc, httpx.ReadTimeout):
+            return ERR_READ_TIMEOUT
+        if isinstance(exc, httpx.WriteTimeout):
+            return ERR_WRITE_TIMEOUT
+        if isinstance(exc, httpx.PoolTimeout):
+            return ERR_POOL_TIMEOUT
         if isinstance(exc, httpx.TimeoutException):
             return ERR_TIMEOUT
         if isinstance(exc, httpx.ConnectError):
@@ -112,6 +145,7 @@ class EndpointState:
         "last_attempt_mono", "consecutive_failures", "last_error",
         "success_count", "failure_count", "last_duration_ms",
         "http_status", "skipped_polls", "actual_interval_s",
+        "probe_interval_s", "effective_timeout_s",
         "_prev_attempt_mono",
     )
 
@@ -130,6 +164,9 @@ class EndpointState:
         self.http_status: int | None = None
         self.skipped_polls = 0
         self.actual_interval_s: float | None = None
+        # 1.6 项2 诊断：探测间隔（调度层注入）与生效超时（fetch 层注入）
+        self.probe_interval_s: float | None = None
+        self.effective_timeout_s: float | None = None
         self._prev_attempt_mono: float | None = None
 
     def record_success(self, now_wall: float, now_mono: float,
@@ -194,11 +231,46 @@ class EndpointState:
             return True
         return (now_mono - self.last_attempt_mono) >= CAPABILITY_RETRY_SECONDS
 
+    def next_probe_at(self) -> float | None:
+        """下一次探测时刻（wall 秒，估算值；None = 每轮都探测/尚无尝试）。
+
+        1.6 项2 诊断：能力型错误按 CAPABILITY_RETRY_SECONDS 节流；其它端点
+        按 probe_interval_s 每轮探测（实际还受调度层 single-flight/任务
+        排队影响，故此值为估算）。
+        """
+        if self.last_attempt is None:
+            return None
+        if (self.consecutive_failures > 0
+                and self.last_error in CAPABILITY_ERRORS):
+            return round(self.last_attempt + CAPABILITY_RETRY_SECONDS, 3)
+        if self.probe_interval_s:
+            return round(self.last_attempt + self.probe_interval_s, 3)
+        return None
+
     def age_ms(self, now_wall: float) -> int | None:
         """距最近一次成功的毫秒数（从未成功 -> None）。"""
         if self.last_success is None:
             return None
         return int(max(0.0, (now_wall - self.last_success) * 1000))
+
+    def reset_health(self) -> None:
+        """重置全部健康史（1.6 项1：服务切换时调用——旧服务的失败史/节流
+        不得影响新服务）。name 与 probe_interval_s 是调度层属性保留；
+        effective_timeout_s 随 fetch 层注入清空。"""
+        self.available = False
+        self.last_success = None
+        self.last_attempt = None
+        self.last_attempt_mono = None
+        self.consecutive_failures = 0
+        self.last_error = None
+        self.success_count = 0
+        self.failure_count = 0
+        self.last_duration_ms = None
+        self.http_status = None
+        self.skipped_polls = 0
+        self.actual_interval_s = None
+        self._prev_attempt_mono = None
+        self.effective_timeout_s = None
 
     def to_dict(self, now_wall: float) -> dict:
         """API diagnostics 形态（1.3.3 §16/§31；1.3.6 §33 扩展）。"""
@@ -220,6 +292,9 @@ class EndpointState:
             "actual_interval_s": (
                 round(self.actual_interval_s, 3)
                 if self.actual_interval_s is not None else None),
+            # 1.6 项2 诊断：下一次探测时刻（估算）与生效超时
+            "next_probe_at": self.next_probe_at(),
+            "effective_timeout_s": self.effective_timeout_s,
         }
 
 
@@ -249,3 +324,8 @@ class EndpointRegistry:
     def diagnostics(self, now_wall: float) -> dict[str, dict]:
         return {name: st.to_dict(now_wall)
                 for name, st in self._states.items()}
+
+    def reset(self) -> None:
+        """重置全部端点的健康史（1.6 项1：服务切换全量隔离）。"""
+        for st in self._states.values():
+            st.reset_health()

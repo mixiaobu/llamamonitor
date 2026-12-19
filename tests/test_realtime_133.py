@@ -492,9 +492,22 @@ class EndpointStateTests(unittest.TestCase):
         self.assertEqual(classify_http_status(None), "unreachable")
         self.assertEqual(classify_http_status(200), "")
 
+        # 1.6 项7：超时按阶段细分（同名假异常类走 name 分支）
         class ReadTimeout(Exception):
             pass
-        self.assertEqual(classify_exception(ReadTimeout()), "timeout")
+        self.assertEqual(classify_exception(ReadTimeout()), "read_timeout")
+
+        class ConnectTimeout(Exception):
+            pass
+        self.assertEqual(classify_exception(ConnectTimeout()), "connect_timeout")
+
+        class WriteTimeout(Exception):
+            pass
+        self.assertEqual(classify_exception(WriteTimeout()), "write_timeout")
+
+        class PoolTimeout(Exception):
+            pass
+        self.assertEqual(classify_exception(PoolTimeout()), "pool_timeout")
 
         class ConnectError(Exception):
             pass
@@ -503,6 +516,21 @@ class EndpointStateTests(unittest.TestCase):
         class _Other(Exception):
             pass
         self.assertEqual(classify_exception(_Other()), "temporarily_unavailable")
+
+        # 真 httpx 异常走 isinstance 分支（子类先于父类 TimeoutException 判定）
+        try:
+            import httpx
+            _req = httpx.Request("GET", "http://x/")
+            self.assertEqual(classify_exception(
+                httpx.ReadTimeout("t", request=_req)), "read_timeout")
+            self.assertEqual(classify_exception(
+                httpx.ConnectTimeout("t", request=_req)), "connect_timeout")
+            self.assertEqual(classify_exception(
+                httpx.PoolTimeout("t", request=_req)), "pool_timeout")
+            self.assertEqual(classify_exception(
+                httpx.ConnectError("x", request=_req)), "unreachable")
+        except ImportError:
+            pass
 
     def test_16_to_dict_shape(self):
         """§16：每端点 diagnostics 形态（age_ms / 连续失败 / 最近错误）。"""
