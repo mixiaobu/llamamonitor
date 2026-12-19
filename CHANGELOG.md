@@ -131,6 +131,79 @@ checks 包与步骤二正确性修复（1–9）+ 风险复核见 [1.5.1]。
   全部页面，非本轮引入缺陷；Strata 链（9091）实机验证期间每 5–30s 已连接↔已断开
   交替（GPU 争用 + timeout 3s 偏紧），版式证据不受影响。
 
+### 可靠性专项批（1.6.0 项 1–8，2026-12-19）
+
+> 发布前数据可靠性专项：P0×4（服务切换污染 / Strata 反复断连 / busy-idle 矛盾
+> 收敛 / 采样时间假象）+ P1×3（自定义路径 / 间隔热修改 / 统计口径）+ 验收。
+> 提交按文件域分批（strata 链 / llama 链 / 统计口径 / 隔离测试 / 文档）；
+> 不打 tag、不发布、version.py 保持 1.5.0。终批遗留的「Strata 每 5–30s 断连」
+> 由本批项 2 消解（见下）。
+
+**P0-1 服务切换数据污染（服务身份 + 采集代次）**：strata_collector 引入
+`_epoch` 代次——服务切换（server_id 变化）后在途旧代结果按代次比较丢弃
+（hot_round/perf 补采/telemetry/histogram/v1status/props/models 全端点守卫）；
+`_requests_all_cache` 携带 `(server_id, metrics_rel_path)` 身份键（场景 D 不串服）；
+切换时 `_flush_pending_sample`（旧身份 pending 按归属落库，场景 B）+
+`_isolate_service`（端点健康/内存态/新鲜度/节流时钟/perf 队列全重置，场景 A
+基线串扰；C 补采迟到写入由代次守卫拦截）；`server_identity` 纳入非 root base
+path（同 host:port 不同路径的两服务不再混同，root path 保持旧格式兼容存量
+DB 键）；llama.cpp 侧 `apply_config_update` 在 metrics_url 变化时先消费
+`_pending_sample` 落库（同语义；全局 baseline 键为已知局限，汇报注明）。
+
+**P0-2 Strata 反复断连（超时策略 + 错误分类 + 端点诊断）**：
+`llama_server.timeout_seconds` 真正生效——`_t_hot/_t_warm/_t_cold` 三档由配置
+派生（旧代码 HOT/WARM/COLD 硬编码 1.5/3.0/5.0，配置值不生效），5 处 fetch 与
+诊断全部携带 timeout/effective_timeout_s；capability backoff 跳过不再计为失败
+（`record_skip`，should_poll 节流期与失败 streak 解耦——旧代码把跳过当失败累计）；
+错误分类细分 connect/read/write/pool_timeout（连接拒绝仍=unreachable）；
+`next_probe_at()` 估算下次探测时间；`EndpointRegistry.reset()` 支撑切换全重置。
+实机监测（9091 网关，660s/132 轮）：9 端点 100% 成功、0 超时、0 断连/恢复事件、
+p50 5–8ms（/status 单次 max 736ms 印证争用尖峰）——此前「每 5–30s 断连」为
+采集侧问题（超时不生效 + 跳过计失败），网关本身健康。
+
+**P0-3 推理状态与服务状态统一（单一判定来源）**：`_compute_activity` 为唯一
+判定来源（telemetry/metrics/status 三向证据 + confidence + source 标注）；
+status 合并按新鲜度门控——过期 status 载荷不再并入 live 快照（旧代码 stale
+status.queued/busy 可长期钉住状态，与 stale busy 钉住 busy 同根因）；成功轮
+activity 先于 server_state 计算，状态由活动驱动收敛（busy 过期不再钉住）。
+概览/性能/托盘同读 `_last_activity`，口径一致。
+
+**P0-4 最近成功采样时间假象（三时刻分离）**：`last_attempt_at`（每轮发起）/
+`last_success_at`（解析成功才推进）/`last_persisted_at`（落库成功才推进）——
+失败不再伪装「最近已采样」；三时刻随 freshness/诊断接口暴露（实机监测已验证
+字段输出，健康时三值相等）。
+
+**P1-5 Metrics 自定义路径**：`_run_perf_backfill` 与 `fetch_all_requests` 不再
+硬编码 `/metrics?requests=all`，统一走 `metrics_rel_path`（metrics_path 配置
+生效）；metrics_path 变更即时失效 requests 缓存。
+
+**P1-6 llama.cpp 间隔热修改**：`apply_config_update` 改用
+`DeadlineScheduler.set_interval`（唤醒 + 重锚）——旧代码直接赋 `.interval`
+属性，run() 每轮锚定 deadline 不重锚，改小间隔后首轮仍等旧 deadline（60→2
+后第一 round 最多再等 60s）；全调度器同类核查：strata 侧 WarmScheduler 同
+机制已修，无其它裸赋值点。新增 tests/test_interval_hot_reload.py：9 组变更
+（60→2/2→60/30→1/1→30/5→3/3→5/10→1/1→10/15→3）+ 真实时钟节拍（60→1 后
+2.2s 内 ≥2 轮）+ 未启动路径；scripts/verify_intervals.py 5/5（N=2/3/5/1/3）。
+
+**P1-7 统计口径统一（用量页 vs 历史页）**：/api/usage-summary gap_count 改为
+区间原始行数（与历史页 get_gap_range_stats 同口径，跨日缺口不再双计——50→48
+差异根源）；有 live 样本的日按首样本起算缺口秒（旧 batch 口径全天计，首样本
+前缺口侵蚀覆盖——43.5% vs 85.5% 差异根源）；响应回显 `range`
+（start_date/end_date）。口径说明：用量页「最近 7 天」=7 自然日（cutoff=
+today-6 00:00），历史页 7d=滚动 168h——对账须用同窗（自定义范围）。
+
+### 验收（可靠性专项批）
+
+- 全量 `unittest discover -s tests`：**1094 例 OK**、0 失败（终批 1059 → 本批
+  +35：隔离/竞态/超时/状态/新鲜度 27 + 统计口径 5 + 间隔热修改 3）。
+- checks：check_backend 8/8、check_frontend 18/18、verify_intervals 5/5；
+  `scripts/ui_audit.py check`（8912 实机）：**page-fails 0、console-errors 0**
+  （桌面/移动/平板全视口 + 759–762/1099–1101/1365–1367 断点全 PASS；报告
+  artifacts/ui-160-audit/diagnostics/check-report.json——上一轮「171 fails」
+  为死端口 8790 伪影，活端口复跑全绿）。
+- 已知遗留（不变）：390px 节内 8px 横向溢出为既有模式（doc 级 0）；实机
+  9091 网关争用尖峰（/status max 736ms）仍在 timeout 预算内。
+
 ## [1.5.1] - 2026-12-18（验收进行中，暂未打 tag/发布）
 
 **正确性修复（任务书第二步）**：9 项已复现缺陷 + 4 项源码风险复核。
