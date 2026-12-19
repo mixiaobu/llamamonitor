@@ -142,14 +142,15 @@ class ServiceSwitchIsolationTests(StrataCollectorTestBase):
         self.assertIsNone(self.collector._pending_sample)
 
     def test_requests_cache_hit_and_identity(self):
-        # 项5/项1 场景B：缓存身份键=(server_id, metrics_rel_path)；TTL 内命中
+        # 项5/项1 场景B + 1.6 项3：缓存身份键=(server_id, metrics_rel_path, epoch)；TTL 内命中
         self.set_endpoint("/metrics?requests=all", loadj("metrics_idle.json"))
         _entries, ok = asyncio.run(self.collector.fetch_all_requests())
         self.assertTrue(ok)
         cache = self.collector._requests_all_cache
         self.assertIsNotNone(cache)
         self.assertEqual(cache[0], (self.collector.server_id,
-                                    self.collector.metrics_rel_path))
+                                    self.collector.metrics_rel_path,
+                                    self.collector._epoch))
         calls = []
         real = self.collector._fetch_json
 

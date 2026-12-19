@@ -71,6 +71,7 @@ from gap_tracker import GAP_THRESHOLD_FACTOR, OFFLINE_TOLERANCE, GapTracker
 from metrics_parser import get_metric_by_label, get_metric_value, parse_metrics
 from scheduling import DeadlineScheduler
 from stats import TRACKED_COUNTERS, COUNTER_SHORT_NAMES, compute_deltas, counter_delta, mtp_accept_rate, tps
+from strata_parser import server_identity
 
 logger = logging.getLogger("llamamonitor.collector")
 
@@ -150,6 +151,18 @@ def detect_capabilities(parsed: dict) -> dict:
 # 特殊带标签指标：spec-decode 按位置的接受 token 数
 _SPEC_PER_POS_METRIC = "llamacpp:spec_decode_num_accepted_tokens_per_pos_total"
 _SPEC_PER_POS_KEY = "spec_accepted_per_position"
+
+
+def _llama_identity(url: str) -> str:
+    """1.6 项1：Counter baseline 命名空间身份（host:port[+非 root 路径]）。
+
+    复用 Strata 的 server_identity（解析失败回退截断原串）——同主机端口换
+    进程/多实例并行时 baseline 不互相污染（A→B 后 B 首轮不混入 A 的
+    计数器）；同身份重启仍走 reset 检测（current < previous）。
+    输入=基础地址（llama_server.url）而非 metrics_url：metrics_path 变化
+    是同一服务（baseline 必须延续）；非 root 基础路径（网关路由）才区分服务。
+    """
+    return server_identity(url)
 
 
 def _spec_pos_state_key(position: str) -> str:
@@ -240,6 +253,11 @@ class MetricsCollector:
         """
         self.config = config
         self.metrics_url = config.metrics_url
+        # 1.6 项1：Counter baseline 命名空间身份——state 表键前缀
+        # llama:{identity}:{metric}；服务切换/重启不跨服务混算 delta。
+        # 身份=基础地址（llama_server.url）而非 metrics_url：metrics_path
+        # 变化是同一服务（baseline 必须延续）。
+        self._identity = _llama_identity(config.llama_server.url)
         self.interval = config.collector.poll_interval_seconds
         self.timeout = config.llama_server.timeout_seconds
         # 1.5.0 阶段二：API Key（Authorization: Bearer；空 = 不发送，1.4.x 行为）
@@ -583,6 +601,9 @@ class MetricsCollector:
         now_wall = self.clock.now()
         now_mono = self.clock.monotonic()
         self.last_attempt_at = now_wall  # 1.6 项4：本轮实际发起抓取（含节流轮）
+        # 1.6 项1：轮首捕获身份——抓取期间服务地址切换时，pending/落库仍按
+        # 旧身份命名空间写入（旧请求延迟返回不污染新服务 baseline）
+        round_identity = self._identity
 
         # 1) 并行抓取 /metrics + /slots（独立错误处理，互不阻塞）
         # §18：/metrics 能力型错误（unsupported/auth/rate_limited）期间
@@ -597,6 +618,13 @@ class MetricsCollector:
             metrics_skipped = True
             parsed = None
             slots_raw = await self._fetch_slots()
+        # 1.6 项1：抓取期间服务已切换——旧服务在途结果整体丢弃：pending 已由
+        # apply_config_update 按旧身份 flush；内存态归新服务，旧轮不回写
+        # （避免旧 /slots 计数器混入新服务的 slot TPS 基线）
+        if round_identity != self._identity:
+            return (self.last_snapshot
+                    if self.last_snapshot is not None
+                    else offline_snapshot())
         slots_ok = slots_raw is not None
         if slots_ok:
             self.slots = slots_raw
@@ -660,7 +688,10 @@ class MetricsCollector:
                 # 预校验通过：快照即刻发布；DB 写入在 WARM 轮
                 # （_persist_round 消费 pending——绝不拿旧样本重算 delta）
                 snapshot["_valid"] = True
-                self._pending_sample = (parsed, snapshot, now_wall, now_mono)
+                # 1.6 项1：5 元组携带轮首身份——WARM 落库/切换 flush 按样本
+                # 所属服务命名空间写入（旧请求延迟返回不重复计数）
+                self._pending_sample = (parsed, snapshot, now_wall, now_mono,
+                                        round_identity)
 
         # 2) 实时 TPS（/slots delta；失败轮不动旧值，恢复后自然更新）
         if slots_ok:
@@ -881,8 +912,14 @@ class MetricsCollector:
         if pending is None:
             return
         self._pending_sample = None
-        parsed, snapshot, now_wall, now_mono = pending
-        self._handle_valid_sample(parsed, snapshot, now_wall, now_mono)
+        # 1.6 项1：5 元组（identity=轮首捕获）；4 元组兼容（测试直接注入）
+        if len(pending) >= 5:
+            parsed, snapshot, now_wall, now_mono, identity = pending
+        else:
+            parsed, snapshot, now_wall, now_mono = pending
+            identity = self._identity
+        self._handle_valid_sample(parsed, snapshot, now_wall, now_mono,
+                                  identity=identity)
 
     async def collect_once(self) -> dict:
         """一轮完整采集（1.3.3 兼容入口：测试 / 独立模式 / lifespan 首轮）。
@@ -1086,8 +1123,12 @@ class MetricsCollector:
         签名在下次 _get_client 时自动重建，无需显式动作。
         """
         old_metrics_url = self.metrics_url
+        old_identity = self._identity
         self.config = new_cfg
         self.metrics_url = new_cfg.metrics_url
+        # 1.6 项1：身份随基础地址重算（host:port[+非 root 路径]；
+        # metrics_path 变化是同一服务，身份不变）
+        self._identity = _llama_identity(new_cfg.llama_server.url)
         self.interval = new_cfg.collector.poll_interval_seconds
         self.timeout = new_cfg.llama_server.timeout_seconds
         self.api_key = getattr(new_cfg.llama_server, "api_key", "") or ""
@@ -1098,13 +1139,67 @@ class MetricsCollector:
             # interval 属性会让旧周期跑到自然到期（如 60s 改 2s 后首轮仍等
             # 旧 deadline）。set_interval 唤醒等待 + 重锚。
             self._warm_sched.set_interval(self.interval)
-        if self.metrics_url != old_metrics_url and self._pending_sample is not None:
-            # 1.6 项1（llama 侧）：服务地址变化——pending 属于旧服务，先消费
-            # 落库（baseline 键全局，旧样本不先写会让新服务首轮 delta 混入
-            # 旧服务计数器）。与 Strata 侧 _flush_pending_sample 同语义。
-            parsed, snapshot, now_wall, now_mono = self._pending_sample
-            self._pending_sample = None
-            self._handle_valid_sample(parsed, snapshot, now_wall, now_mono)
+        if self._identity != old_identity:
+            # 1.6 项1（llama 侧）：服务身份变化（换地址/端口/路径）——旧服务
+            # pending 先按旧身份落库（不静默丢失），再做定向隔离。
+            if self._pending_sample is not None:
+                pending = self._pending_sample
+                self._pending_sample = None
+                if len(pending) >= 5:
+                    parsed, snapshot, now_wall, now_mono, ident = pending
+                else:
+                    parsed, snapshot, now_wall, now_mono = pending
+                    ident = old_identity
+                try:
+                    self._handle_valid_sample(parsed, snapshot, now_wall,
+                                              now_mono, identity=ident)
+                except Exception:
+                    logger.warning("服务切换：旧服务待落库样本落库失败（丢弃，identity=%s）",
+                                   ident, exc_info=True)
+            self._isolate_service(old_identity)
+
+    def _isolate_service(self, old_identity: str) -> None:
+        """1.6 项1：服务身份变化后的定向状态重置（对应 Strata _isolate_service）。
+
+        - 旧服务未结束缺口显式收口，GapTracker 重建（新服务缺口从零开始）；
+        - slot TPS 基线/失败 streak/有效样本参照不延续（否则旧服务攒的
+          4 次失败 + 新服务首轮 = 误判离线）；
+        - 四时间戳归零（1.6 项2：数据年龄从切换时刻起算，不继承旧服务）；
+        - 内存态（快照/slots/activity/实时 TPS）清空，新服务首轮重建。
+        """
+        now_wall = self.clock.now()
+        try:
+            self._gaps.close_open_gap(self.db, now_wall, False, source="llama")
+        except Exception:
+            logger.debug("服务切换收口缺口异常（忽略）", exc_info=True)
+        self._gaps = GapTracker(self.interval, self.clock)  # 重建即重置 _last_valid（只读属性）
+        self._slot_tps_state = {}
+        self._offline_streak = 0
+        self._invalid_streak = 0
+        self._core_reset_on_last_sample = False
+        self._invalid_metrics = set()
+        # 1.6 项2：四时间戳 + 实时新鲜度归零
+        self.last_attempt_at = None
+        self.last_success_at = None
+        self.last_persisted_at = None
+        self.sample_timestamp = None
+        self.live_last_update = None
+        self.last_update = None
+        # 内存态（新服务首轮重建；容忍分支自然回退离线快照）
+        self.last_snapshot = None
+        self.slots = []
+        self.last_slots_update = None
+        self.capabilities = {}
+        self.activity_state = None
+        self._last_activity = None
+        self.requests_state = None
+        self.realtime_decode_tps = None
+        self.realtime_prompt_tps = None
+        self._last_online = None
+        self._last_sample_valid = None
+        self.router_model = None
+        logger.info("llama-server 服务切换隔离完成: %s -> %s",
+                    old_identity, self._identity)
 
     def public_scheds(self) -> dict:
         """
@@ -1130,10 +1225,32 @@ class MetricsCollector:
             return False
         return f == f and f not in (float("inf"), float("-inf")) and f >= 0
 
-    def _handle_valid_sample(self, parsed: dict, snapshot: dict, now_wall: float, now_mono: float) -> dict:
-        """有效样本的完整处理：结束缺口 / 睡眠检测 / 持久化 / 重启缺口。"""
+    def _namespaced_state(self, identity: str | None = None) -> dict:
+        """1.6 项1：读取指定服务身份的 Counter baseline（返回裸键 dict）。
+
+        state 表全局共享（metric_name 主键），llama 按 `llama:{identity}:
+        {metric}` 前缀命名空间隔离（Strata 同理用 `strata:{server_id}:`）；
+        旧版裸键行与其它 provider 的行被前缀过滤天然排除——服务切换/重启
+        不重复统计。identity 缺省=当前服务；切换 flush 的旧样本传旧身份。
+        """
+        if self.db is None:
+            return {}
+        ident = identity if identity is not None else self._identity
+        prefix = f"llama:{ident}:"
+        all_state = self.db.get_state()
+        return {k[len(prefix):]: v for k, v in all_state.items()
+                if k.startswith(prefix)}
+
+    def _handle_valid_sample(self, parsed: dict, snapshot: dict, now_wall: float,
+                             now_mono: float, identity: str | None = None) -> dict:
+        """有效样本的完整处理：结束缺口 / 睡眠检测 / 持久化 / 重启缺口。
+
+        1.6 项1：identity=样本所属服务身份（None=当前）——baseline 读取与
+        state 写入均按该身份的命名空间。
+        """
         # 1) 本轮是否检测到核心 Counter reset（persist 前预判，供缺口判定 possible_token_loss）
-        previous_state = self.db.get_state() if self.db is not None else {}
+        #    1.6 项1：按身份命名空间读 baseline（旧版裸键/Strata 行被过滤）
+        previous_state = self._namespaced_state(identity)
         core_reset = False
         for name in CORE_COUNTERS:
             current = get_metric_value(parsed, name)
@@ -1179,7 +1296,9 @@ class MetricsCollector:
                 self._protective_logged = False
                 logger.info("数据库恢复健康，写入继续")
             try:
-                detail = self.persist_sample(parsed, now=now_wall, core_reset_seen=core_reset)
+                detail = self.persist_sample(parsed, now=now_wall,
+                                             core_reset_seen=core_reset,
+                                             identity=identity)
                 self.last_persisted_at = now_wall  # 1.6 项4：落库成功才推进
                 # 数据库从错误中恢复：上一轮写失败、本轮成功
                 if self.last_db_error is not None:
@@ -1264,12 +1383,15 @@ class MetricsCollector:
         now: float | None = None,
         daily_date: str | None = None,
         core_reset_seen: bool = False,
+        identity: str | None = None,
     ) -> dict:
         """
         由解析结果计算 delta / TPS / MTP，并在单个事务内写库（只在采集成功后调用）。
 
         - now: Unix 秒（默认当前时刻），同时用于 daily 归属日期与 48h 清理；
         - daily_date: 显式指定 daily 归属日期（测试用），默认取 now 对应的本机日期；
+        - identity: Counter baseline 命名空间身份（1.6 项1；默认=当前服务——
+          服务切换时 flush 的旧服务样本传旧身份）；
         - 缺失/坏值的 Counter 字段：delta=None，state 保持最后一次保存的值不更新
           （绝不把 None 当 0，也绝不把 None 当 reset）；
         - Counter reset（current < previous）：记 counter_reset 事件 + 日志；
@@ -1280,7 +1402,8 @@ class MetricsCollector:
         now = self.clock.now() if now is None else now
         daily = daily_date if daily_date is not None else local_date(now)
 
-        previous_state = self.db.get_state()
+        # 1.6 项1：按身份命名空间读 baseline（旧版裸键/Strata 行被前缀过滤）
+        previous_state = self._namespaced_state(identity)
         # Phase 11：先净化（NaN/Inf/负值 -> None + invalid_metric_value 事件）
         current_values = self._sanitize_counters(parsed, previous_state, now)
         deltas = compute_deltas(current_values, previous_state)
@@ -1300,11 +1423,16 @@ class MetricsCollector:
 
         # 本轮要保存的 Counter：缺失/坏值字段不出现（state 保持旧值）；
         # token 计数以 int 存储，seconds 以 float 存储
+        # 1.6 项1：键带服务身份命名空间（llama:{identity}:{metric}）——多服务
+        # 共库不互相污染；旧版裸键行成孤儿（被前缀过滤忽略，不重复统计）
+        ident = identity if identity is not None else self._identity
+        prefix = f"llama:{ident}:"
         state_values: dict[str, float | int] = {}
         for name, value in current_values.items():
             if value is None:
                 continue
-            state_values[name] = value if self._is_seconds_counter(name) else int(value)
+            state_values[prefix + name] = (
+                value if self._is_seconds_counter(name) else int(value))
 
         # per-position accepted 计数器：每个 position 都是独立 Counter，
         # 同样的 reset detection；首次出现的 position 只建 baseline（delta=0）
@@ -1326,7 +1454,7 @@ class MetricsCollector:
                         now=now,
                     )
             delta = counter_delta(value, previous)
-            state_values[_spec_pos_state_key(pos)] = int(value)
+            state_values[prefix + _spec_pos_state_key(pos)] = int(value)
             if delta is not None:
                 position_deltas[pos] = delta
 

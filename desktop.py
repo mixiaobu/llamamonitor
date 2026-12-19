@@ -735,10 +735,20 @@ def main(argv: list[str] | None = None, loaded: LoadedConfig | None = None) -> i
                 update_version = upd.get("available_version")
         except Exception:
             pass
+        # 1.6 项2：最近成功采样时刻（托盘区分"没抓/抓了没存"；服务切换后
+        # 采集器归零，这里自然显示空）
+        last_success = rt.get("last_success_at")
+        last_success_text = None
+        if last_success:
+            try:
+                last_success_text = time.strftime("%H:%M:%S", time.localtime(last_success))
+            except Exception:
+                last_success_text = None
         return {
             "llama": llama,
             "gpu": gpu_text,
             "today": _format_tokens(rt.get("today_logical_tokens", 0)),
+            "last_success": last_success_text,
             "autostart_enabled": auto_enabled,
             "update_available": update_version,
         }

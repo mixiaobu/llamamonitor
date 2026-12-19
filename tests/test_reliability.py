@@ -391,7 +391,7 @@ class OfflineGapTests(TestBase):
             d.round("llamacpp:requests_processing 3\nllamacpp:requests_deferred 0\n")
             total = d.daily_total()
             self.assertEqual(sum(v["prompt"] for v in total.values()), 0)
-            state = d.db.get_state()
+            state = d.collector._namespaced_state()
             self.assertEqual(state["llamacpp:prompt_tokens_total"], 100.0)  # baseline 未动
             self.assertEqual(len(d.events("invalid_metrics")), 0, "容忍期内不记事件")
             # 连续第 5 次无效：记一条 invalid_metrics
@@ -414,7 +414,7 @@ class OfflineGapTests(TestBase):
             d.round(metrics_text(prompt=100, output=100))
             d.advance(5)
             d.round(metrics_text(prompt="NaN", output=110))
-            state = d.db.get_state()
+            state = d.collector._namespaced_state()
             self.assertEqual(state["llamacpp:prompt_tokens_total"], 100.0)
             self.assertEqual(state["llamacpp:tokens_predicted_total"], 110.0)
             bad = d.events("invalid_metric_value")
@@ -427,7 +427,7 @@ class OfflineGapTests(TestBase):
             d.advance(5)
             # 负值同样按缺失处理（不是 reset）
             d.round(metrics_text(prompt=-5, output=130))
-            state = d.db.get_state()
+            state = d.collector._namespaced_state()
             self.assertEqual(state["llamacpp:prompt_tokens_total"], 100.0)
             self.assertEqual(len(d.events("counter_reset")), 0)
         finally:
@@ -572,7 +572,7 @@ class DbWriteFailureTests(TestBase):
             d.db.apply_sample = boom  # 这一轮写失败
             d.round(metrics_text(prompt=200, output=100))  # 100 的增量没落库
             self.assertIsNotNone(d.collector.last_db_error)
-            state = d.db.get_state()
+            state = d.collector._namespaced_state()
             self.assertEqual(state["llamacpp:prompt_tokens_total"], 100.0)  # baseline 未动
 
             d.db.apply_sample = real_apply  # 恢复
@@ -604,9 +604,10 @@ class DbWriteFailureTests(TestBase):
             ).fetchall()
             self.assertEqual(live[-1][0], 66)
             self.assertIsInstance(live[-1][0], int)
-            # state 中 token counter 存 int 值
+            # state 中 token counter 存 int 值（1.6 项1：身份命名空间键）
             state = d.db._connect().execute(
-                "SELECT value FROM state WHERE metric_name='llamacpp:prompt_tokens_total'"
+                "SELECT value FROM state WHERE metric_name=?",
+                (f"llama:{d.collector._identity}:llamacpp:prompt_tokens_total",),
             ).fetchone()
             self.assertEqual(state[0], 1300.0)  # REAL 列存精确整数值
         finally:

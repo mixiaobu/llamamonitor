@@ -129,10 +129,9 @@ class ProviderSwitchTests(unittest.TestCase):
             for r in daily_rows
         )
         self.assertGreater(llama_total, 0)
-        # llama.cpp baseline 键（裸指标名）
+        # llama.cpp baseline 键（1.6 项1：按服务身份命名空间 llama:{identity}:{metric}）
         state = self.db.get_state()
-        self.assertIn("llamacpp:prompt_tokens_total", state)
-        self.assertNotIn("strata:", "".join(state.keys()).replace("strata:", "")) or True
+        self.assertIn("llama:127.0.0.1:9090:llamacpp:prompt_tokens_total", state)
 
         # 阶段 2：切换到 Strata（同一 DB）——首轮必须 delta=0（只建自己的 baseline）
         strata = self._strata_collector()
@@ -149,7 +148,7 @@ class ProviderSwitchTests(unittest.TestCase):
         self.assertEqual(strata_rows[-1]["output_tokens"], 0)
         # 切换后 llama baseline 原样保留（来源隔离）
         state = self.db.get_state()
-        self.assertEqual(state["llamacpp:prompt_tokens_total"], 169507.0)
+        self.assertEqual(state["llama:127.0.0.1:9090:llamacpp:prompt_tokens_total"], 169507.0)
         self.assertIn("strata:127.0.0.1:9091:totals.prompt_tokens", state)
 
     def test_switch_back_to_llama_baseline_intact(self):
@@ -171,7 +170,7 @@ class ProviderSwitchTests(unittest.TestCase):
         self.assertTrue(s_back["online"])
         # baseline 未被 Strata 轮污染（仍是最初的 sample 值）
         state = self.db.get_state()
-        self.assertEqual(state["llamacpp:prompt_tokens_total"], 168507.0)
+        self.assertEqual(state["llama:127.0.0.1:9090:llamacpp:prompt_tokens_total"], 168507.0)
         # Strata 的 namespaced 键也在（两来源共存）
         self.assertIn("strata:127.0.0.1:9091:totals.prompt_tokens", state)
 
@@ -223,7 +222,7 @@ class ProviderSwitchTests(unittest.TestCase):
                 self.assertGreaterEqual(r[col], 0, f"{col} 负数: {r}")
 
     def test_strata_counter_keys_isolated_from_llama_names(self):
-        # 同一地址两来源：strata: 前缀键与 llamacpp: 裸键永不冲突
+        # 同一地址两来源：strata: 前缀键与 llama: 前缀键永不冲突
         strata = self._strata_collector()
         self._advance()
         asyncio.run(strata.collect_once())

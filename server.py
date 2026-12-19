@@ -820,6 +820,11 @@ def build_app(
                 gpu_available=gpu_available,
                 gpu_count=gpu_count,
                 today_logical_tokens=db.get_today_logical_tokens(),
+                # 1.6 项2：托盘"最近成功采样"+ 服务身份（切换归零后托盘
+                # 读到 None 自然显示空）
+                last_success_at=getattr(collector, "last_success_at", None),
+                service_identity=(getattr(collector, "_identity", None)
+                                  or getattr(collector, "server_id", None)),
             )
         except Exception:
             logger.exception("刷新应用状态失败（不影响采集）")
@@ -1384,6 +1389,12 @@ def build_app(
                 "mtp_accept_rate": latest["mtp_accept_rate"] if latest else None,
                 "last_update": collector.last_update,
             }
+        # 1.6 项2：采集链四时间戳（三分支统一补）——前端/托盘区分
+        # "没抓/抓了没存/存了没见"；服务切换时采集器归零
+        result["last_attempt_at"] = getattr(collector, "last_attempt_at", None)
+        result["last_success_at"] = getattr(collector, "last_success_at", None)
+        result["sample_timestamp"] = getattr(collector, "sample_timestamp", None)
+        result["last_persisted_at"] = getattr(collector, "last_persisted_at", None)
         if loaded is not None:
             result["config"] = {
                 "path": _expose_path(request, str(loaded.path)),
@@ -3313,6 +3324,12 @@ def build_app(
             "address": _base_address_public(collector.metrics_url),
             "model": service_model,
             "last_update": collector.last_update,
+            # 1.6 项2：采集链四时间戳（检查/成功采样/有效样本/成功写入）——
+            # 页头与托盘消费 last_success_at；服务切换时归零
+            "last_attempt_at": getattr(collector, "last_attempt_at", None),
+            "last_success_at": getattr(collector, "last_success_at", None),
+            "sample_timestamp": getattr(collector, "sample_timestamp", None),
+            "last_persisted_at": getattr(collector, "last_persisted_at", None),
             "available": online is not None,
         }
         # 上下文窗口：运行时 context_max 优先，回退模型配置 n_ctx（/props 或 /v1/models）

@@ -204,6 +204,57 @@ today-6 00:00），历史页 7d=滚动 168h——对账须用同窗（自定义�
 - 已知遗留（不变）：390px 节内 8px 横向溢出为既有模式（doc 级 0）；实机
   9091 网关争用尖峰（/status max 736ms）仍在 timeout 预算内。
 
+### 阶段一：可靠性修复（改版八阶段任务书 · 阶段一，2026-12-19）
+
+> 改版八阶段任务书阶段一（数据可靠性）：服务身份基线命名空间、四时刻
+> 端到端、异步隔离补漏、flush 落库补全。消解上一「可靠性专项批」的两处
+> 遗留——P0-1「llama.cpp 侧全局 baseline 键为已知局限」与 P0-4 三时刻仅
+> Strata 侧。不打 tag、不发布、version.py 保持 1.5.0。
+
+**项1 llama.cpp baseline 服务身份命名空间**：state 的 Counter baseline 从
+全局裸键改为 `llama:{identity}:{metric}` 命名空间键——identity=基础地址
+（host:port + 非 root base path；与 Strata server_identity 派生一致；
+metrics_path 变化是同一服务，baseline 延续）。`_namespaced_state` 前缀过滤
+（裸键/其它身份/strata: 行全排除）；存量 1.5.x 裸键不作 baseline、不删除
+（不混算、与新键共存）；服务切换时 `_flush_pending_sample` 先按旧身份落库
+pending + `_isolate_service` 定向重置（旧服务缺口收口/GapTracker 重建/slot
+TPS 基线与失败 streak 归零/四时刻归零/内存态清空——避免旧服务攒的 4 次
+失败 + 新服务首轮误判离线）；A→B 后 B 首轮 delta=0 建立自己的 baseline
+（不再混入 A 的计数器），A→B→A 回原 baseline 继续，同身份重启仍走
+counter_reset。
+
+**项2 四时刻端到端（llama 侧 + API + 托盘 + 页头）**：`last_attempt_at`
+（每轮发起）/`last_success_at`（解析成功才推进）/`sample_timestamp`（有效
+样本）/`last_persisted_at`（落库成功才推进）——llama 采集链补齐（Strata 侧
+上批已做），Strata `_isolate_service` 补三时刻归零；`/api/status`（三分支
+统一）与 `/api/overview` service 块透传全部四键；概览页头「最近成功采样」
+主显示 last_success_at（回退旧字段 last_update），tooltip 区分四时刻
+（最近检查/最近成功采样/最近有效样本/最近成功写入）；托盘菜单新增
+「最近成功采样」行（空=--）；app_state 携带 last_success_at+service_identity。
+
+**项3 异步隔离补漏（代际守卫扩展）**：Strata `_fetch_text` 请求开始捕获
+代际——全部健康写入（`_record_endpoint`/`_fetch_error`/invalid_response）
+先比代际，旧服务晚到响应不再污染新服务的 consecutive_failures/backoff
+（旧代晚到 404 不再触发 15s capability backoff 跳过新服务首条 metrics）；
+`_run_perf_backfill` 请求前捕获 instance_id（抓取期间切换会重置
+`_telemetry`，响应后再读会丢旧服务实例 id 或错系新 id）；
+`fetch_all_requests` 缓存身份键加入代际（A→B→A 在途结果不写入新 A 的
+缓存）；llama 侧 `hot_round` 对称捕获 round_identity，轮中换址后旧身份
+在途样本丢弃不落库。
+
+**项4 flush 落库补全（性能数据）**：`_flush_pending_sample` 除 token 外把
+性能数据（请求级历史 + 配置档案/事件）同按旧身份落库——
+`_persist_perf(metrics, now_wall, server_id=sid)` 独立 try（token 落库失败
+不拖垮性能落库，反之亦然）。
+
+**测试适配与修复**：新增 tests/test_llama_namespace_160.py（14 例：A→B /
+A→B→A 切换、同身份重启 reset、存量裸键兼容、前缀过滤、代际守卫、pending
+按旧身份落库、四时刻推进/归零/API 透传、flush perf 三场景）；
+test_lifecycle / test_persistence / test_provider_switch / test_reliability /
+test_strata_reliability_160 适配命名空间键与三元组缓存身份键。修复：
+`_isolate_service` 对只读属性 `_last_valid` 赋值（AttributeError；GapTracker
+重建已重置，删该行——新测试暴露）。
+
 ## [1.5.1] - 2026-12-18（验收进行中，暂未打 tag/发布）
 
 **正确性修复（任务书第二步）**：9 项已复现缺陷 + 4 项源码风险复核。

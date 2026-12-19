@@ -2087,11 +2087,18 @@
       mfEl.title = mf || "";
     }
     // 最近成功采样时间（规格：页头第一眼；未成功采样前隐藏）
+    // 1.6 项2：主显示取最近成功采样（last_success_at，回退旧字段 last_update），
+    // tooltip 区分四时刻：最近检查/最近成功采样/最近有效样本/最近成功写入
     var lsWrap = $("ovLastSampleWrap"), lsEl = $("ovLastSample");
     if (lsWrap && lsEl) {
-      if (s.last_update) {
-        lsEl.textContent = F.formatTime(s.last_update);
-        lsWrap.title = "最近一次成功采集：" + F.formatTime(s.last_update);
+      var lsTs = (s.last_success_at != null) ? s.last_success_at : s.last_update;
+      if (lsTs) {
+        lsEl.textContent = F.formatTime(lsTs);
+        var fmtTs = function (v) { return v != null ? F.formatTime(v) : "--"; };
+        lsWrap.title = "最近检查：" + fmtTs(s.last_attempt_at)
+          + "\n最近成功采样：" + fmtTs(s.last_success_at)
+          + "\n最近有效样本：" + fmtTs(s.sample_timestamp)
+          + "\n最近成功写入：" + fmtTs(s.last_persisted_at);
         lsWrap.hidden = false;
       } else {
         lsWrap.hidden = true;

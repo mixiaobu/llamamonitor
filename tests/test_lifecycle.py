@@ -233,8 +233,11 @@ class StateExitSafetyTests(unittest.TestCase):
         self._dbs.append(db)
         db = _run_round(self.db_path, self._text(1_001_000))
         self._dbs.append(db)
+        # 1.6 项1：baseline 键带服务身份命名空间（llama:{identity}:{metric}）
         state = db.get_state()
-        prompt_state = state.get("llamacpp:prompt_tokens_total")
+        prompt_state = next((v for k, v in state.items()
+                             if k.startswith("llama:")
+                             and k.endswith(":llamacpp:prompt_tokens_total")), None)
         self.assertEqual(prompt_state, 1_001_000.0)
         self.assertEqual(_today_prompt(db), 1000)
         # 两个值对应同一轮提交：state 推进到 1,001,000 当且仅当 daily 含 1000

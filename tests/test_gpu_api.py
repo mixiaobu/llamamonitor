@@ -521,7 +521,7 @@ class GpuApiTests(unittest.TestCase):
         # state 中有 position baseline
         self.assertTrue(
             self._read_db(
-                "SELECT COUNT(*) FROM state WHERE metric_name LIKE 'llamacpp:spec_decode_num_accepted_tokens_per_pos_total%'"
+                "SELECT COUNT(*) FROM state WHERE metric_name LIKE '%llamacpp:spec_decode_num_accepted_tokens_per_pos_total%'"
             )[0][0] >= 1
         )
 
@@ -536,9 +536,10 @@ class GpuApiTests(unittest.TestCase):
         self.assertEqual(self._read_db("SELECT COUNT(*) FROM gpu_daily")[0][0], 0)
         self.assertEqual(self._read_db("SELECT COUNT(*) FROM mtp_position_daily")[0][0], 0)
         # state（含 position baseline）保留
+        # 1.6 项1：baseline 键带身份前缀 llama:{identity}:，LIKE 改后缀通配
         self.assertTrue(
             self._read_db(
-                "SELECT COUNT(*) FROM state WHERE metric_name LIKE 'llamacpp:spec_decode_num_accepted_tokens_per_pos_total%'"
+                "SELECT COUNT(*) FROM state WHERE metric_name LIKE '%llamacpp:spec_decode_num_accepted_tokens_per_pos_total%'"
             )[0][0] >= 1
         )
 

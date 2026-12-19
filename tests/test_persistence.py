@@ -110,7 +110,7 @@ class PersistenceFlowTests(unittest.TestCase):
         self.assertTrue(snapshot["online"])
 
         # state：保存 baseline 值
-        state = db.get_state()
+        state = collector._namespaced_state()
         self.assertEqual(state["llamacpp:prompt_tokens_total"], 100.0)
         self.assertEqual(state["llamacpp:spec_decode_num_accepted_tokens_total"], 3.0)
 
@@ -145,7 +145,7 @@ class PersistenceFlowTests(unittest.TestCase):
         set_text(TEXT_B)
         asyncio.run(collector.collect_once())
 
-        state = db.get_state()
+        state = collector._namespaced_state()
         self.assertEqual(state["llamacpp:prompt_tokens_total"], 150.0)
 
         # 同一天：仍是同一行，delta 已累加进去
@@ -177,7 +177,7 @@ class PersistenceFlowTests(unittest.TestCase):
         set_text(TEXT_C)  # prompt 150->30 重启；output 20->25 正常
         asyncio.run(collector.collect_once())
 
-        state = db.get_state()
+        state = collector._namespaced_state()
         self.assertEqual(state["llamacpp:prompt_tokens_total"], 30.0)
         self.assertEqual(state["llamacpp:tokens_predicted_total"], 25.0)
 
@@ -242,7 +242,7 @@ class PersistenceFlowTests(unittest.TestCase):
         self.assertIsNone(s["mtp_accept_rate"])
         self.assertIsNone(s["prompt_tps"])  # prompt 与秒数都没增长，分母 0
 
-        state = db.get_state()
+        state = collector._namespaced_state()
         # 缺失的 Counter 不更新 state，保留最后一次保存的值
         self.assertEqual(state["llamacpp:spec_decode_num_draft_tokens_total"], 5.0)
         self.assertEqual(state["llamacpp:spec_decode_num_accepted_tokens_total"], 3.0)

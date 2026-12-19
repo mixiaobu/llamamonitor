@@ -426,6 +426,10 @@ class StrataCollector:
         now_mono = self.clock.monotonic()
         eff_timeout = timeout if timeout is not None else self._client_timeout
         t0 = self.clock.monotonic()
+        # 1.6 项3：请求开始捕获代际——旧代在途结果（服务切换后才返回）不写
+        # 当前 EndpointRegistry（否则旧服务的晚到 404 计入新服务 -> 15s
+        # capability backoff -> 新服务首条 metrics 被跳过）
+        ep = self._epoch
         try:
             client = self._get_client()
             if stream:
@@ -440,7 +444,7 @@ class StrataCollector:
                         return None, False, self._fetch_error(
                             endpoint, now_wall, now_mono,
                             classify_http_status(status), status, t0,
-                            timeout=eff_timeout)
+                            timeout=eff_timeout, epoch=ep)
                     async for chunk in response.aiter_bytes(65536):
                         buf.extend(chunk)
                         if len(buf) > limit:
@@ -449,7 +453,7 @@ class StrataCollector:
                             return None, False, self._fetch_error(
                                 endpoint, now_wall, now_mono,
                                 "response_too_large", status, t0,
-                                timeout=eff_timeout)
+                                timeout=eff_timeout, epoch=ep)
                 text = bytes(buf).decode("utf-8", "replace")
             else:
                 response = await client.get(
@@ -461,7 +465,7 @@ class StrataCollector:
                     return None, False, self._fetch_error(
                         endpoint, now_wall, now_mono,
                         classify_http_status(status), status, t0,
-                        timeout=eff_timeout)
+                        timeout=eff_timeout, epoch=ep)
                 # Content-Length 声明超限：下载前拒绝（不无限下载再检查）
                 try:
                     declared = int(response.headers.get("content-length") or 0)
@@ -473,14 +477,14 @@ class StrataCollector:
                     return None, False, self._fetch_error(
                         endpoint, now_wall, now_mono,
                         "response_too_large", status, t0,
-                        timeout=eff_timeout)
+                        timeout=eff_timeout, epoch=ep)
                 if len(response.content) > limit:
                     logger.warning("Strata %s 响应超过 %.1fMB 上限，按不可用处理",
                                    path, limit / 1048576)
                     return None, False, self._fetch_error(
                         endpoint, now_wall, now_mono,
                         "response_too_large", status, t0,
-                        timeout=eff_timeout)
+                        timeout=eff_timeout, epoch=ep)
                 text = response.content.decode("utf-8", "replace")
         except asyncio.CancelledError:
             raise
@@ -489,33 +493,40 @@ class StrataCollector:
                 err = classify_exception(exc)
                 self._record_endpoint(endpoint, now_wall, now_mono, err,
                                       http_status=None, t0=t0,
-                                      timeout=eff_timeout)
+                                      timeout=eff_timeout, epoch=ep)
             return None, False, classify_exception(exc)
         if endpoint is not None:
             self._record_endpoint(endpoint, now_wall, now_mono, None,
                                   http_status=status, t0=t0,
-                                  timeout=eff_timeout)
+                                  timeout=eff_timeout, epoch=ep)
         return text, True, None
 
     def _fetch_error(self, endpoint: str | None, now_wall: float, now_mono: float,
                      err: str, http_status: int | None, t0: float,
-                     timeout: float | None = None) -> str:
+                     timeout: float | None = None,
+                     epoch: int | None = None) -> str:
         """记录失败（含 http_status/duration——§33 诊断）并返回错误分类。"""
         if endpoint is not None:
             self._record_endpoint(endpoint, now_wall, now_mono, err,
                                   http_status=http_status, t0=t0,
-                                  timeout=timeout)
+                                  timeout=timeout, epoch=epoch)
         return err
 
     def _record_endpoint(self, name: str, now_wall: float, now_mono: float,
                          error: str | None, http_status: int | None = None,
                          t0: float | None = None,
-                         timeout: float | None = None) -> None:
+                         timeout: float | None = None,
+                         epoch: int | None = None) -> None:
         """记录端点尝试结果（状态转换才记日志，不逐轮刷屏 §32）。
 
         1.3.6（§33）：附带 http_status 与响应耗时（t0=请求开始 monotonic）。
         1.6 项2：timeout=本次请求实际生效超时（诊断"生效超时"字段来源）。
+        1.6 项3：epoch=请求开始捕获的代际——旧代在途结果不写当前注册表。
         """
+        # 1.6 项3：代际守卫必须先于一切端点健康写入（旧服务的晚到响应
+        # 不计入新服务的 consecutive_failures/backoff/available）
+        if epoch is not None and epoch != self._epoch:
+            return
         st = self.endpoints.get(name)
         if timeout is not None:
             st.effective_timeout_s = timeout
@@ -542,6 +553,8 @@ class StrataCollector:
                           timeout: float | None = None,
                           endpoint: str | None = None) -> tuple:
         """GET + JSON 解析 -> (payload, ok, error)。"""
+        # 1.6 项3：invalid_response 的健康记录同样按请求开始代际守卫
+        ep = self._epoch
         text, ok, err = await self._fetch_text(path, limit, timeout=timeout,
                                                endpoint=endpoint)
         if not ok or text is None:
@@ -551,7 +564,8 @@ class StrataCollector:
         except Exception:
             if endpoint is not None:
                 self._record_endpoint(endpoint, self.clock.now(),
-                                      self.clock.monotonic(), "invalid_response")
+                                      self.clock.monotonic(), "invalid_response",
+                                      epoch=ep)
             return None, False, "invalid_response"
 
     async def aclose(self) -> None:
@@ -659,6 +673,14 @@ class StrataCollector:
         except Exception:
             logger.warning("服务切换：旧服务待落库样本落库失败（丢弃，sid=%s）",
                            sid, exc_info=True)
+        # 1.6 项4：性能数据（请求级历史 + 配置档案/事件）同按旧身份落库——
+        # 独立 try：token 落库失败不拖垮性能落库，反之亦然
+        if metrics is not None:
+            try:
+                self._persist_perf(metrics, now_wall, server_id=sid)
+            except Exception:
+                logger.warning("服务切换：旧服务待落库性能数据落库失败（丢弃，sid=%s）",
+                               sid, exc_info=True)
 
     def _isolate_service(self, old_server_id: str) -> None:
         """1.6 项1：server_id 变化后的全量状态重置（代际机制，spec 场景 A-E）。
@@ -731,6 +753,11 @@ class StrataCollector:
         self.sample_timestamp = None
         self.live_last_update = None
         self.sequence = 0
+        # 1.6 项2：采集链四时间戳归零（检查/成功采样/成功写入——新服务不
+        # 继承旧服务的采集历史，页面/托盘从切换时刻起算）
+        self.last_attempt_at = None
+        self.last_success_at = None
+        self.last_persisted_at = None
         self.last_snapshot = None
         self._last_online = None
         self._offline_streak = 0
@@ -1145,6 +1172,13 @@ class StrataCollector:
             return 0
         sid = self.server_id   # 1.6 项1 场景C：数据归属=请求时身份（非切换后身份）
         ep = self._epoch       # 代际守卫：旧代补采结果不推进内存指纹
+        # 1.6 项3：instance_id 请求前捕获——抓取期间服务切换会把 _telemetry
+        # 重置为 None（_isolate_service），响应后再读会丢旧服务实例 id
+        # （或错系到新服务 id）
+        instance_id = "unknown"
+        inst = (self._telemetry or {}).get("instance") or {}
+        if isinstance(inst.get("id"), str):
+            instance_id = inst["id"]
         payload, ok, _ = await self._fetch_json(
             f"{self.metrics_rel_path}?requests=all", MAX_METRICS_BYTES,
             timeout=self._t_cold)
@@ -1153,10 +1187,6 @@ class StrataCollector:
         reqs = [r for r in (payload.get("requests") or []) if isinstance(r, dict)]
         if not reqs:
             return 0
-        instance_id = "unknown"
-        inst = (self._telemetry or {}).get("instance") or {}
-        if isinstance(inst.get("id"), str):
-            instance_id = inst["id"]
         inserted = 0
         for req in reqs[:limit]:
             row = strata_perf.request_row(
@@ -2042,7 +2072,9 @@ class StrataCollector:
         返回 (entries, ok)；ok=False 时 entries=[]。
         """
         mono = self.clock.monotonic()
-        identity = (self.server_id, self.metrics_rel_path)  # 1.6 项1/项5：缓存身份键
+        # 1.6 项1/项3：缓存身份键含代际——A→B→A 时旧 A 的在途结果不写入
+        # 新 A 的缓存（同 server_id 不同代）
+        identity = (self.server_id, self.metrics_rel_path, self._epoch)
         cached = self._requests_all_cache
         if (cached is not None and cached[0] == identity
                 and (mono - cached[1]) < REQUESTS_ALL_TTL):
@@ -2053,8 +2085,8 @@ class StrataCollector:
         entries: list = []
         if ok and isinstance(payload, dict):
             entries = build_recent_requests(payload, limit=REQUESTS_ALL_MAX)
-        if ok and identity == (self.server_id, self.metrics_rel_path):
-            # 1.6 项1 场景D：请求期间服务切换——旧身份结果不写入新服务缓存
+        if ok and identity == (self.server_id, self.metrics_rel_path, self._epoch):
+            # 1.6 项1 场景D：请求期间服务切换——旧身份/旧代结果不写当前缓存
             self._requests_all_cache = (identity, mono, entries)
         return entries, ok
 

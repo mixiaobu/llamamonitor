@@ -248,7 +248,9 @@ class DesktopTests(unittest.TestCase):
         conn = sqlite3.connect(str(db.path))
         names = {r[0] for r in conn.execute("SELECT metric_name FROM state")}
         conn.close()
-        self.assertIn("llamacpp:prompt_tokens_total", names)
+        # 1.6 项1：baseline 键带身份前缀 llama:{identity}:（desktop 测试端口动态）
+        self.assertTrue(
+            any(k.endswith(":llamacpp:prompt_tokens_total") for k in names), names)
         self.assertIsNotNone(db._conn)
         server, thread = self._servers[-1]
         desktop.stop_uvicorn(server, thread, timeout=10)
@@ -345,7 +347,9 @@ class DesktopTests(unittest.TestCase):
             names = {r[0] for r in conn.execute("SELECT metric_name FROM state")}
         finally:
             conn.close()
-        self.assertIn("llamacpp:prompt_tokens_total", names)
+        # 1.6 项1：baseline 键带身份前缀 llama:{identity}:（fake server 端口动态）
+        self.assertTrue(
+            any(k.endswith(":llamacpp:prompt_tokens_total") for k in names), names)
         self.assertGreaterEqual(len(names), 8)
 
     def test_tray_commands_accept_pystray_two_arg_signature(self):

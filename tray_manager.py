@@ -85,6 +85,8 @@ class TrayManager:
             pystray.MenuItem(f"llama.cpp：{_zh_state(st.get('llama', 'Starting'))}", None, enabled=False),
             pystray.MenuItem(f"GPU：{_zh_state(st.get('gpu', 'Unknown'))}", None, enabled=False),
             pystray.MenuItem(f"今日：{st.get('today', '0')} tokens", None, enabled=False),
+            # 1.6 项2：最近成功采样（空 = 服务切换/启动后尚无成功采样）
+            pystray.MenuItem(f"最近成功采样：{st.get('last_success') or '--'}", None, enabled=False),
             pystray.Menu.SEPARATOR,
         ]
         # Phase 13：有可用更新时显示 "有可用更新: X"（点击 -> Dashboard 更新页）
