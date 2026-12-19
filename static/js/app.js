@@ -138,6 +138,17 @@
           });
         }
       },
+      // 1.6 阶段四：概览吞吐趋势图主题重绘（与性能页 chartTps 同构建器，独立 state）
+      ovTps: function () {
+        if (state.ovThroughputData) {
+          charts.renderTpsChart("ovTpsBox", "ovTps", state.ovThroughputData.samples || [], {
+            pollIntervalSec: state.pollIntervalSec,
+            lastActivityTs: state.ovThroughputData.last_activity_ts,
+            availableMinutes: state.ovThroughputData.available_minutes,
+            requestedMinutes: state.ovThroughputData.minutes,
+          });
+        }
+      },
       chartMtp: function () {
         if (state.mtpData) charts.renderMtpChart("chartMtpBox", "chartMtp", state.mtpData.days || []);
       },
@@ -2114,6 +2125,9 @@
     setFullTip("ovTodayLogical", u.logical_tokens);
     setStatValue("ovTodayCompute", F.formatTokenCount(u.compute_tokens));
     setFullTip("ovTodayCompute", u.compute_tokens);
+    // 1.6 阶段四：横向关键指标条「今日 Token 总量」镜像 hero 数字（同源同口径）
+    setStatValue("ovStripTokens", F.formatTokenCount(u.logical_tokens));
+    setFullTip("ovStripTokens", u.logical_tokens);
     setStatValue("ovTodayPrompt", F.formatTokenCount(u.prompt_tokens));
     setFullTip("ovTodayPrompt", u.prompt_tokens);
     setStatValue("ovTodayCached", F.formatTokenCount(u.cached_tokens));
@@ -2161,6 +2175,9 @@
         else { phase = "none"; label = "空闲"; }
       }
       panel.setAttribute("data-phase", phase);
+      // 1.6 阶段四：横向关键指标条同步 data-phase（活动阶段突出跟随 TPS 数字新居）
+      var strip = $("ovMetricsStrip");
+      if (strip) strip.setAttribute("data-phase", phase);
       big.textContent = label;
     }
   }
@@ -2200,6 +2217,21 @@
     if (!i) return;
     setStatValue("ovRequestsProcessing", i.requests_processing != null ? F.formatInt(i.requests_processing) : F.NA);
     setStatValue("ovRequestsDeferred", i.requests_deferred != null ? F.formatInt(i.requests_deferred) : F.NA);
+    // 1.6 阶段四（推理资源）：KV Cache 使用率——llama.cpp 0~1 gauge → 百分比；
+    // Strata 无来源（null）→ "--"（存在才显示，与 /api/llama/status 口径一致）
+    var kvEl = $("ovKvUsage");
+    if (kvEl) {
+      var kv = i.kv_cache_usage_ratio;
+      if (kv != null && isFinite(kv)) {
+        kvEl.textContent = F.formatPercent(kv * 100);
+        kvEl.title = "精确值：" + F.formatPercent(kv * 100) + "（KV Cache 使用率）";
+        kvEl.classList.remove("dim");
+      } else {
+        kvEl.textContent = F.NA;
+        kvEl.title = "当前后端未提供 KV Cache 指标（Strata 无该数据源）";
+        kvEl.classList.add("dim");
+      }
+    }
     // 上下文已用 / 上限（条形占比；data-level：<70 accent / ≥70 warning / ≥90 error）
     var ccEl = $("ovCurrentContext"), barEl = $("ovContextBarFill"), ccSub = $("ovCurrentContextSub");
     if (ccEl) {
@@ -3191,6 +3223,23 @@
         renderThroughputMeta(d);
       })
       .catch(function (e) { console.warn("throughput failed:", e.message || e); });
+  }
+
+  /* 1.6 阶段四（概览吞吐趋势）：最近 60 分钟 Prompt/Decode TPS 时序。
+     复用性能页 renderTpsChart 与 /api/throughput 端点（同一样本源）；
+     独立 15s 低频轮询（仅概览页）——图表数据只随采集节拍变化。 */
+  function refreshOvThroughput() {
+    return api.get("/api/throughput?minutes=60")
+      .then(function (d) {
+        state.ovThroughputData = d;
+        charts.renderTpsChart("ovTpsBox", "ovTps", d.samples || [], {
+          pollIntervalSec: state.pollIntervalSec,
+          lastActivityTs: d.last_activity_ts,
+          availableMinutes: d.available_minutes,
+          requestedMinutes: d.minutes,
+        });
+      })
+      .catch(function (e) { console.warn("ov throughput failed:", e.message || e); });
   }
 
   /* 窗口加权平均 Summary（§46-§50）：Section Header 下轻量一行，非大卡。 */
@@ -4322,6 +4371,9 @@
       // Round-6：概览页数据统一走 /api/overview 只读聚合端点（service/usage/
       // inference/system/gpus/integrity/attention 一次取齐，按域隔离渲染）。
       refreshOverview();
+      // 1.6 阶段四：吞吐趋势图（初始化实例 + 首拉；15s 低频轮询见 ovThroughput）
+      charts.ensurePageCharts(["ovTps"]);
+      refreshOvThroughput();
       // /api/status 仍驱动全局状态徽章 / 离线 InfoBar / 性能页摘要（与 overview 互补）。
       refreshStatus();
     });
@@ -4394,6 +4446,11 @@
     LM.poll.register("overview", {
       intervalMs: R, visibleIntervalMs: R, visibleOnly: true, pages: ["overview"],
       run: function () { if (LM.nav.currentPage() === "overview") return refreshOverview(); },
+    });
+    // 1.6 阶段四：概览吞吐趋势（15s——图表数据只随采集节拍变化；仅概览页）
+    LM.poll.register("ovThroughput", {
+      intervalMs: 15000, visibleIntervalMs: 15000, visibleOnly: true, pages: ["overview"],
+      run: function () { if (LM.nav.currentPage() === "overview") return refreshOvThroughput(); },
     });
     // 摘要/质量（Overview bootstrap + Usage/History 共用；1.5.0 C9 修复：
     // visibleOnly:false 每 2s 全局空转 -> 收敛到消费页面 + 隐藏跳过）

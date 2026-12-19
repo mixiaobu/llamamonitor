@@ -3500,6 +3500,9 @@ def build_app(
             "requests_deferred": (snap or {}).get("requests_deferred") if online else None,
             "mtp": mtp,
             "current_context": current_context,
+            # 1.6 阶段四（推理资源）：KV Cache 使用率——llama.cpp 0~1 gauge，
+            # Strata 无来源恒 None（前端"存在才显示"，null → "--"）
+            "kv_cache_usage_ratio": (snap or {}).get("kv_cache_usage_ratio") if online else None,
             "activity": _act_payload,
             # 1.6 步骤三：统计窗口口径——Strata=引擎实时速率（Telemetry 短窗）；
             # llama.cpp=DB 采样差分（collector.poll_interval_seconds 窗）。无法确定

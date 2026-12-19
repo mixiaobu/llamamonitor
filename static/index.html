@@ -178,30 +178,48 @@
           </div>
         </div>
 
+        <!-- 1.6 阶段四（横向关键指标）：四个最重要数字横向一排——Prompt TPS /
+             Decode TPS / 今日 Token 总量 / 上下文已用（原「推理状态」双速度与
+             原紧凑行的上下文移入）。data-phase 驱动活动阶段突出（renderOvInference
+             同步写入本容器）。 -->
+        <div class="card ov-metrics-strip" id="ovMetricsStrip" data-phase="unknown">
+          <div class="stat ov-tps-stat" data-role="prompt">
+            <div class="stat-label">Prompt TPS <span class="info-tip-slot" data-tip="Prompt 处理（输入读入）速率；有输入任务时突出显示。"></span></div>
+            <div class="stat-value mid" id="ovPromptTps">--</div>
+            <div class="stat-sub dim" id="ovPromptTpsSub" hidden></div>
+          </div>
+          <div class="stat ov-tps-stat" data-role="decode">
+            <div class="stat-label">Decode TPS <span class="info-tip-slot" data-tip="生成（输出 Token）速率；生成时突出显示。"></span></div>
+            <div class="stat-value mid" id="ovDecodeTps">--</div>
+            <div class="stat-sub dim" id="ovDecodeTpsSub" hidden></div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">今日 Token 总量 <span class="info-tip-slot" data-tip="派生指标：输入 Token + 缓存复用 Token + 输出 Token。"></span></div>
+            <div class="stat-value mid" id="ovStripTokens">--</div>
+          </div>
+          <div class="stat ov-ctx-stat">
+            <div class="stat-label">上下文已用 / 上限 <span class="info-tip-slot" data-tip="条形为占比；主值 hover 显示精确 Token 数。"></span></div>
+            <div class="stat-value mid" id="ovCurrentContext">--</div>
+            <div class="ov-ctx-bar" aria-hidden="true"><div class="ov-ctx-bar-fill" id="ovContextBarFill" data-level="low" style="width:0%"></div></div>
+            <div class="stat-sub dim" id="ovCurrentContextSub" hidden></div>
+          </div>
+        </div>
+
         <!-- 首行主区（单卡共用左右边线；两栏由内容区域宽度决定，窄屏单栏上下排）：
-             左 60% = 当前阶段 + 关键速度（Prompt/Decode TPS，活动阶段突出对应项）；
-             右 40% = 今日用量（总量/实际计算大数字 + 输入/缓存复用/输出/复用率） -->
+             左 60% = 吞吐趋势（1.6 阶段四：Prompt/Decode TPS 时序图，阶段徽章入
+             面板头）；右 40% = 今日用量（总量/实际计算大数字 + 输入/缓存复用/输出/复用率） -->
         <div class="card ov-main-wrap">
           <div class="ov-main-left" id="ovInferencePanel" data-phase="unknown">
             <div class="ov-panel-head">
-              <span class="ov-panel-title">推理状态</span>
+              <span class="ov-panel-title">吞吐趋势
+                <span class="ov-phase-badge" id="ovPhaseBig">状态未知</span>
+              </span>
               <span class="ov-stat-window" id="ovStatWindow" title="统计窗口口径：当前数字由什么窗口算出；无法确定实时值时不拿窗口均值顶替"></span>
               <a class="link" href="#" data-goto="performance">查看 <span class="arr">→</span></a>
             </div>
-            <div class="ov-phase-line">
-              <span class="ov-phase-label" id="ovPhaseBig">状态未知</span>
-            </div>
-            <div class="stat-grid ov-inference-grid">
-              <div class="stat ov-tps-stat" data-role="prompt">
-                <div class="stat-label">Prompt TPS <span class="info-tip-slot" data-tip="Prompt 处理（输入读入）速率；有输入任务时突出显示。"></span></div>
-                <div class="stat-value mid" id="ovPromptTps">--</div>
-                <div class="stat-sub dim" id="ovPromptTpsSub" hidden></div>
-              </div>
-              <div class="stat ov-tps-stat" data-role="decode">
-                <div class="stat-label">Decode TPS <span class="info-tip-slot" data-tip="生成（输出 Token）速率；生成时突出显示。"></span></div>
-                <div class="stat-value mid" id="ovDecodeTps">--</div>
-                <div class="stat-sub dim" id="ovDecodeTpsSub" hidden></div>
-              </div>
+            <div class="chart-box ov-trend-box" id="ovTpsBox">
+              <div class="chart" id="ovTps" data-chart="ovTps"></div>
+              <div class="chart-empty-overlay"></div>
             </div>
           </div>
           <div class="ov-main-right">
@@ -231,8 +249,9 @@
           </div>
         </div>
 
-        <!-- 主区下方紧凑一行（与主区同 6:4 网格列线）：运行中 / 排队 /
-             上下文已用与上限（条形占比 + hover 精确值）/ 草稿接受率（副标分子/分母） -->
+        <!-- 1.6 阶段四（推理资源）：运行中 / 排队 / KV Cache / 草稿接受率——
+             上下文已用移入上方横向关键指标条；与主区同 6:4 网格列线。
+             KV Cache：llama.cpp 实时 gauge（0~1）；Strata 无来源 → "--"（存在才显示）。 -->
         <div class="card ov-compact-row">
           <div class="stat">
             <div class="stat-label">运行中</div>
@@ -242,11 +261,9 @@
             <div class="stat-label">排队</div>
             <div class="stat-value mid" id="ovRequestsDeferred">--</div>
           </div>
-          <div class="stat ov-ctx-stat">
-            <div class="stat-label">上下文已用 / 上限 <span class="info-tip-slot" data-tip="条形为占比；主值 hover 显示精确 Token 数。"></span></div>
-            <div class="stat-value mid" id="ovCurrentContext">--</div>
-            <div class="ov-ctx-bar" aria-hidden="true"><div class="ov-ctx-bar-fill" id="ovContextBarFill" data-level="low" style="width:0%"></div></div>
-            <div class="stat-sub dim" id="ovCurrentContextSub" hidden></div>
+          <div class="stat">
+            <div class="stat-label">KV Cache <span class="info-tip-slot" data-tip="KV Cache 使用率（llama.cpp 实时 gauge，0~1）；Strata 后端无该指标，显示 --。"></span></div>
+            <div class="stat-value mid" id="ovKvUsage">--</div>
           </div>
           <div class="stat">
             <div class="stat-label">草稿接受率 <span class="info-tip-slot" data-tip="今日累计：接受草稿 Token ÷ 草稿 Token（推测解码 MTP）；副标给出分子/分母。"></span></div>

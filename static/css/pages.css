@@ -437,14 +437,16 @@
 .today-divider {
   height: 1px;
   background: var(--border-subtle);
-  margin: var(--spacing-lg) 0;
+  /* 1.6 阶段四：lg→sm——1366×768 首屏预算（推理资源行入首屏） */
+  margin: var(--spacing-sm) 0;
 }
 .today-breakdown {
   display: grid;
   /* 1.1.4 精修（§9/§24）：3 列优先；容器不够时 auto-fit 收列。
      320px 下每列 ~90px，label 允许换行（不再强制单列）。 */
   grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
-  gap: var(--spacing-lg);
+  /* 1.6 阶段四：lg→md——首屏预算（紧凑方向） */
+  gap: var(--spacing-md);
 }
 .today-breakdown .tb-label {
   font-size: var(--font-size-caption);
@@ -2572,14 +2574,53 @@ details.core-heat[open] summary::before { content: "▾ "; }
    对应项），右 40% = 今日用量。窄屏（内容区 <900px）单栏上下排，见本节末
    @container ovpage。旧 6 列/3 列 + 视口 1700 断点规则随本块移除（1.3.10
    的折行问题由 2 列大单元解决）。 ---- */
+/* ---- 1.6 阶段四：横向关键指标条——Prompt TPS / Decode TPS / 今日 Token
+   总量 / 上下文已用 四格横排（原「推理状态」双速度 + 原紧凑行上下文移入）；
+   data-phase 活动阶段突出与主区同规则（renderOvInference 同步写入）；
+   窄内容区（<900px 容器查询）降为两列。 ---- */
+.ov-metrics-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--spacing-md) var(--spacing-lg);
+  /* 1.6 阶段四：md→sm——1366×768 首屏预算 */
+  padding: var(--spacing-sm) var(--spacing-xl);
+  margin-bottom: var(--section-gap);
+}
+.ov-metrics-strip .stat { min-width: 0; }
+.ov-metrics-strip .stat-value.mid {
+  font-size: var(--font-size-display);
+  line-height: 1.15;
+}
+.ov-metrics-strip[data-phase="prompt"] .ov-tps-stat[data-role="prompt"] .stat-value,
+.ov-metrics-strip[data-phase="decode"] .ov-tps-stat[data-role="decode"] .stat-value {
+  color: var(--accent);
+}
+.ov-metrics-strip[data-phase="prompt"] .ov-tps-stat[data-role="prompt"] .stat-label,
+.ov-metrics-strip[data-phase="decode"] .ov-tps-stat[data-role="decode"] .stat-label {
+  color: var(--accent);
+}
+/* 阶段徽章——「吞吐趋势」面板头内联（第一眼阶段，取代原大标题行） */
+.ov-phase-badge {
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-semibold);
+  color: var(--accent);
+  background: var(--accent-subtle);
+  border-radius: var(--radius-pill);
+  padding: 1px var(--spacing-sm);
+  white-space: nowrap;
+}
+/* 吞吐趋势图容器（左 60% 面板）——首屏预算 200px 图高（1366×768） */
+.ov-trend-box .chart { height: 176px; }
+
 .ov-main-wrap {
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
   margin-bottom: var(--section-gap);
 }
+/* 1.6 阶段四：垂直内边距 lg→md——1366×768 首屏预算（推理资源行入首屏） */
 .ov-main-left,
 .ov-main-right {
-  padding: var(--spacing-lg) var(--spacing-xl);
+  padding: var(--spacing-md) var(--spacing-xl);
   min-width: 0;
 }
 .ov-main-left { border-right: 1px solid var(--border-subtle); }
@@ -2608,38 +2649,16 @@ details.core-heat[open] summary::before { content: "▾ "; }
   text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
 }
-.ov-phase-line { margin-bottom: var(--spacing-md); min-width: 0; }
-.ov-phase-label {
-  font-size: var(--font-size-title, var(--font-size-subtitle));
-  font-weight: var(--font-weight-semibold);
-  color: var(--text-primary);
-  overflow-wrap: anywhere;
-}
-.stat-grid.ov-inference-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-/* 活动阶段突出：data-phase 由 renderOvInference 写入（prompt/decode/idle/unknown） */
-.ov-main-left[data-phase="prompt"] .ov-tps-stat[data-role="prompt"] .stat-value,
-.ov-main-left[data-phase="decode"] .ov-tps-stat[data-role="decode"] .stat-value {
-  color: var(--accent);
-}
-.ov-main-left[data-phase="prompt"] .ov-tps-stat[data-role="prompt"] .stat-label,
-.ov-main-left[data-phase="decode"] .ov-tps-stat[data-role="decode"] .stat-label {
-  color: var(--accent);
-}
 /* 概览主指标字号（规格 28-32px） */
-.ov-inference-grid .stat-value.mid,
 .ov-host-grid .stat-value.mid,
 .ov-integrity-grid .stat-value.mid {
   font-size: var(--font-size-display);
   line-height: 1.15;
 }
-.ov-inference-grid .stat,
 .ov-host-grid .stat,
 .ov-integrity-grid .stat {
   min-height: 64px;
 }
-.ov-inference-grid .stat-value,
 .ov-host-grid .stat-value,
 .ov-integrity-grid .stat-value {
   /* 1.3.9 审计：28px 主指标 nowrap 在 6 列/3 列网格下溢出单元（实测 stat sw208 vs cw127，
@@ -2857,6 +2876,7 @@ details.core-heat[open] summary::before { content: "▾ "; }
     border-bottom: 1px solid var(--border-subtle);
   }
   .ov-compact-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ov-metrics-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 
