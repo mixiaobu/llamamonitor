@@ -1,0 +1,567 @@
+{
+ "shots": [
+  {
+   "name": "seed_overview_1366x768_z100",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 768,
+    "compact_bottom": 742,
+    "first_screen": true,
+    "phase": "空闲",
+    "today": "1.31B",
+    "compute": "414.4M",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "state": "就绪"
+   }
+  },
+  {
+   "name": "seed_overview_1600x900_z100",
+   "physical": "1600x900@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 900,
+    "compact_bottom": 672,
+    "first_screen": true,
+    "phase": "空闲",
+    "today": "1.31B",
+    "compute": "414.4M",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "state": "就绪"
+   }
+  },
+  {
+   "name": "seed_overview_1920x1080_z100",
+   "physical": "1920x1080@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 1080,
+    "compact_bottom": 672,
+    "first_screen": true,
+    "phase": "空闲",
+    "today": "1.31B",
+    "compute": "414.4M",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "state": "就绪"
+   }
+  },
+  {
+   "name": "seed_overview_2560x1440_z100",
+   "physical": "2560x1440@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 1440,
+    "compact_bottom": 672,
+    "first_screen": true,
+    "phase": "空闲",
+    "today": "1.31B",
+    "compute": "414.4M",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "state": "就绪"
+   }
+  },
+  {
+   "name": "seed_overview_1366x768_z125",
+   "physical": "1366x768@125%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 614,
+    "compact_bottom": 742,
+    "first_screen": false,
+    "phase": "空闲",
+    "today": "1.31B",
+    "compute": "414.4M",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "state": "就绪"
+   }
+  },
+  {
+   "name": "seed_overview_1920x1080_z125",
+   "physical": "1920x1080@125%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 864,
+    "compact_bottom": 726,
+    "first_screen": true,
+    "phase": "空闲",
+    "today": "1.31B",
+    "compute": "414.4M",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "state": "就绪"
+   }
+  },
+  {
+   "name": "seed_overview_1366x768_z150",
+   "physical": "1366x768@150%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 512,
+    "compact_bottom": 1083,
+    "first_screen": false,
+    "phase": "空闲",
+    "today": "1.31B",
+    "compute": "414.4M",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "state": "就绪"
+   }
+  },
+  {
+   "name": "seed_overview_1920x1080_z150",
+   "physical": "1920x1080@150%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 720,
+    "compact_bottom": 742,
+    "first_screen": false,
+    "phase": "空闲",
+    "today": "1.31B",
+    "compute": "414.4M",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "state": "就绪"
+   }
+  },
+  {
+   "name": "seed_overview_1920x1080_light",
+   "physical": "1920x1080@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 1080,
+    "compact_bottom": 672,
+    "first_screen": true,
+    "phase": "空闲",
+    "today": "1.31B",
+    "compute": "414.4M",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "state": "就绪"
+   }
+  },
+  {
+   "name": "seed_performance_1366x768_z100",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "tps_canvas": true,
+    "grid": 2,
+    "series": 2,
+    "y_names": [
+     "Prompt tok/s",
+     "Decode tok/s"
+    ]
+   }
+  },
+  {
+   "name": "seed_performance_1600x900_z100",
+   "physical": "1600x900@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "tps_canvas": true,
+    "grid": 2,
+    "series": 2,
+    "y_names": [
+     "Prompt tok/s",
+     "Decode tok/s"
+    ]
+   }
+  },
+  {
+   "name": "seed_performance_1920x1080_z100",
+   "physical": "1920x1080@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "tps_canvas": true,
+    "grid": 2,
+    "series": 2,
+    "y_names": [
+     "Prompt tok/s",
+     "Decode tok/s"
+    ]
+   }
+  },
+  {
+   "name": "seed_performance_2560x1440_z100",
+   "physical": "2560x1440@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "tps_canvas": true,
+    "grid": 2,
+    "series": 2,
+    "y_names": [
+     "Prompt tok/s",
+     "Decode tok/s"
+    ]
+   }
+  },
+  {
+   "name": "seed_performance_1366x768_z125",
+   "physical": "1366x768@125%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "tps_canvas": true,
+    "grid": 2,
+    "series": 2,
+    "y_names": [
+     "Prompt tok/s",
+     "Decode tok/s"
+    ]
+   }
+  },
+  {
+   "name": "seed_performance_1920x1080_z125",
+   "physical": "1920x1080@125%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "tps_canvas": true,
+    "grid": 2,
+    "series": 2,
+    "y_names": [
+     "Prompt tok/s",
+     "Decode tok/s"
+    ]
+   }
+  },
+  {
+   "name": "seed_performance_1366x768_z150",
+   "physical": "1366x768@150%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "tps_canvas": true,
+    "grid": 2,
+    "series": 2,
+    "y_names": [
+     "Prompt tok/s",
+     "Decode tok/s"
+    ]
+   }
+  },
+  {
+   "name": "seed_performance_1920x1080_z150",
+   "physical": "1920x1080@150%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "tps_canvas": true,
+    "grid": 2,
+    "series": 2,
+    "y_names": [
+     "Prompt tok/s",
+     "Decode tok/s"
+    ]
+   }
+  },
+  {
+   "name": "seed_performance_1920x1080_light",
+   "physical": "1920x1080@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "tps_canvas": true,
+    "grid": 2,
+    "series": 2,
+    "y_names": [
+     "Prompt tok/s",
+     "Decode tok/s"
+    ]
+   }
+  },
+  {
+   "name": "seed_analysis_1366x768_z100",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 4,
+    "band_summary": "配置阶段 4 个 · 切换 3 次 · 模式 A→B→A→C",
+    "delta_better": 3,
+    "delta_worse": 7,
+    "delta_flat": 1,
+    "req_rows": 200,
+    "stats_cells": 6
+   }
+  },
+  {
+   "name": "seed_analysis_1600x900_z100",
+   "physical": "1600x900@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 4,
+    "band_summary": "配置阶段 4 个 · 切换 3 次 · 模式 A→B→A→C",
+    "delta_better": 3,
+    "delta_worse": 7,
+    "delta_flat": 1,
+    "req_rows": 200,
+    "stats_cells": 6
+   }
+  },
+  {
+   "name": "seed_analysis_1920x1080_z100",
+   "physical": "1920x1080@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 4,
+    "band_summary": "配置阶段 4 个 · 切换 3 次 · 模式 A→B→A→C",
+    "delta_better": 3,
+    "delta_worse": 7,
+    "delta_flat": 1,
+    "req_rows": 200,
+    "stats_cells": 6
+   }
+  },
+  {
+   "name": "seed_analysis_2560x1440_z100",
+   "physical": "2560x1440@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 4,
+    "band_summary": "配置阶段 4 个 · 切换 3 次 · 模式 A→B→A→C",
+    "delta_better": 3,
+    "delta_worse": 7,
+    "delta_flat": 1,
+    "req_rows": 200,
+    "stats_cells": 6
+   }
+  },
+  {
+   "name": "seed_analysis_1366x768_z125",
+   "physical": "1366x768@125%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 4,
+    "band_summary": "配置阶段 4 个 · 切换 3 次 · 模式 A→B→A→C",
+    "delta_better": 3,
+    "delta_worse": 7,
+    "delta_flat": 1,
+    "req_rows": 200,
+    "stats_cells": 6
+   }
+  },
+  {
+   "name": "seed_analysis_1920x1080_z125",
+   "physical": "1920x1080@125%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 4,
+    "band_summary": "配置阶段 4 个 · 切换 3 次 · 模式 A→B→A→C",
+    "delta_better": 3,
+    "delta_worse": 7,
+    "delta_flat": 1,
+    "req_rows": 200,
+    "stats_cells": 6
+   }
+  },
+  {
+   "name": "seed_analysis_1366x768_z150",
+   "physical": "1366x768@150%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 4,
+    "band_summary": "配置阶段 4 个 · 切换 3 次 · 模式 A→B→A→C",
+    "delta_better": 3,
+    "delta_worse": 7,
+    "delta_flat": 1,
+    "req_rows": 200,
+    "stats_cells": 6
+   }
+  },
+  {
+   "name": "seed_analysis_1920x1080_z150",
+   "physical": "1920x1080@150%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 4,
+    "band_summary": "配置阶段 4 个 · 切换 3 次 · 模式 A→B→A→C",
+    "delta_better": 3,
+    "delta_worse": 7,
+    "delta_flat": 1,
+    "req_rows": 200,
+    "stats_cells": 6
+   }
+  },
+  {
+   "name": "seed_analysis_1920x1080_light",
+   "physical": "1920x1080@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 4,
+    "band_summary": "配置阶段 4 个 · 切换 3 次 · 模式 A→B→A→C",
+    "delta_better": 3,
+    "delta_worse": 7,
+    "delta_flat": 1,
+    "req_rows": 200,
+    "stats_cells": 6
+   }
+  },
+  {
+   "name": "seed_analysis_timeline_1920x1080_z100",
+   "physical": "1920x1080@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 4,
+    "band_summary": "配置阶段 4 个 · 切换 3 次 · 模式 A→B→A→C",
+    "delta_better": 3,
+    "delta_worse": 7,
+    "delta_flat": 1,
+    "req_rows": 200,
+    "stats_cells": 6
+   }
+  },
+  {
+   "name": "seed_analysis_requests_1920x1080_z100",
+   "physical": "1920x1080@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 4,
+    "band_summary": "配置阶段 4 个 · 切换 3 次 · 模式 A→B→A→C",
+    "delta_better": 3,
+    "delta_worse": 7,
+    "delta_flat": 1,
+    "req_rows": 200,
+    "stats_cells": 6
+   }
+  },
+  {
+   "name": "seed_analysis_report_1920x1080_z100",
+   "physical": "1920x1080@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 4,
+    "band_summary": "配置阶段 4 个 · 切换 3 次 · 模式 A→B→A→C",
+    "delta_better": 3,
+    "delta_worse": 7,
+    "delta_flat": 1,
+    "req_rows": 200,
+    "stats_cells": 6
+   }
+  },
+  {
+   "name": "seed_usage_1920x1080_z100",
+   "physical": "1920x1080@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 3,
+    "body_len": 594
+   }
+  },
+  {
+   "name": "seed_system_1920x1080_z100",
+   "physical": "1920x1080@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 3,
+    "body_len": 1823
+   }
+  },
+  {
+   "name": "seed_gpu_1920x1080_z100",
+   "physical": "1920x1080@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 6,
+    "body_len": 1447
+   }
+  },
+  {
+   "name": "seed_history_1920x1080_z100",
+   "physical": "1920x1080@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 6,
+    "body_len": 3157
+   }
+  },
+  {
+   "name": "seed_settings_1920x1080_z100",
+   "physical": "1920x1080@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 6,
+    "body_len": 576
+   }
+  },
+  {
+   "name": "seed_about_1920x1080_z100",
+   "physical": "1920x1080@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 6,
+    "body_len": 206
+   }
+  },
+  {
+   "name": "live_overview_generating_1366x768_z100",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 768,
+    "compact_bottom": 742,
+    "first_screen": true,
+    "phase": "处理 Prompt",
+    "today": "133.54M",
+    "compute": "6.48M",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "state": "推理中"
+   }
+  },
+  {
+   "name": "live_performance_generating_1366x768_z100",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "tps_canvas": true,
+    "grid": 2,
+    "series": 2,
+    "y_names": [
+     "Prompt tok/s",
+     "Decode tok/s"
+    ]
+   }
+  },
+  {
+   "name": "offline_overview_1366x768_z100",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 768,
+    "compact_bottom": 656,
+    "first_screen": true,
+    "phase": "状态未知",
+    "today": "1.3B",
+    "compute": "414.4M",
+    "model": "",
+    "state": "不可用"
+   }
+  },
+  {
+   "name": "offline_usage_1366x768_z100",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 0,
+    "body_len": 593
+   }
+  },
+  {
+   "name": "nohist_overview_1366x768_z100",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 768,
+    "compact_bottom": 742,
+    "first_screen": true,
+    "phase": "空闲",
+    "today": "9.04M",
+    "compute": "117.73K",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "state": "就绪"
+   }
+  },
+  {
+   "name": "nohist_usage_1366x768_z100",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 2,
+    "body_len": 600
+   }
+  }
+ ],
+ "notes": [
+  "inference request finished"
+ ]
+}

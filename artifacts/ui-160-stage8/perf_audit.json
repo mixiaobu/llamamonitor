@@ -1,0 +1,90 @@
+{
+ "overview": {
+  "label": "概览",
+  "render": {
+   "charts": 1,
+   "dom_nodes": 2353,
+   "heap_mb": 7,
+   "paints": [
+    {
+     "name": "first-paint",
+     "start": 352
+    },
+    {
+     "name": "first-contentful-paint",
+     "start": 352
+    }
+   ]
+  },
+  "idle_requests_30s": {
+   "GET /api/data/quality": 15,
+   "GET /api/health": 15,
+   "GET /api/system/status": 14,
+   "GET /api/status": 14,
+   "GET /api/runtime": 14,
+   "GET /api/overview": 14,
+   "GET /api/summary": 14,
+   "GET /api/throughput": 2,
+   "GET /api/update/status": 1
+  },
+  "idle_total": 103
+ },
+ "performance": {
+  "label": "性能",
+  "render": {
+   "charts": 4,
+   "dom_nodes": 2527,
+   "heap_mb": 10,
+   "paints": [
+    {
+     "name": "first-paint",
+     "start": 352
+    },
+    {
+     "name": "first-contentful-paint",
+     "start": 352
+    }
+   ]
+  },
+  "idle_requests_30s": {
+   "GET /api/realtime": 28,
+   "GET /api/status": 15,
+   "GET /api/runtime": 15,
+   "GET /api/strata/live": 28,
+   "GET /api/throughput": 14,
+   "GET /api/update/status": 1,
+   "GET /api/strata/latency": 1,
+   "GET /api/strata/hardware-trend": 1
+  },
+  "idle_total": 103
+ },
+ "perf": {
+  "label": "分析",
+  "render": {
+   "charts": 4,
+   "dom_nodes": 4858,
+   "heap_mb": 11,
+   "paints": [
+    {
+     "name": "first-paint",
+     "start": 352
+    },
+    {
+     "name": "first-contentful-paint",
+     "start": 352
+    }
+   ]
+  },
+  "idle_requests_30s": {
+   "GET /api/status": 15,
+   "GET /api/runtime": 15,
+   "GET /api/perf/configs": 2,
+   "GET /api/perf/requests": 2,
+   "GET /api/perf/stats": 2,
+   "GET /api/strata/hardware-trend": 2,
+   "GET /api/perf/config-events": 2,
+   "GET /api/update/status": 1
+  },
+  "idle_total": 41
+ }
+}

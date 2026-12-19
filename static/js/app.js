@@ -3228,7 +3228,7 @@
       .catch(function (e) { console.warn("throughput failed:", e.message || e); });
   }
 
-  /* 1.6 阶段四（概览吞吐趋势）：最近 60 分钟 Prompt/Decode TPS 时序。
+  /* 1.6 阶段四（概览吞吐趋势）：滚动窗口 Prompt/Decode TPS 时序（窗口随吞吐端点）。
      复用性能页 renderTpsChart 与 /api/throughput 端点（同一样本源）；
      独立 15s 低频轮询（仅概览页）——图表数据只随采集节拍变化。 */
   function refreshOvThroughput() {
