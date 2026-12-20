@@ -2976,9 +2976,20 @@ details.core-heat[open] summary::before { content: "▾ "; }
   .ov-metrics-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+/* ---- 1.6 阶段六：窄屏面板头折行——「吞吐趋势」标题在 390×844 实测被
+   5/15/60 分钟 seg 按钮挤成逐字竖排（标题宽被压到单字、引擎实时速率被
+   截断）。允许头内折行：标题保持单行不压缩，窗口口径说明独占一行可
+   省略；seg 与查看链接自然落到下一行。仅影响 .ov-stat-window 所在的
+   吞吐趋势面板头（该类仅此处使用）。 ---- */
+@container ovpage (max-width: 560px) {
+  .ov-panel-head { flex-wrap: wrap; row-gap: var(--spacing-sm); }
+  .ov-panel-title { white-space: nowrap; flex-shrink: 0; }
+  .ov-stat-window { flex-basis: 100%; margin-right: 0; }
+}
+
 
 /* ============================================================
- Round-7 设置/关于精修
+   Round-7 设置/关于精修
  ============================================================ */
 
 /* 生效方式 Badge（§8：需重启 = 小型标记；1.5.0 阶段二：热生效字段 = 绿色「即时生效」） */

@@ -1,0 +1,256 @@
+{
+ "shots": [
+  {
+   "name": "fix2_s06_nohist_analysis_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 1366,
+    "body_bg": "rgba(32, 33, 36, 0.96)",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_s06_nohist_usage_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 1366,
+    "body_bg": "rgba(32, 33, 36, 0.96)",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_s04_concurrent_performance_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 1366,
+    "body_bg": "rgba(32, 33, 36, 0.96)",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_s04_concurrent_overview_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 1366,
+    "body_bg": "rgba(32, 33, 36, 0.96)",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_s09_singleprompt_performance_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 1366,
+    "body_bg": "rgba(32, 33, 36, 0.96)",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_mob390_overview_dark",
+   "physical": "390x844@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 390,
+    "body_bg": "rgba(32, 33, 36, 0.96)",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_mob390_performance_dark",
+   "physical": "390x844@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 390,
+    "body_bg": "rgba(32, 33, 36, 0.96)",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_mob390_perf_dark",
+   "physical": "390x844@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 390,
+    "body_bg": "rgba(32, 33, 36, 0.96)",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_mob390_usage_dark",
+   "physical": "390x844@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 390,
+    "body_bg": "rgba(32, 33, 36, 0.96)",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_mob390_overview_light",
+   "physical": "390x844@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 390,
+    "body_bg": "rgb(244, 244, 244)",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_mob390_performance_light",
+   "physical": "390x844@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 390,
+    "body_bg": "rgb(244, 244, 244)",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_mob390_perf_light",
+   "physical": "390x844@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 390,
+    "body_bg": "rgb(244, 244, 244)",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_mob390_usage_light",
+   "physical": "390x844@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 390,
+    "body_bg": "rgb(244, 244, 244)",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_light_zoom125_overview",
+   "physical": "1366x768@125%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 1093,
+    "body_bg": "rgb(244, 244, 244)",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_light_zoom125_perf",
+   "physical": "1366x768@125%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 1093,
+    "body_bg": "rgb(244, 244, 244)",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_light_zoom150_overview",
+   "physical": "1366x768@150%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 911,
+    "body_bg": "rgb(244, 244, 244)",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_light_zoom150_perf",
+   "physical": "1366x768@150%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 911,
+    "body_bg": "rgb(244, 244, 244)",
+    "body_font": "14px"
+   }
+  }
+ ],
+ "states": [
+  {
+   "state": "s06_nohist_empty",
+   "expect": "rows=0 + 空态提示",
+   "actual": {
+    "rows": 0,
+    "hint": "暂无请求历史——请求完成后约 2s 内落库（保留期见 perf.retention_days）。"
+   },
+   "pass": true
+  },
+  {
+   "state": "s04_concurrent",
+   "expect": "perfProcessing ≥1（4 路并发，修复后 telemetry 优先）",
+   "actual": {
+    "proc": "1",
+    "queued": "3",
+    "phase": "处理 Prompt"
+   },
+   "pass": true
+  },
+  {
+   "state": "s04_overview",
+   "expect": "概览运行中 ≥1（与性能页同源）",
+   "actual": "\n            运行中\n            1\n          ",
+   "pass": true
+  },
+  {
+   "state": "s09_singleprompt",
+   "expect": "Prompt 系列非空点>0 且 Decode 系列含 null 缺口",
+   "actual": {
+    "series": [
+     {
+      "name": "Prompt TPS",
+      "type": "line",
+      "len": 308,
+      "nn": 25,
+      "has_null_gap": true,
+      "showSymbol": false
+     },
+     {
+      "name": "Decode TPS",
+      "type": "line",
+      "len": 308,
+      "nn": 201,
+      "has_null_gap": true,
+      "showSymbol": false
+     },
+     {
+      "name": "Prompt TPS",
+      "type": "scatter",
+      "len": 17,
+      "nn": 17,
+      "has_null_gap": false,
+      "showSymbol": null
+     },
+     {
+      "name": "Decode TPS",
+      "type": "scatter",
+      "len": 1,
+      "nn": 1,
+      "has_null_gap": false,
+      "showSymbol": null
+     }
+    ],
+    "prompt_nn": 42,
+    "decode_has_gap": true,
+    "prompt_all_sparse": true
+   },
+   "pass": true
+  }
+ ],
+ "notes": [
+  "fake strata upstream: http://127.0.0.1:53998",
+  "kill port 8915 pids=['36192']",
+  "8915b server pid=66972",
+  "8915b health: OK online=True",
+  "fire conc0 finished",
+  "fire conc1 finished",
+  "fire conc3 finished",
+  "fire conc2 finished",
+  "fire single-prompt finished"
+ ]
+}

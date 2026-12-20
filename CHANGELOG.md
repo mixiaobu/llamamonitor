@@ -517,7 +517,49 @@ DOM 2385–4934 / heap 10–14MB / FCP 196ms / 空闲 41–101 请求/30s（与�
 **测试与验证**：test_daily_registration_pages 契约更新（pages usage
 单页 + histAggAt 节流断言）；check_frontend 21/21、check_backend OK、
 node --check 0；审计产物 artifacts/ui-160-stage5/poll_{before2,after3,
-before3}.json。
+   before3}.json。
+
+### 终轮精修与验收（最终精修六阶段任务书 · 阶段六，2026-12-20）
+
+> 阶段六：全矩阵终轮验收（四分辨率 1366×768/1600×900/1920×1080/390×844
+> × 缩放 100/125/150% × 深/浅 × 12 状态矩阵，截图前断言真实 activity
+> 状态）+ 验收暴露缺陷全修。四轮截图：首轮 46 镜 → 修正轮状态重拍 →
+> 修正轮 2 共 17 镜 → 移动重拍 8 镜；证据 artifacts/ui-160-final-polish/。
+
+- **采集链口径修复（strata_collector.py）**：提取 `_request_counts()`
+  helper——采样路径与 `_online_snapshot` 共用「Telemetry work.active/
+  queued 优先（TELEMETRY_FRESH_TTL 新鲜度判定）、live.running/waiting
+  回退」；此前快照只读 live、与采样路径分叉，生成期间 /api/runtime、
+  /api/overview 与性能页 KPI 读到过期 0（s04 实测：Strata 1 active+3
+  queued 而 perfProcessing=0）。新增 RequestCountsConsistencyTests
+  3 用例（telemetry 优先/过期回退/快照端到端一致）。
+- **移动面板头折行（pages.css）**：`@container ovpage (max-width:560px)`
+ ——「吞吐趋势」标题在 390×844 实测被 5/15/60 分钟 seg 按钮挤成逐字
+ 竖排（标题宽被压至单字、引擎实时速率被截断）；现头内允许折行、标题
+ 单行不压缩（实测 112×23）、窗口口径说明独占一行、seg 与查看链接落
+ 下一行。仅影响使用 .ov-panel-title/.ov-stat-window 的吞吐趋势面板头。
+- **验收矩阵结果**：12 状态全达标——s01 空闲（重试 3 次+断言与截图间
+  无漂移）/s02 80K 大 prompt「处理 Prompt」两页/s03 2500tok 真「生成
+  中」/s04 4 路并发 perfProcessing=1+排队 3（采集链修复后端到端验证；
+  概览 ovProcStat 同源一致）/s06 FakeStrataServer 随机端口假上游+全新
+  空库 rows=0「暂无请求历史」空态（隔离 9091 历史回填污染）/s07
+  #perfConfigs 111 字符长模型名截断显示/s08 3 卡/s09 series 级读取：
+  Prompt 孤立点 scatter 17/17 全非空+line 25/308 稀疏、Decode line
+  201/308 含 null 缺口（修 nnCount 循环覆盖统计 bug）/s10 统计条 2281
+  样本/s11 时间线 A→B→A/s12 自定义区间。横向溢出 0（全部镜组）；
+  body 字号 14px 无缩小；浅色×125%/150% 与移动 390×844×4 页×深/浅
+  全过（标题几何审计 single_line=true）。
+- **服务器基座修正**：四服务器显式 `LLAMAMONITOR_CONFIG=_live_test\cfg_*.json`
+  （web.port 8912/8913/8914/8915）+ `--db` 显式库文件（cfg 内
+  database.path 与实际库脱节、旧实例端口/DB 来源不可考，改显式声明）；
+  8915 以假上游 cfg_nohist2.json+empty160b.db 隔离历史回填。
+
+**测试与验证**：全量回归 **1116/1116 OK**（942s；基线 1113+新增 3）；
+strata 全家 187 OK；check_backend 8/8、check_frontend 21/21、
+verify_intervals 5/5、node --check 0；ui_audit（8912）全 PASS
+（桌面 9 页+mobile 360x740/390x844/414x896/430x932+tablet 768x1024/
+820x1180 共 68 镜，page-fails 0、console-errors 0）；
+截图审计 audit_final_polish{,_fix,_fix2}.json + audit_mobile_recheck.json。
 
 ## [1.5.1] - 2026-12-18（验收进行中，暂未打 tag/发布）
 

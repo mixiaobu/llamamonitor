@@ -1,0 +1,89 @@
+{
+ "shots": [
+  {
+   "name": "fix2_mob390_overview_dark",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 390,
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_mob390_performance_dark",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 390,
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_mob390_perf_dark",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 390,
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_mob390_usage_dark",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 390,
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_mob390_overview_light",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 390,
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_mob390_performance_light",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 390,
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_mob390_perf_light",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 390,
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "fix2_mob390_usage_light",
+   "audit": {
+    "doc_overflow_x": 0,
+    "css_width": 390,
+    "body_font": "14px"
+   }
+  }
+ ],
+ "title_checks": [
+  {
+   "theme": "dark",
+   "title": {
+    "w": 112,
+    "h": 23,
+    "text": "吞吐趋势\n       "
+   },
+   "single_line": true
+  },
+  {
+   "theme": "light",
+   "title": {
+    "w": 112,
+    "h": 23,
+    "text": "吞吐趋势\n       "
+   },
+   "single_line": true
+  }
+ ],
+ "notes": []
+}

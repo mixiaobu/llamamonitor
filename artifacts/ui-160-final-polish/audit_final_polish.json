@@ -1,0 +1,658 @@
+{
+ "shots": [
+  {
+   "name": "s01_idle_overview_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 768,
+    "first_screen": true,
+    "phase": "生成中",
+    "state": "推理中",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "s02_reading_performance_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "tps_canvas": true,
+    "grid": 2,
+    "series": 4,
+    "prompt_points": 225,
+    "decode_points": 11,
+    "stPhase": "处理 Prompt",
+    "empty_hint": "",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "s02_reading_overview_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 768,
+    "first_screen": true,
+    "phase": "生成中",
+    "state": "推理中",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "s03_generating_performance_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "tps_canvas": true,
+    "grid": 2,
+    "series": 4,
+    "prompt_points": 227,
+    "decode_points": 14,
+    "stPhase": "思考中",
+    "empty_hint": "",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "s03_generating_overview_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 768,
+    "first_screen": true,
+    "phase": "空闲",
+    "state": "就绪",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "s04_concurrent_performance_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "tps_canvas": true,
+    "grid": 2,
+    "series": 4,
+    "prompt_points": 227,
+    "decode_points": 13,
+    "stPhase": "思考中",
+    "empty_hint": "",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "s04_concurrent_overview_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 768,
+    "first_screen": true,
+    "phase": "空闲",
+    "state": "推理中",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "s05_offline_overview_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 768,
+    "first_screen": true,
+    "phase": "状态未知",
+    "state": "不可用",
+    "model": "",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "s05_offline_usage_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 0,
+    "body_len": 599,
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "s06_nohist_analysis_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 2,
+    "req_rows": 200,
+    "stats_cells": 7,
+    "model_cells": "",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "s06_nohist_usage_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 2,
+    "body_len": 650,
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "s07_longname_analysis_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 5,
+    "req_rows": 200,
+    "stats_cells": 6,
+    "model_cells": "",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "s08_multigpu_gpu_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 6,
+    "body_len": 1418,
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "s08_multigpu_overview_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 768,
+    "first_screen": true,
+    "phase": "空闲",
+    "state": "就绪",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "s09_singleprompt_performance_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "tps_canvas": true,
+    "grid": 2,
+    "series": 4,
+    "prompt_points": 221,
+    "decode_points": 15,
+    "stPhase": "处理 Prompt",
+    "empty_hint": "",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "s10_1000req_analysis_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 5,
+    "req_rows": 200,
+    "stats_cells": 6,
+    "model_cells": "",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "s11_abA_analysis_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 5,
+    "req_rows": 200,
+    "stats_cells": 6,
+    "model_cells": "",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "s12_hist_customrange_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 6,
+    "body_len": 3222,
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "res_overview_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 768,
+    "first_screen": true,
+    "phase": "生成中",
+    "state": "推理中",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "res_overview_1600x900",
+   "physical": "1600x900@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 900,
+    "first_screen": true,
+    "phase": "生成中",
+    "state": "推理中",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "res_overview_1920x1080",
+   "physical": "1920x1080@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 1080,
+    "first_screen": true,
+    "phase": "空闲",
+    "state": "就绪",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "res_overview_2560x1440",
+   "physical": "2560x1440@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 1440,
+    "first_screen": true,
+    "phase": "空闲",
+    "state": "就绪",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "res_analysis_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 5,
+    "req_rows": 200,
+    "stats_cells": 6,
+    "model_cells": "",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "res_analysis_1600x900",
+   "physical": "1600x900@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 5,
+    "req_rows": 200,
+    "stats_cells": 6,
+    "model_cells": "",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "res_analysis_1920x1080",
+   "physical": "1920x1080@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 5,
+    "req_rows": 200,
+    "stats_cells": 6,
+    "model_cells": "",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "res_analysis_2560x1440",
+   "physical": "2560x1440@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 5,
+    "req_rows": 200,
+    "stats_cells": 6,
+    "model_cells": "",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "res_usage_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 3,
+    "body_len": 650,
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "res_usage_1600x900",
+   "physical": "1600x900@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 3,
+    "body_len": 650,
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "res_usage_1920x1080",
+   "physical": "1920x1080@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 3,
+    "body_len": 650,
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "res_usage_2560x1440",
+   "physical": "2560x1440@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 3,
+    "body_len": 650,
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "light_overview_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 768,
+    "first_screen": true,
+    "phase": "生成中",
+    "state": "推理中",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "light_performance_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "tps_canvas": true,
+    "grid": 2,
+    "series": 4,
+    "prompt_points": 220,
+    "decode_points": 15,
+    "stPhase": "思考中",
+    "empty_hint": "",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "light_perf_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 5,
+    "req_rows": 200,
+    "stats_cells": 6,
+    "model_cells": "",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "light_usage_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 3,
+    "body_len": 650,
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "light_gpu_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 6,
+    "body_len": 1420,
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "light_system_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 6,
+    "body_len": 1890,
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "light_history_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 6,
+    "body_len": 3135,
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "light_settings_1366x768",
+   "physical": "1366x768@100%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "gpu_rows": 6,
+    "body_len": 576,
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "zoom125_overview_1366x768",
+   "physical": "1366x768@125%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 614,
+    "first_screen": false,
+    "phase": "空闲",
+    "state": "就绪",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "zoom125_overview_1920x1080",
+   "physical": "1920x1080@125%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 864,
+    "first_screen": true,
+    "phase": "处理 Prompt",
+    "state": "推理中",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "zoom125_analysis_1366x768",
+   "physical": "1366x768@125%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 5,
+    "req_rows": 200,
+    "stats_cells": 6,
+    "model_cells": "",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "zoom125_analysis_1920x1080",
+   "physical": "1920x1080@125%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 5,
+    "req_rows": 200,
+    "stats_cells": 6,
+    "model_cells": "",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "zoom150_overview_1366x768",
+   "physical": "1366x768@150%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 512,
+    "first_screen": false,
+    "phase": "空闲",
+    "state": "就绪",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "zoom150_overview_1920x1080",
+   "physical": "1920x1080@150%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "inner_h": 720,
+    "first_screen": false,
+    "phase": "处理 Prompt",
+    "state": "推理中",
+    "model": "qwen4-35b-a3b-ud-q8_k_xl",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "zoom150_analysis_1366x768",
+   "physical": "1366x768@150%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 5,
+    "req_rows": 200,
+    "stats_cells": 6,
+    "model_cells": "",
+    "body_font": "14px"
+   }
+  },
+  {
+   "name": "zoom150_analysis_1920x1080",
+   "physical": "1920x1080@150%",
+   "audit": {
+    "doc_overflow_x": 0,
+    "band_segs": 5,
+    "req_rows": 200,
+    "stats_cells": 6,
+    "model_cells": "",
+    "body_font": "14px"
+   }
+  }
+ ],
+ "states": [
+  {
+   "state": "idle_prelude",
+   "expect": "空闲（截图前置）",
+   "actual": "空闲"
+  },
+  {
+   "state": "s01_idle",
+   "expect": "空闲",
+   "actual": "处理 Prompt"
+  },
+  {
+   "state": "s02_reading",
+   "expect": "处理 Prompt",
+   "actual": "处理 Prompt"
+  },
+  {
+   "state": "s03_generating",
+   "expect": "生成中",
+   "actual": "思考中"
+  },
+  {
+   "state": "s04_concurrent",
+   "expect": "≥2 路并发",
+   "actual": "0"
+  },
+  {
+   "state": "s05_offline",
+   "expect": "服务器不可用/离线",
+   "actual": "不可用"
+  },
+  {
+   "state": "s06_nohist",
+   "expect": "0 行 + 空态提示",
+   "actual": {
+    "rows": 200,
+    "empty_text": "加载中"
+   }
+  },
+  {
+   "state": "s07_longname",
+   "expect": "截断/省略且行高正常",
+   "actual": ""
+  },
+  {
+   "state": "s08_multigpu",
+   "expect": "≥2（种子 V100-B + 实机卡）",
+   "actual": 3
+  },
+  {
+   "state": "s09_singleprompt",
+   "expect": "≤2（孤立 Prompt 样本）",
+   "actual": {
+    "prompt_points": 220,
+    "decode_points": 15
+   }
+  },
+  {
+   "state": "s10_1000req",
+   "expect": "≥1000（种子 1636）",
+   "actual": {
+    "rows": 200,
+    "strip": "当前范围近 7 天样本数2,281配置数4Decode 中位110.9 tok/s首 Token P9516.33 s草稿接受率65.5%"
+   }
+  },
+  {
+   "state": "s11_abA",
+   "expect": "≥2 段（A→B→A 三档案）",
+   "actual": {
+    "band_segs": 5,
+    "labels": [
+     "?",
+     "A",
+     "B",
+     "A",
+     "C"
+    ],
+    "summary": "配置阶段 5 个 · 切换 4 次 · 模式 ?→A→B→A→C"
+   }
+  },
+  {
+   "state": "s12_hist_custom",
+   "expect": "显示 昨天~今天 自定义区间",
+   "actual": {
+    "summary": "筛选范围：2026-12-19 ~ 2026-12-20 · 受影响时长 2 天（2026-12-19 ~ 2026-12-20）",
+    "label": "自定义"
+   }
+  }
+ ],
+ "notes": [
+  "fire reading finished",
+  "fire generating finished",
+  "fire conc0 finished",
+  "fire conc1 finished",
+  "fire conc3 finished",
+  "fire conc2 finished",
+  "fire single-prompt finished"
+ ]
+}

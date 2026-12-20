@@ -2363,18 +2363,10 @@ class StrataCollector:
 
         # 1.3.6（§8/§24）：处理中/等待请求数首选 Telemetry work 计数
         #（新版 /metrics live 可能缺少 running/waiting——不得补 0 误判）
-        _tele_fresh = (
-            self._telemetry_received_mono is not None
-            and (self.clock.monotonic() - self._telemetry_received_mono)
-            <= TELEMETRY_FRESH_TTL
-        )
-        _work = ((self._telemetry or {}).get("work") or {}) if _tele_fresh else {}
-        _processing = (_work.get("active") if _tele_fresh else None)
-        if _processing is None:
-            _processing = (self.live or {}).get("running")
-        _deferred = (_work.get("queued") if _tele_fresh else None)
-        if _deferred is None:
-            _deferred = (self.live or {}).get("waiting")
+        # 1.6 阶段六：提取 _request_counts()，与 _online_snapshot 共用同一
+        # 口径（此前快照只读 live running/waiting，与采样路径分叉，导致
+        # /api/runtime、/api/overview 与性能页 KPI 在生成期间读到过期的 0）。
+        _processing, _deferred = self._request_counts()
 
         live_row = {
             "timestamp": int(now),
@@ -2436,12 +2428,32 @@ class StrataCollector:
             "strata": self._strata_block(),
         }
 
+    def _request_counts(self) -> tuple:
+        """1.6 阶段六：处理中/等待请求数统一来源——首选 Telemetry work
+        计数（新版 /metrics live 可能缺少 running/waiting——不得补 0 误判），
+        回退 live running/waiting。live_row 与 _online_snapshot 共用，保证
+        /api/runtime、/api/overview 与 live_samples 三口径一致。"""
+        tele_fresh = (
+            self._telemetry_received_mono is not None
+            and (self.clock.monotonic() - self._telemetry_received_mono)
+            <= TELEMETRY_FRESH_TTL
+        )
+        work = ((self._telemetry or {}).get("work") or {}) if tele_fresh else {}
+        processing = work.get("active") if tele_fresh else None
+        if processing is None:
+            processing = (self.live or {}).get("running")
+        deferred = work.get("queued") if tele_fresh else None
+        if deferred is None:
+            deferred = (self.live or {}).get("waiting")
+        return processing, deferred
+
     def _online_snapshot(self, metrics: dict) -> dict:
+        _processing, _deferred = self._request_counts()
         return {
             "online": True,
             "provider": self.provider_id,
-            "requests_processing": (self.live or {}).get("running"),
-            "requests_deferred": (self.live or {}).get("waiting"),
+            "requests_processing": _processing,
+            "requests_deferred": _deferred,
             "context_max": (self.model_info or {}).get("context_window"),
             "strata": self._strata_block(),
         }

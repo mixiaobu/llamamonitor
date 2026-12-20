@@ -416,5 +416,49 @@ class IntervalHotReloadTests(StrataCollectorTestBase):
             c.db.close()
 
 
+class RequestCountsConsistencyTests(StrataCollectorTestBase):
+    """1.6 阶段六：处理中/等待请求数统一口径。
+
+    _request_counts() 首选 telemetry work.active/queued（新鲜时），回退
+    live running/waiting；live_row 与 _online_snapshot 共用。旧实现快照
+    只读 live，与采样路径分叉——生成期间 /api/runtime、/api/overview 与
+    性能页 KPI（perfProcessing/perfQueued）读到过期 0（采样侧正确、
+    展示侧不同源）。
+    """
+
+    def test_snapshot_prefers_fresh_telemetry_work_counts(self):
+        # telemetry 新鲜时 work.active/queued 优先——不得读过期的 live 0/0
+        self.run_round()  # 在线基线
+        self.collector.live = {"running": 0, "waiting": 0}
+        self.collector._telemetry = {"work": {"active": 2, "queued": 1}}
+        self.collector._telemetry_received_mono = self.clock.monotonic()
+        snap = self.collector._online_snapshot(None)
+        self.assertEqual(snap["requests_processing"], 2)
+        self.assertEqual(snap["requests_deferred"], 1)
+
+    def test_request_counts_falls_back_to_live_when_stale_or_missing(self):
+        self.run_round()
+        self.collector.live = {"running": 7, "waiting": 3}
+        self.collector._telemetry = {"work": {"active": 5, "queued": 5}}
+        self.collector._telemetry_received_mono = self.clock.monotonic()
+        self.assertEqual(self.collector._request_counts(), (5, 5))
+        # 过期（越过 TELEMETRY_FRESH_TTL=5s）-> 回退 live
+        self.collector._telemetry_received_mono = self.clock.monotonic() - 999.0
+        self.assertEqual(self.collector._request_counts(), (7, 3))
+        # telemetry 完全缺失 -> 同样回退 live
+        self.collector._telemetry = None
+        self.collector._telemetry_received_mono = None
+        self.assertEqual(self.collector._request_counts(), (7, 3))
+
+    def test_snapshot_telemetry_priority_end_to_end(self):
+        # 完整轮询轮：last_snapshot 与采样路径同源（telemetry 优先）
+        self.run_round()
+        self.collector._telemetry = {"work": {"active": 2, "queued": 1}}
+        self.collector._telemetry_received_mono = self.clock.monotonic()
+        snap = self.run_round(advance=2.0)
+        self.assertEqual(snap["requests_processing"], 2)
+        self.assertEqual(snap["requests_deferred"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
