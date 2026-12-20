@@ -620,6 +620,25 @@ def _downsample_throughput(samples: list[dict], max_points: int = 2000):
     return out, gaps, meta
 
 
+def _throughput_coverage(samples: list[dict], now: float) -> tuple[int, int]:
+    """1.6.0 问题5：返回 (span_minutes, coverage_minutes)，区分两种口径。
+
+    - span_minutes：最老→最新样本的分钟跨度（单点=0，空=0）。
+    - coverage_minutes：含样本的分钟桶数（真实数据存在时长）——连续 2s
+      采样节奏≈真实跨度；单个陈旧点=1；空库=0。
+
+    旧版以「最老样本→now」的跨度冒充可用时长：空库 max(1,0)=1 假装
+    可用，59 分钟前的单个陈旧点即宣称覆盖 ~60 分钟（采集已停也不知情）。
+    """
+    if not samples:
+        return 0, 0
+    oldest = samples[0]["timestamp"]
+    newest = samples[-1]["timestamp"]
+    span = max(0, int(round((newest - oldest) / 60)))
+    cover = len({int(s["timestamp"]) // 60 for s in samples})
+    return span, cover
+
+
 def _summary_shape(prompt: int, cached: int, output: int) -> dict:
     """summary 的统一字段形状（含派生字段）。"""
     return {
@@ -5345,16 +5364,23 @@ def build_app(
         - 1.6 阶段一·修复7 字段区分：last_sample_ts=最后采样时间（空闲也推进）；
           last_activity_ts=最后一次"真正推理活动"的采样时间（processing/busy
           或 prompt/output delta 非零；窗口内无活动 -> null）；
-          available_minutes/window_minutes=有效数据覆盖时长；minutes=用户选择范围。
+        - 1.6.0 问题5 六口径区分：minutes=用户选择范围（range）；
+          span_minutes=最老→最新样本分钟跨度（span）；available_minutes=
+          含样本分钟桶数（coverage，真实数据存在时长：空库 0/单点 1/
+          陈旧数据不冒充覆盖到现在）；gaps/downsample=采集缺口（问题2）；
+          last_sample_ts=最后采样时间；last_activity_ts=最后推理活动时间；
+          window_minutes=有效绘图窗口（≤minutes 且被 coverage 钳制）。
         - 采集缺口（Monitoring Gap）由前端按 timestamp 间隔 > poll*3 判断线
           （§44-§45），这里原样保留 null（connectNulls=false）。
         """
         capped = max(5, min(1440, minutes))
         samples = db.get_live_samples(hours=capped / 60.0)
-        # 真实可用窗口：live 保留上限内、且窗口起点之后是否有数据
+        # 1.6.0 问题5：六口径区分——range(minutes)/span(span_minutes)/
+        # coverage(available_minutes)/gaps(问题2)/last_sample(last_sample_ts)/
+        # last_inference(last_activity_ts)。旧版以「最老样本→now」跨度冒充
+        # 可用时长：空库 max(1,0)=1、59 分钟前单点宣称 ~60 分钟。
         now = time.time()
-        oldest = samples[0]["timestamp"] if samples else now
-        available_minutes = max(1, int(round((now - oldest) / 60)))
+        span_minutes, available_minutes = _throughput_coverage(samples, now)
         window = capped if capped <= available_minutes else max(5, available_minutes)
         # 加权平均在**原始**样本上算（精确），降采样只用于画图
         avg = _throughput_window_avg(samples)
@@ -5376,6 +5402,7 @@ def build_app(
         return {
             "minutes": capped,
             "available_minutes": available_minutes,
+            "span_minutes": span_minutes,
             "window_minutes": window,
             "window_avg": avg,
             "samples": plot,

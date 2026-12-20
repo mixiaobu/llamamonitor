@@ -21,6 +21,7 @@
 运行：python -m unittest discover -s tests -p "test_throughput_gaps.py" -v
 """
 
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -151,7 +152,7 @@ class TestDownsampleThroughputGaps(unittest.TestCase):
         s0 = 1_700_000_000
         seg1 = _cont(1200, 2, t0=s0)
         lone_ts = s0 + 1200 * 2 + 60
-        lone = _mk_samples([], t0=lone_ts)[:1]   # 单点
+        lone = _mk_samples([2], t0=lone_ts)[:1]  # 单点：空间隔列表会返回 []，孤段须给一个间隔
         seg3 = _cont(1200, 2, t0=lone_ts + 60)
         raw = seg1 + lone + seg3                  # 2401 点 → bucket=2
         pts, gaps, meta = self._run(raw)
@@ -239,7 +240,9 @@ class TestThroughputEndpointGaps(unittest.TestCase):
     （红：旧响应无这两个键）。"""
 
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        # ignore_cleanup_errors：portal 线程/请求线程创建的 db._conn 在
+        # tearDown 时仍持有文件句柄（Windows 锁），跳过清理错误即可。
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.tmp = Path(self._tmp.name)
 
     def tearDown(self):
@@ -257,9 +260,15 @@ class TestThroughputEndpointGaps(unittest.TestCase):
         async def _fetch_slots():
             return None
         collector._fetch_slots = _fetch_slots
-        # 直接 SQL 灌 n_rows 行（绕过逐轮采集；ts 取整型秒、结尾贴近 now）
+        # 直接 SQL 灌 n_rows 行（绕过逐轮采集；ts 取整型秒、结尾贴近 now）。
+        # 先 db._connect() 建表再弃用其主线程连接：主线程不得预占 db._conn，
+        # 否则 lifespan（portal 线程）复用主线程连接触发 check_same_thread
+        # 竞态；灌数用独立连接（INSERT 失败会跳过 close，连带 tearDown
+        # 清理 PermissionError——文件锁）。
+        db._connect()
+        db._conn = None
         now = int(time.time())
-        conn = db._connect()
+        conn = sqlite3.connect(str(db.path), timeout=5)
         conn.executemany(
             "INSERT INTO live_samples(timestamp, prompt_tps, decode_tps,"
             " prompt_delta, output_delta, requests_processing, busy_slots)"
@@ -268,6 +277,7 @@ class TestThroughputEndpointGaps(unittest.TestCase):
               1.0 + (i % 7), 2.0 + (i % 5), 10, 20, 1, 1)
              for i in range(n_rows)])
         conn.commit()
+        conn.close()
         app = build_app(db, collector)
         client = TestClient(app)
         client.__enter__()

@@ -3423,11 +3423,14 @@
     // 可用数据不足所选窗口（§169：不假装 24h 完整）
     // 1.6 阶段一·修复5：CSS .partial::after 已渲染 "· 可用数据 "+attr(data-note)
     //（pages.css）——JS 只放时长，去掉重复前缀
+    // 1.6.0 问题5：注记显 coverage（available_minutes）而非 window——window
+    // 被 max(5,coverage) 钳制，coverage<5 时会虚报「可用数据 5 分钟」；0=空库。
     if (d.window_minutes < d.minutes) {
       el.classList.add("partial");
-      el.dataset.note = (d.window_minutes >= 60
-        ? (d.window_minutes / 60).toFixed(0) + " 小时"
-        : d.window_minutes + " 分钟");
+      var am = (d.available_minutes != null) ? d.available_minutes : d.window_minutes;
+      el.dataset.note = (am >= 60
+        ? (am / 60).toFixed(0) + " 小时"
+        : am + " 分钟");
     } else {
       el.classList.remove("partial");
       delete el.dataset.note;
