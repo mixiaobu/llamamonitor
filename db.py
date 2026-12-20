@@ -3132,3 +3132,115 @@ class Database:
         if self._conn is not None:
             self._conn.close()
             self._conn = None
+
+
+def recover_database(src_path, dst_path, probe_cap: int = 200_000) -> dict:
+    """1.6.0 问题7：损坏库抢救式重建为新文件（绝不修改 src）。
+
+    真实案例（seed160_offline.db，非优雅退出遗留 WAL 未 checkpoint + 疑似
+    不一致拷贝）：quick_check/integrity_check/VACUUM INTO 全部 RAISED
+    "database disk image is malformed"（btreeInitPage error 11 / Rowid out
+    of order / 2nd reference to page），仅 backup API（字节级页拷贝）与逐表
+    抢救能取出数据。全表 COUNT(*) 全绿是假象（planner 走完整索引而非表
+    btree）。
+
+    策略（每表独立，互不污染；真实验证 _live_test/issue7_recover.py——
+    repaired.db：18 表、4 表抢救、终态 integrity bad=0；契约钉扎
+    tests/test_db_recovery.py）：
+    1. schema 重建（DDL 不读数据页，损坏页不影响）；
+    2. 每表独立新 src 连接整表扫描 → executemany 入 dst；
+    3. 扫描 RAISED → 抢救：非 autoindex 索引逐个尝试取 rowid 清单 +
+       逐行点查；单行失败跳过并计数（损失被限制在损坏页内）；无可用
+       索引 → 暴力 rowid 1..probe_cap 探测（未命中静默，异常才计数）；
+    4. 显式 BEGIN/COMMIT（dst isolation_level=None）；
+    5. 终态 VACUUM 压实。返回 {"tables": {name: {mode, recovered,
+       skipped}}, "totals": {tables, salvaged, skipped_rows}}。
+    """
+    for p in (str(dst_path), str(dst_path) + "-wal", str(dst_path) + "-shm"):
+        if os.path.exists(p):
+            os.remove(p)
+
+    src0 = sqlite3.connect(str(src_path))
+    try:
+        schema = list(src0.execute(
+            "SELECT type, name, sql FROM sqlite_master "
+            "WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' "
+            "ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, name"))
+    finally:
+        src0.close()
+    tables = [r[1] for r in schema if r[0] == "table"]
+
+    dst = sqlite3.connect(str(dst_path))
+    dst.isolation_level = None  # 显式事务控制
+    stats: dict = {"tables": {},
+                   "totals": {"tables": len(tables), "salvaged": 0,
+                              "skipped_rows": 0}}
+    try:
+        for typ, _name, sql in schema:
+            if typ == "table":
+                dst.execute(sql)
+        for typ, _name, sql in schema:
+            if typ == "index":
+                try:
+                    dst.execute(sql)
+                except sqlite3.Error:
+                    pass  # 索引 DDL 失败不阻断数据恢复（恢复后可重建）
+        for t in tables:
+            cols = [r[1] for r in dst.execute(f"PRAGMA main.table_info({t})")]
+            ph = ",".join("?" * len(cols))
+            s = sqlite3.connect(str(src_path))  # 每表独立连接，跨表不污染
+            try:
+                try:
+                    rows = s.execute(f"SELECT * FROM main.{t}").fetchall()
+                except sqlite3.DatabaseError:
+                    rows = None
+                if rows is not None:
+                    dst.execute("BEGIN")
+                    dst.executemany(
+                        f"INSERT INTO main.{t} VALUES ({ph})", rows)
+                    dst.execute("COMMIT")
+                    rec = {"mode": "scan", "recovered": len(rows), "skipped": 0}
+                else:
+                    idxs = [r[0] for r in s.execute(
+                        "SELECT name FROM sqlite_master WHERE type='index' "
+                        "AND tbl_name=? AND name NOT LIKE 'sqlite_%'", (t,))]
+                    rowids = None
+                    for ix in idxs:
+                        try:
+                            rowids = [r[0] for r in s.execute(
+                                f"SELECT rowid FROM main.{t} INDEXED BY {ix}")]
+                            break
+                        except sqlite3.DatabaseError:
+                            continue
+                    probe = rowids is None
+                    if probe:
+                        rowids = range(1, probe_cap + 1)
+                    copied = skipped = 0
+                    dst.execute("BEGIN")
+                    for rid in rowids:
+                        try:
+                            row = s.execute(
+                                f"SELECT * FROM main.{t} WHERE rowid=?",
+                                (rid,)).fetchone()
+                        except sqlite3.DatabaseError:
+                            row = None
+                            skipped += 1
+                        if row is not None:
+                            dst.execute(
+                                f"INSERT INTO main.{t} VALUES ({ph})", row)
+                            copied += 1
+                    dst.execute("COMMIT")
+                    rec = {"mode": "probe" if probe else "salvage",
+                           "recovered": copied, "skipped": skipped}
+                    stats["totals"]["salvaged"] += 1
+                stats["totals"]["skipped_rows"] += rec["skipped"]
+                stats["tables"][t] = rec
+            finally:
+                s.close()
+        try:
+            dst.execute("VACUUM")
+        except sqlite3.DatabaseError:
+            pass  # 压实失败不影响数据（dst 已可用）
+    finally:
+        dst.close()
+    return stats
