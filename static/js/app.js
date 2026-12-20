@@ -598,6 +598,19 @@
     // 1.6 步骤三：「活跃/总 Slot」仅顶部 KPI 一处展示（rtSlots 卡已移除，§22 单一数据源）。
   }
 
+  /* 1.6.0 问题6：Strata 活跃 Slot——与 activeSlotStats 同口径（/slots
+     is_processing 计数 / 总 Slot 数）。不读 live.running：活跃请求
+     （Telemetry work.active，含 Slot 外请求）由 perfProcessing、排队由
+     perfQueued、并发配置由 stConcurrency 各自承载——四口径各归其位。
+     slots 空/无数据返回 null（调用方显 F.NA，不保留上一轮旧值）。 */
+  function _strataActiveSlots(d) {
+    var slots = d && d.slots;
+    if (!slots || !slots.length) return null;
+    var active = 0;
+    for (var i = 0; i < slots.length; i++) if (slots[i].is_processing) active++;
+    return active + " / " + slots.length;
+  }
+
   /* 当前序列长度（§66/§133：所有活跃 Slot 的 n_prompt_tokens + n_decoded 最大值；
    无活跃 Slot -> "空闲"，不显示 --）。含上下文占用进度条（§77）。 */
   function renderCurrentSequence() {
@@ -3748,11 +3761,13 @@
     renderStrataSlots(d);
 
     // ---- 运行时摘要兜底 + 模型环境（F 段） ----
-    var slotsCount = (d.slots && d.slots.length) || null;
-    if (slotsCount != null && live.running != null) {
-      // 1.6 步骤三：活跃 Slot 由顶部 KPI（perfActiveSlots）唯一展示（rtSlots 卡已移除）
-      var ps = $("perfActiveSlots"); if (ps) ps.textContent = live.running + " / " + slotsCount;
-    }
+    // 1.6.0 问题6：perfActiveSlots 钉住 Slot 语义——/slots is_processing 计数 /
+    // 总 Slot 数（与 llama.cpp activeSlotStats 同口径）。活跃请求/排队由
+    // perfProcessing/perfQueued（Telemetry work.active/queued，含 Slot 外请求）、
+    // 并发配置由 stConcurrency 承载。slots 空显式 --：旧 guard 在 slots 空时
+    // 整块跳过 → 保留上一轮旧值（bug）。
+    var ps = $("perfActiveSlots");
+    if (ps) ps.textContent = _strataActiveSlots(d) || F.NA;
     var model = d.model;
     if (model) {
       var ctxEl = $("rtContextMax");
@@ -4923,6 +4938,8 @@
     _phaseLabel: _phaseLabel,
     // 1.6.0 问题4：soft 刷新保留范围纯函数导出仅供 check_frontend 单测
     _histSoftLimit: _histSoftLimit,
+    // 1.6.0 问题6：Strata 活跃 Slot 纯函数导出仅供 check_frontend 单测
+    _strataActiveSlots: _strataActiveSlots,
     // 设置页"服务器"卡复用已有 /api/status 轮询状态
     // （不额外高频探测）。返回 {status:'unknown'|'online'|'offline', url}
     serverConnectionState: function () {

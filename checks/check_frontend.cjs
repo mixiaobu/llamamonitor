@@ -545,3 +545,42 @@ test('issue4: history polling wiring — preserve extent, gen guard, highlight c
   // custom 范围清除预设高亮残留（segmented .set 无匹配 → 全 aria-pressed=false）
   assert.ok(src.includes('rangeSeg.set("custom")'), 'custom apply 必须清除 seg 高亮');
 });
+
+// 问题6（1.6.0）：Strata 活跃 Slot——perfActiveSlots 钉住 Slot 语义（/slots
+// is_processing 计数 / 总 Slot 数，与 llama.cpp activeSlotStats 同口径）；
+// slots 空显式 --（不再保留旧值）。四口径区分：活跃请求=perfProcessing
+// （Telemetry work.active，含 Slot 外请求）、排队=perfQueued、
+// Slot=perfActiveSlots、并发配置=stConcurrency（concurrency_serving/requested）。
+{
+  const document = { readyState: 'loading', addEventListener() {},
+    getElementById: () => null, querySelectorAll: () => [], querySelector: () => null };
+  const LM = {};
+  vm.runInNewContext(fs.readFileSync('static/js/app.js','utf8'),
+    {LM, window:{LM}, document, console});
+  const slotStats = LM.app._strataActiveSlots;
+  test('issue6: _strataActiveSlots counts is_processing slots, not live.running', () => {
+    assert.equal(typeof slotStats, 'function', '_strataActiveSlots must be exported for tests');
+    const d = { live: { running: 3, waiting: 1 },
+                slots: [{id:0,is_processing:true},{id:1,is_processing:false},
+                        {id:2,is_processing:true},{id:3,is_processing:false}] };
+    assert.equal(slotStats(d), '2 / 4',
+      'Slot 语义 = is_processing 计数 / 总数（live.running=3 不得混入）');
+    assert.equal(slotStats({live:{running:2}, slots:[]}), null,
+      'slots 空 = 无数据（调用方显 --，不保留旧值）');
+    assert.equal(slotStats({}), null);
+    assert.equal(slotStats(null), null);
+    assert.equal(slotStats({slots:[{is_processing:true},{is_processing:true}]}), '2 / 2');
+  });
+}
+
+test('issue6: renderStrataLive wiring — slot semantics KPI, empty shows --', () => {
+  const src = fs.readFileSync('static/js/app.js','utf8');
+  assert.ok(!src.includes('live.running + " / " + slotsCount'),
+    '旧 bug 模式必须消失：Slot KPI 不得用 live.running（请求语义混入）');
+  const fn = src.slice(src.indexOf('function renderStrataLive(d)'),
+                       src.indexOf('function renderStrataSlots(d)'));
+  assert.ok(fn.includes('_strataActiveSlots(d) || F.NA'),
+    'renderStrataLive 必须接线 _strataActiveSlots + F.NA 空兜底');
+  assert.ok(!fn.includes('var slotsCount'),
+    'slotsCount 中间变量必须随旧模式移除');
+});
