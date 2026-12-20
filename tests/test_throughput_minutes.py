@@ -70,6 +70,20 @@ class TestThroughputCoverage(unittest.TestCase):
         self.assertLessEqual(span, 1)
         self.assertEqual(cover, 1, "陈旧稀疏数据只覆盖其所在分钟桶，不冒充覆盖到现在")
 
+    def test_five_minute_continuous_not_six(self):
+        """RC三节：5 分钟连续数据 coverage 不得报 6——自然分钟桶计数把
+        两端的不足整分钟桶多算一个（任务书实测 available_minutes=6）。
+        新口径：coverage = min(分钟桶数, 整跨度+1)，跨分钟边界的partial
+        桶不再虚增；空库/单点/稀疏口径不变。"""
+        from server import _throughput_coverage
+        now = 1_700_000_010          # 整分钟对齐后余 30s（mod 60 = 30）
+        samples = [{"timestamp": now - 298 + i * 2} for i in range(150)]
+        span, cover = _throughput_coverage(samples, now)
+        buckets = len({s["timestamp"] // 60 for s in samples})
+        self.assertEqual(buckets, 6, "前提：自然分钟桶确为 6（旧口径虚增来源）")
+        self.assertEqual(cover, 5, "5 分钟连续（跨度 4min58s）coverage = 5 而非 6")
+        self.assertEqual(span, 5, "span 口径不变（round）")
+
 
 class TestThroughputEndpointMinutes(unittest.TestCase):
     """端点级：六口径字段与语义（不触发 lifespan baseline——空库场景真实为空）。"""

@@ -305,5 +305,62 @@ class TestThroughputEndpointGaps(unittest.TestCase):
         self.assertEqual(data["gaps"], [])
 
 
+class TestMixedCadenceGaps(unittest.TestCase):
+    """1.6.0 RC三节：混合节奏（采样周期热改）缺口识别。
+
+    旧实现「全局中位 + 5% 频次豁免」对混合节奏不足：
+    - 5000×2s + 100×10s：10s 段仅占全部间隔 ~2% < 5% → 不豁免 →
+      ~100 个假缺口（任务书实测「误判 100 处断连」）；
+    - 120×10s + 600×2s（直通，n≤2000）：旧版硬编码 gaps=[]，前端退回
+      poll×3 间隔启发式 → 10s 段全被判断连（任务书「误判 120 处断连」）
+      ——降采样/非降采样缺口语义分叉。
+    新契约：局部节奏（连续 ≥3 个相同间隔 = 节奏段，豁免）+ 频次豁免（OR）
+    + 直通路径也返回真实 gaps（语义统一，前端按 gaps 键精确断线）。
+    """
+
+    T0 = 1_700_000_000
+
+    def test_downsampled_mixed_cadence_no_false_gaps(self):
+        """5000×2s + 100×10s（降采样路径）：10s 段为局部节奏，零假缺口
+        （旧版 5% 豁免不足 → ~100 假缺口）。"""
+        raw = _cont(5000, 2, t0=self.T0) + _cont(100, 10, t0=self.T0 + 5000 * 2)
+        pts, gaps, meta = _downsample_throughput(raw)
+        self.assertTrue(meta["applied"])
+        self.assertEqual(gaps, [], "10s 段（99 连续间隔）为局部节奏，不是缺口")
+
+    def test_passthrough_returns_real_gaps(self):
+        """直通（n≤2000）也做真实缺口识别——语义统一：600×2s + 60s 采集
+        中断 + 120×10s → 恰 1 个真实缺口；旧版硬编码 gaps=[]（前端启发式
+        接管 → 10s 段 120 处假断连）。"""
+        seg1 = _cont(600, 2, t0=self.T0)
+        hole_ts = self.T0 + 600 * 2 + 60   # 60s 采集中断
+        seg2 = _cont(120, 10, t0=hole_ts)
+        raw = seg1 + seg2
+        pts, gaps, meta = _downsample_throughput(raw)
+        self.assertFalse(meta["applied"])
+        self.assertEqual(len(pts), 720)
+        self.assertEqual(len(gaps), 1, "只有 60s 采集中断是真实缺口")
+        self.assertEqual(gaps[0], [seg1[-1]["timestamp"], seg2[0]["timestamp"]])
+
+    def test_rhythm_change_after_true_gap(self):
+        """2s 海 + 孤立 62s 间隔 + 10s 海：62s 孤立（run=1）→ 真实缺口；
+        10s 海（99 连续）→ 局部节奏豁免。合计恰 1 处缺口。"""
+        intervals = [2] * 500 + [62] + [10] * 99
+        raw = _mk_samples(intervals, t0=self.T0)
+        pts, gaps, meta = _downsample_throughput(raw)
+        self.assertFalse(meta["applied"])   # 601 点 ≤ 2000 直通
+        self.assertEqual(len(gaps), 1)
+
+    def test_rhythm_run_minimum_three(self):
+        """局部节奏最小连续数 = 3：孤立 10s（run=1）→ 真实缺口；
+        3 连 10s（run=3）→ 节奏豁免。"""
+        iso = _mk_samples([2] * 500 + [10] + [2] * 500, t0=self.T0)
+        _, gaps1, _ = _downsample_throughput(iso)
+        self.assertEqual(len(gaps1), 1, "孤立 10s 间隔应识别为真实缺口")
+        run3 = _mk_samples([2] * 500 + [10, 10, 10] + [2] * 500, t0=self.T0)
+        _, gaps2, _ = _downsample_throughput(run3)
+        self.assertEqual(gaps2, [], "3 连 10s = 局部节奏，不是缺口")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -731,3 +731,30 @@ test('RC2: wiring — moreSeq generation, counter loading, unified identity', ()
   assert.ok(/function dedupeById\(rows\) \{[\s\S]{0,400}?reqIdentity/.test(src),
     'dedupeById 必须按 reqIdentity 去重');
 });
+
+// ---------- 1.6.0 RC 三节：混合节奏缺口语义统一（降采样/非降采样） ----------
+{
+  const document = { readyState: 'loading', addEventListener() {},
+    getElementById: () => null, querySelectorAll: () => [], querySelector: () => null };
+  const LM = {};
+  vm.runInNewContext(fs.readFileSync('static/js/charts.js','utf8'),
+    {LM, window:{LM}, document, console});
+  const gb = LM.charts._gapBreaks;
+  const T0 = 1700000000;
+  // 混合节奏：130 点×10s（旧启发式 poll×3=6s → 129 处全判断连——任务书
+  // 「120×10s+600×2s 误判 120 处断连」的前端侧根因）
+  const pts = Array.from({length: 130}, (_, i) => ({timestamp: T0 + i * 10}));
+  test('RC3: exact mode whenever backend gaps provided (passthrough unified)', () => {
+    const b = gb(pts, 2, [], false);
+    assert.deepEqual(Object.keys(b), [],
+      'gaps=[]（直通路径真实识别结果）必须走精确模式——启发式不得误判混合节奏');
+  });
+  test('RC3: exact mode with junction pair, downsampled flag irrelevant', () => {
+    const b = gb(pts, 2, [[T0 + 100, T0 + 110]], false);
+    assert.deepEqual(Object.keys(b), ['11'], '仅后端返回的边界对断线（与 downsampled 标志无关）');
+  });
+  test('RC3: legacy path without gaps key keeps interval heuristic', () => {
+    const b = gb(pts, 2);
+    assert.equal(Object.keys(b).length, 129, '/api/live 等无 gaps 键路径：启发式保留（向后兼容）');
+  });
+}

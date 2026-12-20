@@ -585,15 +585,18 @@
   /* 采集缺口判定（Round 5 §44-§45）：相邻样本间隔 > pollInterval*3 -> 明显断点，
      必须在图中断线（connectNulls=false），绝不把 Idle/Gap 连成斜线。
      返回 Set（下标 i 处需要在其前插一个 null 断点）。
-     1.6.0 问题2：精确边界模式——后端降采样时（downsampled=true）桶距
-     = bucket×poll 恒超 poll×3 阈值，启发式会把每个连接点都判成断点
-     （10800→1800 曾产 1799 假断线）。后端已在原始层识别真实缺口并返回
-     输出层边界对 gaps=[[ts_before,ts_after],...]，此处按输出点精确匹配，
-     不再用间隔猜。 */
+     1.6.0 问题2：精确边界模式——后端降采样时桶距 = bucket×poll 恒超
+     poll×3 阈值，启发式会把每个连接点都判成断点（10800→1800 曾产
+     1799 假断线）。后端已在原始层识别真实缺口并返回边界对
+     gaps=[[ts_before,ts_after],...]，此处按输出点精确匹配，不再用间隔猜。
+     1.6.0 RC三节：只要后端给了 gaps 键就走精确模式（与 downsampled 标志
+     无关）——/api/throughput 直通路径也返回真实 gaps（局部节奏豁免），
+     混合节奏（120×10s+600×2s）不再被启发式误判 120 处断连；无 gaps 键
+     的旧路径（/api/live 等）保留间隔启发式（向后兼容）。 */
   function _gapBreaks(pts, pollIntervalSec, gaps, downsampled) {
     var breaks = {};
     if (!pts || pts.length < 2) return breaks;
-    if (downsampled && Array.isArray(gaps)) {
+    if (Array.isArray(gaps)) {
       var set = {};
       for (var g = 0; g < gaps.length; g++) {
         set[gaps[g][0] + "|" + gaps[g][1]] = true;

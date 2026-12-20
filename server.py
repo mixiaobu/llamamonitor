@@ -536,13 +536,68 @@ def _throughput_window_avg(samples: list[dict]) -> dict:
 def _estimate_poll_sec(samples: list[dict]):
     """中位采样间隔（上中位）——名义采集周期的稳健估计。
     间隔热改（如 2s↔10s）时中位数可能落在任一节奏档，由
-    _downsample_throughput 的节奏频次豁免兜底不误报。"""
+    _cadence_analysis 的局部节奏+频次双豁免兜底不误报。"""
     deltas = sorted(b["timestamp"] - a["timestamp"]
                     for a, b in zip(samples, samples[1:])
                     if b["timestamp"] > a["timestamp"])
     if not deltas:
         return None
     return deltas[len(deltas) // 2]
+
+
+def _cadence_analysis(samples: list[dict]):
+    """间隔节奏分析（1.6.0 RC三节）——_throughput_gap_pairs 与
+    _downsample_throughput 共用，保证降采样/直通两条路径缺口口径一致。
+
+    返回 (deltas, counts, exempt, thresh, in_rhythm)：
+    - deltas：相邻样本次元差（秒）；
+    - counts：间隔值频次表；
+    - exempt：频次豁免阈值 = max(3, 5%×总间隔数)；
+    - thresh：真实缺口间隔阈值 = 3×中位采样周期；
+    - in_rhythm：逐间隔的局部节奏标记——连续 ≥3 个相同间隔的最大 run
+      整段标 True（间隔热改 2s↔10s 时，少数派节奏段即使不足总间隔数
+      的 5% 也豁免——修复 5000×2s+100×10s 场景 ~100 处假缺口）。
+    """
+    n = len(samples)
+    deltas = [samples[i]["timestamp"] - samples[i - 1]["timestamp"]
+              for i in range(1, n)]
+    if not deltas:
+        return [], {}, 0, None, []
+    poll = _estimate_poll_sec(samples)
+    thresh = (poll if poll else 2.0) * 3
+    counts: dict = {}
+    for d in deltas:
+        counts[d] = counts.get(d, 0) + 1
+    exempt = max(3, 0.05 * len(deltas))
+    in_rhythm = [False] * len(deltas)
+    i = 0
+    while i < len(deltas):
+        j = i
+        while j + 1 < len(deltas) and deltas[j + 1] == deltas[i]:
+            j += 1
+        if j - i + 1 >= 3:
+            for k in range(i, j + 1):
+                in_rhythm[k] = True
+        i = j + 1
+    return deltas, counts, exempt, thresh, in_rhythm
+
+
+def _throughput_gap_pairs(samples: list[dict]) -> list:
+    """1.6.0 RC三节：原始层真实缺口边界对 [ts_before, ts_after]（直通路径用）。
+
+    真实缺口 = 间隔 > thresh 且 非局部节奏（in_rhythm）且 非频次节奏
+    （counts < exempt）——与 _downsample_throughput 的分段判定同一口径。
+    直通（n≤2000）借此返回真实 gaps，前端按 gaps 键精确断线，不再退回
+    poll×3 间隔启发式（混合节奏 120×10s+600×2s 曾误判 120 处断连）。
+    """
+    deltas, counts, exempt, thresh, in_rhythm = _cadence_analysis(samples)
+    if not deltas or thresh is None:
+        return []
+    pairs = []
+    for i, d in enumerate(deltas):
+        if d > thresh and counts[d] < exempt and not in_rhythm[i]:
+            pairs.append([samples[i]["timestamp"], samples[i + 1]["timestamp"]])
+    return pairs
 
 
 def _downsample_throughput(samples: list[dict], max_points: int = 2000):
@@ -560,9 +615,13 @@ def _downsample_throughput(samples: list[dict], max_points: int = 2000):
     假断线修复（问题2：10800→1800 曾产 1799 个假断点）：旧版整条等宽分桶，
     桶内相邻间隔 = bucket×poll 恒大于前端 _gapBreaks 阈值 poll×3 → 全线碎成
     孤立点。新契约（tests/test_throughput_gaps.py 钉扎）：
-    - 原始层识别真实缺口：间隔 > 3×中位采样周期（与前端同口径），并有节奏
-      频次豁免——间隔值出现 ≥ max(3, 5%×总间隔数) 视为持续节奏（间隔热改
-      2s↔10s 不误报）；
+    - 原始层识别真实缺口：间隔 > 3×中位采样周期（与前端同口径），双节奏
+      豁免（RC三节，_cadence_analysis 统一）——局部节奏：连续 ≥3 个相同
+      间隔即节奏段（间隔热改 2s↔10s 不误报，少数派节奏段不再因不足总
+      间隔 5% 而漏豁免）；频次豁免：间隔值出现 ≥ max(3, 5%×总间隔数)
+      （交替节奏兜底）；
+    - 直通（n≤max_points）同样返回真实 gaps——降采样/非降采样语义统一
+      （RC三节；旧版直通硬编码 gaps=[]，前端退回启发式误判混合节奏）；
     - 降采样只在真实缺口段内合并、绝不跨缺口；短段（≤bucket）逐点保留
       （单点/短突发保真）；
     - 返回 (points, gaps, meta)：gaps = 输出层段交界的 [ts_before, ts_after]
@@ -572,17 +631,12 @@ def _downsample_throughput(samples: list[dict], max_points: int = 2000):
     """
     n = len(samples)
     if n <= max_points:
-        return samples, [], {"applied": False, "bucket": 1,
-                             "raw_points": n, "kept": n}
-    poll = _estimate_poll_sec(samples)
-    thresh = (poll if poll else 2.0) * 3
-    # 两遍：先全量统计间隔频次（节奏豁免需要完整计数），再分段
-    deltas = [samples[i]["timestamp"] - samples[i - 1]["timestamp"]
-              for i in range(1, n)]
-    counts: dict = {}
-    for d in deltas:
-        counts[d] = counts.get(d, 0) + 1
-    exempt = max(3, 0.05 * len(deltas))
+        # RC三节：直通也做真实缺口识别（语义统一——前端按 gaps 键精确
+        # 断线，不再退回 poll×3 启发式误判混合节奏为 120 处断连）
+        return samples, _throughput_gap_pairs(samples), {
+            "applied": False, "bucket": 1, "raw_points": n, "kept": n}
+    # RC三节：间隔节奏分析与 _throughput_gap_pairs 同源（局部节奏+频次双豁免）
+    deltas, counts, exempt, thresh, in_rhythm = _cadence_analysis(samples)
     avg_fields = ("prompt_tps", "decode_tps", "requests_processing",
                   "requests_deferred", "busy_slots")
     sum_fields = ("prompt_delta", "output_delta", "prompt_seconds",
@@ -608,8 +662,8 @@ def _downsample_throughput(samples: list[dict], max_points: int = 2000):
 
     seg_start = 0
     for i, d in enumerate(deltas, start=1):
-        # 真实缺口 = 间隔超阈值 且 该间隔值不是持续节奏（频次豁免）
-        if d > thresh and counts[d] < exempt:
+        # 真实缺口 = 间隔超阈值 且 非局部节奏（连续≥3 相同间隔）且 非频次节奏
+        if d > thresh and counts[d] < exempt and not in_rhythm[i - 1]:
             _emit(samples[seg_start:i])
             junctions.append(len(out) - 1)
             seg_start = i
@@ -624,8 +678,9 @@ def _throughput_coverage(samples: list[dict], now: float) -> tuple[int, int]:
     """1.6.0 问题5：返回 (span_minutes, coverage_minutes)，区分两种口径。
 
     - span_minutes：最老→最新样本的分钟跨度（单点=0，空=0）。
-    - coverage_minutes：含样本的分钟桶数（真实数据存在时长）——连续 2s
-      采样节奏≈真实跨度；单个陈旧点=1；空库=0。
+    - coverage_minutes：真实数据存在时长 = min(分钟桶数, 整跨度+1)
+      （RC三节：自然分钟桶计数把两端不足整分钟的 partial 桶多算一个——
+      5 分钟连续数据曾虚报 available_minutes=6；单个陈旧点=1；空库=0）。
 
     旧版以「最老样本→now」的跨度冒充可用时长：空库 max(1,0)=1 假装
     可用，59 分钟前的单个陈旧点即宣称覆盖 ~60 分钟（采集已停也不知情）。
@@ -635,7 +690,8 @@ def _throughput_coverage(samples: list[dict], now: float) -> tuple[int, int]:
     oldest = samples[0]["timestamp"]
     newest = samples[-1]["timestamp"]
     span = max(0, int(round((newest - oldest) / 60)))
-    cover = len({int(s["timestamp"]) // 60 for s in samples})
+    buckets = len({int(s["timestamp"]) // 60 for s in samples})
+    cover = min(buckets, max(0, int((newest - oldest) // 60)) + 1)
     return span, cover
 
 
@@ -5366,12 +5422,16 @@ def build_app(
           或 prompt/output delta 非零；窗口内无活动 -> null）；
         - 1.6.0 问题5 六口径区分：minutes=用户选择范围（range）；
           span_minutes=最老→最新样本分钟跨度（span）；available_minutes=
-          含样本分钟桶数（coverage，真实数据存在时长：空库 0/单点 1/
-          陈旧数据不冒充覆盖到现在）；gaps/downsample=采集缺口（问题2）；
+          min(自然分钟桶数, 整跨度+1)（coverage，真实数据存在时长：空库 0/
+          单点 1/陈旧数据不冒充覆盖到现在；RC三节：partial 桶不再虚增——
+          5 分钟连续数据曾虚报 6）；gaps/downsample=采集缺口（问题2）；
           last_sample_ts=最后采样时间；last_activity_ts=最后推理活动时间；
           window_minutes=有效绘图窗口（≤minutes 且被 coverage 钳制）。
-        - 采集缺口（Monitoring Gap）由前端按 timestamp 间隔 > poll*3 判断线
-          （§44-§45），这里原样保留 null（connectNulls=false）。
+        - 采集缺口（Monitoring Gap）后端统一识别（RC三节，_cadence_analysis）：
+          间隔 > 3×中位周期 且 非局部节奏（连续 ≥3 相同间隔）且 非频次节奏
+          （≥max(3, 5%×总间隔数)）；直通/降采样同口径，响应含 gaps 边界对 +
+          downsample 元数据；前端 _gapBreaks 按 gaps 键精确匹配断线
+          （§44-§45），无 gaps 键的旧路径（/api/live 等）退回 poll×3 启发式。
         """
         capped = max(5, min(1440, minutes))
         samples = db.get_live_samples(hours=capped / 60.0)
