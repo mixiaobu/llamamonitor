@@ -3135,112 +3135,299 @@ class Database:
 
 
 def recover_database(src_path, dst_path, probe_cap: int = 200_000) -> dict:
-    """1.6.0 问题7：损坏库抢救式重建为新文件（绝不修改 src）。
+    """
+    1.6.0 问题7 + RC 一节：损坏库抢救式重建为新文件（恢复安全契约 v2）。
 
     真实案例（seed160_offline.db，非优雅退出遗留 WAL 未 checkpoint + 疑似
     不一致拷贝）：quick_check/integrity_check/VACUUM INTO 全部 RAISED
     "database disk image is malformed"（btreeInitPage error 11 / Rowid out
-    of order / 2nd reference to page），仅 backup API（字节级页拷贝）与逐表
-    抢救能取出数据。全表 COUNT(*) 全绿是假象（planner 走完整索引而非表
-    btree）。
+    of order / 2nd reference to page），仅逐表抢救能取出数据。全表
+    COUNT(*) 全绿是假象（planner 走完好索引而非表 btree）。
 
-    策略（每表独立，互不污染；真实验证 _live_test/issue7_recover.py——
-    repaired.db：18 表、4 表抢救、终态 integrity bad=0；契约钉扎
-    tests/test_db_recovery.py）：
-    1. schema 重建（DDL 不读数据页，损坏页不影响）；
-    2. 每表独立新 src 连接整表扫描 → executemany 入 dst；
-    3. 扫描 RAISED → 抢救：非 autoindex 索引逐个尝试取 rowid 清单 +
-       逐行点查；单行失败跳过并计数（损失被限制在损坏页内）；无可用
-       索引 → 暴力 rowid 1..probe_cap 探测（未命中静默，异常才计数）；
-    4. 显式 BEGIN/COMMIT（dst isolation_level=None）；
-    5. 终态 VACUUM 压实。返回 {"tables": {name: {mode, recovered,
-       skipped}}, "totals": {tables, salvaged, skipped_rows}}。
+    安全契约（tests/test_db_recovery.py TestRecoverSafety/Classification
+    钉扎）：
+    1. 前置验证（零副作用）：src 必须存在、是文件、SQLite 头合法；
+       src/dst 指向同一文件（路径别名/符号链接/硬链接/大小写差异）即拒绝；
+       dst 主文件/-wal/-shm 任一已存在即拒绝——绝不覆盖用户数据。
+    2. src 只读 URI（mode=ro）+ 单一读事务：运行中库未 checkpoint 的 WAL
+       数据完整可见（快照一致），src 主文件与 -wal 字节绝不回写。
+    3. dst 在临时文件（.recover-tmp<pid>）构建后 os.replace 原子改名；
+       任何异常清理临时文件，dst 不创建。
+    4. 每表拷贝：整表扫描 → RAISED 则抢救（完好索引 rowid 清单 + 逐行
+       点查，单行失败跳过并计数）→ 无索引暴力 rowid 1..probe_cap 探测；
+       批量插入失败回退逐行（scan_rowwise），失败不静默。
+    5. 恢复后核对：integrity_check + foreign_key_check + schema/索引缺失
+       比对 + 逐表行数核对 + 配置档案↔请求关联孤儿计数。
+    6. 四态分类：ok（全扫描零损失）/ partial（抢救/跳过/索引失败但损失
+       可数）/ unknown_loss（probe 模式、点查发现扫描或 COUNT 不可见的
+       行、src 计数不可读——损失无界）/ failed（schema 不可读，dst 不
+       创建）。索引重建失败、插入失败与无法确定的记录全部显式记录。
+
+    返回 {"status", "tables": {name: {mode, recovered, skipped, ...}},
+    "totals", "index_failures", "unknown", "checks"}；兼容旧 "tables"/
+    "totals" 键。
     """
-    for p in (str(dst_path), str(dst_path) + "-wal", str(dst_path) + "-shm"):
-        if os.path.exists(p):
-            os.remove(p)
+    src_s, dst_s = os.fspath(src_path), os.fspath(dst_path)
 
-    src0 = sqlite3.connect(str(src_path))
-    try:
-        schema = list(src0.execute(
-            "SELECT type, name, sql FROM sqlite_master "
-            "WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' "
-            "ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, name"))
-    finally:
-        src0.close()
-    tables = [r[1] for r in schema if r[0] == "table"]
+    # ---- 1. 前置验证（零副作用：不触碰任何文件）----
+    if not os.path.exists(src_s):
+        raise ValueError(f"源数据库不存在: {src_s}")
+    if not os.path.isfile(src_s):
+        raise ValueError(f"源路径不是普通文件: {src_s}")
+    src_real, dst_real = os.path.realpath(src_s), os.path.realpath(dst_s)
+    # samefile 要求两端存在——dst 不存在时仅做规范化路径比较
+    if ((os.path.exists(dst_s) and os.path.samefile(src_real, dst_real))
+            or os.path.normcase(src_real) == os.path.normcase(dst_real)):
+        raise ValueError(
+            f"src 与 dst 指向同一文件（不接受别名/符号链接/硬链接）: {src_s}")
+    for side in ("", "-wal", "-shm"):
+        if os.path.exists(dst_s + side):
+            raise ValueError(
+                f"dst 已存在（含 WAL/SHM 附属），拒绝覆盖: {dst_s + side}")
+    with open(src_s, "rb") as f:
+        if f.read(16) != b"SQLite format 3\x00":
+            raise ValueError(f"不是 SQLite 数据库（文件头不符）: {src_s}")
 
-    dst = sqlite3.connect(str(dst_path))
-    dst.isolation_level = None  # 显式事务控制
-    stats: dict = {"tables": {},
-                   "totals": {"tables": len(tables), "salvaged": 0,
-                              "skipped_rows": 0}}
+    tmp_s = f"{dst_s}.recover-tmp{os.getpid()}"
+    stats: dict = {"status": "failed",
+                   "tables": {},
+                   "totals": {"tables": 0, "salvaged": 0, "skipped_rows": 0},
+                   "index_failures": [], "unknown": [], "checks": {}}
+    src = dst = None
+    finalized = False
     try:
-        for typ, _name, sql in schema:
-            if typ == "table":
+        # ---- 2. src 只读单事务（运行中库一致性 + WAL 不改）----
+        uri = Path(src_s).resolve().as_uri() + "?mode=ro"
+        src = sqlite3.connect(uri, uri=True)
+        src.isolation_level = None
+        src.execute("BEGIN")
+        try:
+            schema = list(src.execute(
+                "SELECT type, name, sql FROM sqlite_master "
+                "WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' "
+                "ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, name"))
+        except sqlite3.DatabaseError as e:
+            stats["error"] = f"schema 不可读: {e}"
+            return stats  # failed：dst 不创建
+        tables = [r[1] for r in schema if r[0] == "table"]
+        stats["totals"]["tables"] = len(tables)
+
+        # ---- 3. dst 临时文件构建（表先建；索引失败显式记录）----
+        dst = sqlite3.connect(tmp_s)
+        dst.isolation_level = None
+        for _typ, _name, sql in schema:
+            if _typ == "table":
                 dst.execute(sql)
-        for typ, _name, sql in schema:
-            if typ == "index":
+        for _typ, name, sql in schema:
+            if _typ == "index":
                 try:
                     dst.execute(sql)
-                except sqlite3.Error:
-                    pass  # 索引 DDL 失败不阻断数据恢复（恢复后可重建）
+                except sqlite3.Error as e:
+                    stats["index_failures"].append(
+                        {"index": name, "error": str(e)})
+
+        # ---- 4. 每表拷贝（同一 src 事务快照）----
         for t in tables:
             cols = [r[1] for r in dst.execute(f"PRAGMA main.table_info({t})")]
             ph = ",".join("?" * len(cols))
-            s = sqlite3.connect(str(src_path))  # 每表独立连接，跨表不污染
+            rec: dict = {}
             try:
+                rows = src.execute(f"SELECT * FROM main.{t}").fetchall()
+            except sqlite3.DatabaseError:
+                rows = None
+            if rows is not None:
                 try:
-                    rows = s.execute(f"SELECT * FROM main.{t}").fetchall()
-                except sqlite3.DatabaseError:
-                    rows = None
-                if rows is not None:
                     dst.execute("BEGIN")
                     dst.executemany(
                         f"INSERT INTO main.{t} VALUES ({ph})", rows)
                     dst.execute("COMMIT")
                     rec = {"mode": "scan", "recovered": len(rows), "skipped": 0}
-                else:
-                    idxs = [r[0] for r in s.execute(
-                        "SELECT name FROM sqlite_master WHERE type='index' "
-                        "AND tbl_name=? AND name NOT LIKE 'sqlite_%'", (t,))]
-                    rowids = None
-                    for ix in idxs:
-                        try:
-                            rowids = [r[0] for r in s.execute(
-                                f"SELECT rowid FROM main.{t} INDEXED BY {ix}")]
-                            break
-                        except sqlite3.DatabaseError:
-                            continue
-                    probe = rowids is None
-                    if probe:
-                        rowids = range(1, probe_cap + 1)
-                    copied = skipped = 0
+                except sqlite3.Error as e:
+                    # 批量插入失败 → 逐行回退，失败逐个计数（不静默吞掉）
+                    dst.execute("ROLLBACK")
                     dst.execute("BEGIN")
-                    for rid in rowids:
+                    copied = skipped = 0
+                    for row in rows:
                         try:
-                            row = s.execute(
-                                f"SELECT * FROM main.{t} WHERE rowid=?",
-                                (rid,)).fetchone()
-                        except sqlite3.DatabaseError:
-                            row = None
-                            skipped += 1
-                        if row is not None:
                             dst.execute(
                                 f"INSERT INTO main.{t} VALUES ({ph})", row)
                             copied += 1
+                        except sqlite3.Error:
+                            skipped += 1
                     dst.execute("COMMIT")
-                    rec = {"mode": "probe" if probe else "salvage",
-                           "recovered": copied, "skipped": skipped}
-                    stats["totals"]["salvaged"] += 1
-                stats["totals"]["skipped_rows"] += rec["skipped"]
-                stats["tables"][t] = rec
-            finally:
-                s.close()
+                    rec = {"mode": "scan_rowwise", "recovered": copied,
+                           "skipped": skipped,
+                           "note": f"批量插入失败，回退逐行: {e}"}
+                    # 计数核对：扫描到但被 dst schema 拒绝的行（如 UNIQUE
+                    # 重复——唯一索引损坏丢条目会让重复行进入源表）显式
+                    # 记录，不静默丢弃
+                    rec["src_count"] = len(rows)
+                    if copied < len(rows):
+                        rec["missing_rows"] = len(rows) - copied
+            else:
+                idxs = [r[0] for r in src.execute(
+                    "SELECT name FROM sqlite_master WHERE type='index' "
+                    "AND tbl_name=? AND name NOT LIKE 'sqlite_%'", (t,))]
+                rowids = None
+                for ix in idxs:
+                    try:
+                        rowids = [r[0] for r in src.execute(
+                            f"SELECT rowid FROM main.{t} INDEXED BY {ix}")]
+                        rec["via_index"] = ix
+                        break
+                    except sqlite3.DatabaseError:
+                        continue
+                probe = rowids is None
+                if probe:
+                    rowids = range(1, probe_cap + 1)
+                copied = skipped = 0
+                dst.execute("BEGIN")
+                for rid in rowids:
+                    try:
+                        row = src.execute(
+                            f"SELECT * FROM main.{t} WHERE rowid=?",
+                            (rid,)).fetchone()
+                    except sqlite3.DatabaseError:
+                        row = None
+                        skipped += 1
+                    if row is not None:
+                        dst.execute(
+                            f"INSERT INTO main.{t} VALUES ({ph})", row)
+                        copied += 1
+                dst.execute("COMMIT")
+                rec["mode"] = "probe" if probe else "salvage"
+                rec["recovered"] = copied
+                rec["skipped"] = skipped
+                stats["totals"]["salvaged"] += 1
+                # 计数核对：src COUNT 尽力而为（表损坏时 COUNT 也可能不可读）
+                try:
+                    src_count = src.execute(
+                        f"SELECT COUNT(*) FROM main.{t}").fetchone()[0]
+                    rec["src_count"] = src_count
+                    if copied > src_count:
+                        rec["extra_rows"] = copied - src_count
+                        rec["note"] = ("点查/索引发现整表扫描或 COUNT 不可见的行"
+                                       "——btree 遍历与点查差异，行真实存在但完整性"
+                                       "不可保证")
+                    elif copied < src_count:
+                        rec["missing_rows"] = src_count - copied
+                except sqlite3.DatabaseError:
+                    rec["src_count"] = "unreadable"
+            stats["totals"]["skipped_rows"] += rec["skipped"]
+            stats["tables"][t] = rec
+
+        # ---- 5. 压实 ----
         try:
             dst.execute("VACUUM")
+        except sqlite3.DatabaseError as e:
+            stats["vacuum_error"] = str(e)
+
+        # ---- 6. 恢复后核对 ----
+        try:
+            integrity = [r[0] for r in dst.execute(
+                "PRAGMA integrity_check").fetchall()]
+        except sqlite3.DatabaseError as e:
+            integrity = [f"raised: {e}"]
+        fk = [list(r) for r in dst.execute(
+            "PRAGMA foreign_key_check").fetchall()]
+        src_objs = {"tables": set(), "indexes": set()}
+        try:
+            for typ, name in src.execute(
+                    "SELECT type, name FROM sqlite_master "
+                    "WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'"):
+                if typ == "table":
+                    src_objs["tables"].add(name)
+                elif typ == "index":
+                    src_objs["indexes"].add(name)
         except sqlite3.DatabaseError:
-            pass  # 压实失败不影响数据（dst 已可用）
-    finally:
+            pass
+        dst_objs = {"tables": set(), "indexes": set()}
+        for typ, name in dst.execute(
+                "SELECT type, name FROM sqlite_master "
+                "WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'"):
+            if typ == "table":
+                dst_objs["tables"].add(name)
+            elif typ == "index":
+                dst_objs["indexes"].add(name)
+        schema_missing = sorted(src_objs["tables"] - dst_objs["tables"])
+        index_missing = sorted(src_objs["indexes"] - dst_objs["indexes"])
+        count_mismatch = []
+        for t, rec in stats["tables"].items():
+            got = dst.execute(
+                f"SELECT COUNT(*) FROM main.{t}").fetchone()[0]
+            if got != rec.get("recovered"):
+                count_mismatch.append({"table": t,
+                                       "expected": rec.get("recovered"),
+                                       "got": got})
+        orphan_profile = None
+        if ("perf_requests" in dst_objs["tables"]
+                and "perf_config_profiles" in dst_objs["tables"]):
+            try:
+                orphan_profile = dst.execute(
+                    "SELECT COUNT(*) FROM main.perf_requests r "
+                    "LEFT JOIN main.perf_config_profiles p "
+                    "ON r.profile_id = p.id "
+                    "WHERE r.profile_id IS NOT NULL AND p.id IS NULL"
+                ).fetchone()[0]
+            except sqlite3.Error:
+                orphan_profile = None
+        checks = {"integrity": integrity, "foreign_key": fk,
+                  "schema_missing": schema_missing,
+                  "index_missing": index_missing,
+                  "count_mismatch": count_mismatch}
+        if orphan_profile is not None:
+            checks["orphan_profile_requests"] = orphan_profile
+        stats["checks"] = checks
+
+        # ---- 7. 四态分类 ----
+        # unknown：probe 模式（超帽不可知）/ 点查多于 COUNT（行真实但遍历
+        # 不可见）/ src 计数不可读（隐藏行不可验证）/ 缺失数超出已计数跳过
+        # （索引缺条目）。损失已被跳过计数完全解释的不算 unknown。
+        unknown = []
+        for t, rec in stats["tables"].items():
+            if (rec.get("mode") == "probe"
+                    or rec.get("extra_rows")
+                    or rec.get("src_count") == "unreadable"
+                    or rec.get("missing_rows", 0) > rec.get("skipped", 0)):
+                unknown.append(t)
+        stats["unknown"] = sorted(unknown)
+        lossy = (any(rec.get("mode") in ("salvage", "scan_rowwise")
+                     for rec in stats["tables"].values())
+                 or stats["totals"]["skipped_rows"] > 0
+                 or bool(stats["index_failures"])
+                 or "vacuum_error" in stats
+                 or any(r != "ok" for r in integrity)
+                 or bool(fk) or bool(schema_missing)
+                 or bool(index_missing) or bool(count_mismatch)
+                 or bool(orphan_profile))
+        if unknown:
+            stats["status"] = "unknown_loss"
+        elif lossy:
+            stats["status"] = "partial"
+        else:
+            stats["status"] = "ok"
+
+        # ---- 8. 原子改名就位 ----
         dst.close()
-    return stats
+        dst = None
+        os.replace(tmp_s, dst_s)
+        finalized = True
+        return stats
+    finally:
+        if src is not None:
+            try:
+                src.close()
+            except sqlite3.Error:
+                pass
+        if dst is not None:
+            try:
+                dst.close()
+            except sqlite3.Error:
+                pass
+        if not finalized:
+            for side in ("", "-wal", "-shm"):
+                try:
+                    if os.path.exists(tmp_s + side):
+                        os.remove(tmp_s + side)
+                except OSError:
+                    pass
