@@ -1573,6 +1573,19 @@
         badge.title = "最近一次成功采样在 " + Math.round(d.stale_seconds) + " 秒前（" + fresh.label(st) + "）。显示值为最后已知值。";
         card.appendChild(badge);
         card.classList.add("is-stale");
+      } else if (g.sample_timestamp != null && d.poll_interval_seconds) {
+        // 1.6 阶段一·修复8：页级新鲜但单卡陈旧（如 DB-only 历史卡、单卡采集
+        // 中断）——按 3×poll_interval 阈值单独标注，避免"整页正常"掩盖个别卡
+        // 的过期数据（客户端时钟近似；localhost 场景偏差可忽略）
+        var ageSec = Date.now() / 1000 - g.sample_timestamp;
+        if (ageSec > 3 * d.poll_interval_seconds) {
+          var cb = document.createElement("span");
+          cb.className = "gpu-stale";
+          cb.textContent = "数据已过期";
+          cb.title = "该卡最近一次成功采样在 " + Math.round(ageSec) + " 秒前。显示值为最后已知值。";
+          card.appendChild(cb);
+          card.classList.add("is-stale");
+        }
       }
       box.appendChild(card);
     });
@@ -1776,6 +1789,17 @@
       name.title = g.name || "";
       head.appendChild(idx);
       head.appendChild(name);
+      // 1.6 阶段一·修复8：单卡陈旧标注（与 GPU 页同 3×poll_interval 阈值）
+      if (g.sample_timestamp != null && d.poll_interval_seconds) {
+        var mAge = Date.now() / 1000 - g.sample_timestamp;
+        if (mAge > 3 * d.poll_interval_seconds) {
+          var mb = document.createElement("span");
+          mb.className = "gpu-stale";
+          mb.textContent = "已过期";
+          mb.title = "最近一次成功采样在 " + Math.round(mAge) + " 秒前（显示最后已知值）。";
+          head.appendChild(mb);
+        }
+      }
       card.appendChild(head);
 
       // BUG-D：N/A 传感器显示 "--"（不画 0）
@@ -2103,7 +2127,10 @@
     // tooltip 区分四时刻：最近检查/最近成功采样/最近有效样本/最近成功写入
     var lsWrap = $("ovLastSampleWrap"), lsEl = $("ovLastSample");
     if (lsWrap && lsEl) {
-      var lsTs = (s.last_success_at != null) ? s.last_success_at : s.last_update;
+      // 1.6 阶段一·修复1：按"字段存在性"而非"值非 null"判断——last_success_at
+      // 显式为 null = 本服务尚未成功采样（切到 B 后不得把旧 A 的 last_update
+      // 漏进来当 B 的"最近成功采样"）；仅后端完全无此字段（旧版本）才回退
+      var lsTs = ("last_success_at" in s) ? s.last_success_at : s.last_update;
       if (lsTs) {
         lsEl.textContent = F.formatTime(lsTs);
         var fmtTs = function (v) { return v != null ? F.formatTime(v) : "--"; };
@@ -3265,9 +3292,11 @@
       el.hidden = true;
     }
     // 可用数据不足所选窗口（§169：不假装 24h 完整）
+    // 1.6 阶段一·修复5：CSS .partial::after 已渲染 "· 可用数据 "+attr(data-note)
+    //（pages.css）——JS 只放时长，去掉重复前缀
     if (d.window_minutes < d.minutes) {
       el.classList.add("partial");
-      el.dataset.note = "可用数据 " + (d.window_minutes >= 60
+      el.dataset.note = (d.window_minutes >= 60
         ? (d.window_minutes / 60).toFixed(0) + " 小时"
         : d.window_minutes + " 分钟");
     } else {

@@ -193,7 +193,10 @@ class ServiceSwitchIsolationTests(StrataCollectorTestBase):
 
         self.collector._fetch_json = fetch_then_switch
         entries, ok = asyncio.run(self.collector.fetch_all_requests())
-        self.assertTrue(ok)
+        # 修复#3 后语义：fetch 在途时身份变化 -> 旧代结果整体丢弃
+        # （不再返回 ok=True 的旧代数据让调用方按新身份标注）
+        self.assertFalse(ok)
+        self.assertEqual(entries, [])
         self.assertIsNone(self.collector._requests_all_cache)
 
 

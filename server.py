@@ -326,6 +326,24 @@ def _slots_public(runtime) -> list[dict]:
     return out
 
 
+def _gpu_power_total_w(gpu) -> float | None:
+    """
+    1.6 阶段一·修复8：GPU 总功耗 = live 采集卡中"被监控且功耗可读取"的卡之和。
+
+    与 /api/gpu/status 列表同口径：device_uuids 过滤（空=全部监控）。
+    DB-only 陈旧卡（如种子注入/采集中断后的历史行）不计入当前功耗——列表侧
+    以每卡 sample_timestamp 标注陈旧；无任何可读取功耗 -> None（UI "不可用"，
+    不画 0）。
+    """
+    if gpu is None or not getattr(gpu, "available", False):
+        return None
+    monitored = set(getattr(gpu.config.gpu, "device_uuids", None) or [])
+    powers = [s.power_draw_w for s in (getattr(gpu, "latest", None) or [])
+              if s.power_draw_w is not None
+              and (not monitored or s.uuid in monitored)]
+    return float(sum(powers)) if powers else None
+
+
 def _power_percent(draw_w: float | None, limit_w: float | None) -> float | None:
     """GPU 功耗占比 = draw / limit * 100。**只有两个值都存在且 limit > 0 才计算**
     （1.1 语义：缺任一 -> None，绝不显示假数值；UI 显示 --）。"""
@@ -961,10 +979,11 @@ def build_app(
                     want = float(system.config.system.poll_interval_seconds)
                     if want != sys_entry.sched.interval:
                         sys_entry.sched.set_interval(want)
-                # 同步 GPU 功耗（组件功耗合计 = CPU + 全部 GPU；GPU 无数据 -> None）
+                # 同步 GPU 功耗（1.6 阶段一·修复8：与 /api/gpu/status 列表同
+                # 口径——只计"被监控（device_uuids）且功耗可读取"的 live 卡；
+                # GPU 无数据 -> None，UI 显示"不可用"而非 0W）
                 if gpu is not None:
-                    powers = [s.power_draw_w for s in gpu.latest if s.power_draw_w is not None]
-                    system.set_gpu_power_total(sum(powers) if powers else None)
+                    system.set_gpu_power_total(_gpu_power_total_w(gpu))
                 # 同步高级传感器（provider 不可用时字段保持 None -> UI 显示 --）
                 if sensors is not None:
                     snap = sensors.snapshot()
@@ -1699,6 +1718,9 @@ def build_app(
                     "pcie_generation": row["pcie_generation"],
                     "pcie_width": row["pcie_width"],
                     # ---- 1.1 高级遥测（旧字段全部保留；新字段缺失 -> None）----
+                    # 1.6 阶段一·修复8：每卡采样时间——页级新鲜但单卡陈旧
+                    # （DB-only 历史卡/单卡采集中断）时前端据此单独标注
+                    "sample_timestamp": row.get("timestamp"),
                     "memory_controller_percent": row.get("memory_controller_percent"),
                     "power_limit_w": row.get("power_limit_w"),
                     "power_percent": _power_percent(row.get("power_draw_w"), row.get("power_limit_w")),
@@ -2603,11 +2625,16 @@ def build_app(
 
     @app.get("/api/perf/config-events")
     async def api_perf_config_events(server: str | None = None,
-                                     limit: int = 500) -> dict:
+                                     limit: int = 500,
+                                     start: float | None = None,
+                                     end: float | None = None) -> dict:
         """1.4.2 §5：配置事件时间线（startup/poll/reconnect/backfill 观测）。
 
         ts 倒序；source 标明观测来源；request_count 为 backfill 轮拉取条数。
         1.6 #7：无请求级能力且未显式 server= 时返回 200+空列表+capability。
+        1.6 阶段一·修复6：start/end 窗口参数（[start, end) epoch 秒）——events
+        只含窗口内事件；baseline=窗口起点前最后一条配置事件（时间线首段的既有
+        配置起点；None 时前端标"未知配置"段）。
         """
         sid, capability = _perf_source()
         server_id = server or sid
@@ -2616,10 +2643,15 @@ def build_app(
         except (TypeError, ValueError):
             limit = 500
         if server_id is None:
-            return {"server_id": None, "events": [], "capability": capability}
-        events = db.get_perf_config_events(server_id, limit)
+            return {"server_id": None, "events": [], "baseline": None,
+                    "capability": capability}
+        events = db.get_perf_config_events(server_id, limit,
+                                           start_ts=start, end_ts=end)
+        baseline = None
+        if start is not None:
+            baseline = db.get_perf_config_baseline(server_id, start)
         return {"server_id": server_id, "events": events,
-                "capability": capability}
+                "baseline": baseline, "capability": capability}
 
     @app.get("/api/perf/config-diff")
     async def api_perf_config_diff(server: str | None = None,
@@ -3567,6 +3599,7 @@ def build_app(
                 "temperature_c": g.get("temperature_c"),
                 "power_draw_w": g.get("power_draw_w"),
                 "power_limit_w": g.get("power_limit_w"),
+                "sample_timestamp": g.get("sample_timestamp"),  # 1.6 修复8：每卡采样时间
                 "throttle_reasons": g.get("throttle_reasons") or [],
                 "ecc_uncorrected_volatile": (g.get("ecc") or {}).get("uncorrected_volatile"),
             })
@@ -3577,6 +3610,8 @@ def build_app(
             "gpus": gpus_out,
             "sample_timestamp": gpu_payload.get("last_update"),
             "stale_seconds": gpu_payload.get("stale_seconds"),
+            # 1.6 修复8：前端按 3×poll_interval 阈值标注单卡陈旧
+            "poll_interval_seconds": gpu_payload.get("poll_interval_seconds"),
         }
 
         # ---- integrity（今日窗口；与 /api/data/quality + /api/health 同源） ----
@@ -5234,6 +5269,10 @@ def build_app(
           busy_slots），超过 2000 点做 bucket 降采样（_downsample_throughput）。
         - window_avg：窗口加权平均吞吐（_throughput_window_avg，Δtoken/Δseconds，
           不是逐样本 TPS 简单平均）。
+        - 1.6 阶段一·修复7 字段区分：last_sample_ts=最后采样时间（空闲也推进）；
+          last_activity_ts=最后一次"真正推理活动"的采样时间（processing/busy
+          或 prompt/output delta 非零；窗口内无活动 -> null）；
+          available_minutes/window_minutes=有效数据覆盖时长；minutes=用户选择范围。
         - 采集缺口（Monitoring Gap）由前端按 timestamp 间隔 > poll*3 判断线
           （§44-§45），这里原样保留 null（connectNulls=false）。
         """
@@ -5247,13 +5286,26 @@ def build_app(
         # 加权平均在**原始**样本上算（精确），降采样只用于画图
         avg = _throughput_window_avg(samples)
         plot = _downsample_throughput(samples)
+        # 1.6 阶段一·修复7：区分"最后采样时间"与"最后推理活动时间"——
+        # live_samples 空闲时照常落 0 delta 样本（timestamp 持续推进），原
+        # last_activity_ts=最后样本时间会让空闲页显示"刚刚推理"。活动=
+        # requests_processing/busy_slots>0 或 prompt/output delta>0（与 samples
+        # 同窗；窗口内无活动 -> null）。
+        def _has_activity(s):
+            return bool((s.get("requests_processing") or 0) > 0
+                        or (s.get("busy_slots") or 0) > 0
+                        or (s.get("prompt_delta") or 0) > 0
+                        or (s.get("output_delta") or 0) > 0)
+        last_active_ts = next(
+            (s["timestamp"] for s in reversed(samples) if _has_activity(s)), None)
         return {
             "minutes": capped,
             "available_minutes": available_minutes,
             "window_minutes": window,
             "window_avg": avg,
             "samples": plot,
-            "last_activity_ts": (samples[-1]["timestamp"] if samples else None),
+            "last_sample_ts": (samples[-1]["timestamp"] if samples else None),
+            "last_activity_ts": last_active_ts,
         }
 
     @app.get("/api/live")

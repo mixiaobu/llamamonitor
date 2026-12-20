@@ -758,6 +758,9 @@ class StrataCollector:
         self.last_attempt_at = None
         self.last_success_at = None
         self.last_persisted_at = None
+        # 1.6 阶段一·修复1 配套：旧字段 last_update 一并归零（与 llama 切换
+        # 行为一致；否则切换后 /api/overview service.last_update 仍带旧服务值）
+        self.last_update = None
         self.last_snapshot = None
         self._last_online = None
         self._offline_streak = 0
@@ -2085,10 +2088,16 @@ class StrataCollector:
         entries: list = []
         if ok and isinstance(payload, dict):
             entries = build_recent_requests(payload, limit=REQUESTS_ALL_MAX)
-        if ok and identity == (self.server_id, self.metrics_rel_path, self._epoch):
-            # 1.6 项1 场景D：请求期间服务切换——旧身份/旧代结果不写当前缓存
-            self._requests_all_cache = (identity, mono, entries)
-        return entries, ok
+        if not ok:
+            return [], False
+        if identity != (self.server_id, self.metrics_rel_path, self._epoch):
+            # 1.6 阶段一·修复2：请求期间服务切换/配置变更——旧代结果整体丢弃
+            # （不写缓存也不返回给调用方：旧代 entries 不再被当前页面消费，
+            # 调用方 available:false 契约一致；下一轮触发自然拉新服务数据）
+            return [], False
+        # 1.6 项1 场景D：身份未变才写当前缓存
+        self._requests_all_cache = (identity, mono, entries)
+        return entries, True
 
     # ---- 静态信息（props/models/health 合并） ----
 

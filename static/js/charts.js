@@ -596,6 +596,21 @@
     return breaks;
   }
 
+  /* 1.6 阶段一·修复4：孤立点 = 同系列前后邻皆 null 的实值点（含 gap 断点
+     拆分出的单点段）。线在孤立点处没有相邻线段可画，showSymbol=false 时
+     完全不可见——用同名散点系列叠加保证可见（确定性渲染，不依赖 ECharts
+     对 per-item symbol 的行为差异）。 */
+  function _isolatedPoints(data) {
+    var iso = [];
+    for (var i = 0; i < data.length; i++) {
+      if (data[i][1] == null) continue;
+      var prev = i > 0 ? data[i - 1][1] : null;
+      var next = i < data.length - 1 ? data[i + 1][1] : null;
+      if (prev == null && next == null) iso.push(data[i]);
+    }
+    return iso;
+  }
+
   function renderTpsChart(containerId, id, samples, opts) {
     var c = chart(id);
     if (!c) return;
@@ -615,19 +630,36 @@
     var breaks = _gapBreaks(pts, opts.pollIntervalSec);
     // 系列数据：缺口处插 [ts,null]（connectNulls=false -> 断线；
     // 同一 ts 的 null→实值段不连线，避免竖直假线）
-    function series(name, field, color) {
+    function buildData(field) {
       var data = [];
       for (var i = 0; i < pts.length; i++) {
         var ts = Math.round(pts[i].timestamp * 1000);
         if (breaks[i]) data.push([ts, null]);
         data.push([ts, pts[i][field] == null ? null : Number(pts[i][field])]);
       }
-      var vals = data.map(function (d) { return d[1]; });
+      return data;
+    }
+    function scatterSeries(name, field, color) {
+      var iso = _isolatedPoints(buildData(field));
+      if (!iso.length) return null;
+      return {
+        name: name, type: "scatter",
+        symbol: "circle", symbolSize: 7,
+        itemStyle: { color: color },
+        z: 5,
+        data: iso,
+      };
+    }
+    function series(name, field, color) {
+      var data = buildData(field);
       // 单点（含 gap 拆分后的单点段）必须显示 symbol（§59）
+      // 1.6 阶段一·修复4：按系列独立判断——共用 actPts（任一通道非 null）
+      // 会让"Prompt 1 点 + Decode 59 点"时两条线都隐藏 symbol
+      var fvals = data.filter(function (d) { return d[1] != null; }).length;
       return {
         name: name, type: "line",
         symbol: "circle", symbolSize: 5,
-        showSymbol: actPts.length <= 7,
+        showSymbol: fvals <= 7,
         emphasis: { focus: "series" },
         lineStyle: { width: 2, color: color },
         itemStyle: { color: color },
@@ -644,11 +676,13 @@
         trigger: "axis",
         formatter: function (params) {
           if (!params || !params.length) return "";
+          // 修复4：孤立点散点系列与同名线系列同刻重复——行渲染只取线系列
+          var rows = params.filter(function (it) { return it.seriesType !== "scatter"; });
           var ts0 = Math.round(params[0].value[0] / 1000);
           var src = tsIndex[ts0] || {};
           var head = "<div style='font-weight:600;margin-bottom:4px'>" + F.formatHM(ts0) + "</div>";
           var lines = head;
-          params.forEach(function (it) {
+          rows.forEach(function (it) {
             lines += "<div style='display:flex;justify-content:space-between;gap:16px'>" +
               "<span>" + it.marker + it.seriesName + "</span><span style='font-variant-numeric:tabular-nums'>" +
               (it.value[1] == null ? "--" : F.formatTps(it.value[1]) + " tok/s") + "</span></div>";
@@ -675,7 +709,10 @@
       series: [
         series("Prompt TPS", "prompt_tps", col.tpsPrompt),
         series("Decode TPS", "decode_tps", col.tpsDecode),
-      ],
+      ].concat([
+        scatterSeries("Prompt TPS", "prompt_tps", col.tpsPrompt),
+        scatterSeries("Decode TPS", "decode_tps", col.tpsDecode),
+      ].filter(Boolean)),
     }, true);
   }
 
@@ -713,16 +750,31 @@
       return data;
     }
     function mkSeries(name, field, color, xIdx, yIdx) {
+      var data = seriesData(field);
+      // 1.6 阶段一·修复4：按系列独立判断（与 renderTpsChart 同规则）
+      var fvals = data.filter(function (d) { return d[1] != null; }).length;
       return {
         name: name, type: "line",
         xAxisIndex: xIdx, yAxisIndex: yIdx,
         symbol: "circle", symbolSize: 5,
-        showSymbol: actPts.length <= 7,
+        showSymbol: fvals <= 7,
         emphasis: { focus: "series" },
         lineStyle: { width: 2, color: color },
         itemStyle: { color: color },
         connectNulls: false,
-        data: seriesData(field),
+        data: data,
+      };
+    }
+    function mkScatter(name, field, color, xIdx, yIdx) {
+      var iso = _isolatedPoints(seriesData(field));
+      if (!iso.length) return null;
+      return {
+        name: name, type: "scatter",
+        xAxisIndex: xIdx, yAxisIndex: yIdx,
+        symbol: "circle", symbolSize: 7,
+        itemStyle: { color: color },
+        z: 5,
+        data: iso,
       };
     }
     var tsIndex = {};
@@ -783,7 +835,10 @@
       series: [
         mkSeries("Prompt TPS", "prompt_tps", col.tpsPrompt, 0, 0),
         mkSeries("Decode TPS", "decode_tps", col.tpsDecode, 1, 1),
-      ],
+      ].concat([
+        mkScatter("Prompt TPS", "prompt_tps", col.tpsPrompt, 0, 0),
+        mkScatter("Decode TPS", "decode_tps", col.tpsDecode, 1, 1),
+      ].filter(Boolean)),
     }, true);
   }
 

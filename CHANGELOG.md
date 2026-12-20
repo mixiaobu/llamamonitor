@@ -336,6 +336,55 @@ checks 五件套：check_backend 8/8；check_frontend 18/18；verify_intervals
 请求 41–103 次。证据：artifacts/ui-160-redesign/（3 镜）+ ui-160-stage7/
 （43 镜）+ ui-160-stage8/（性能审计 JSON）。
 
+### 数据一致性与显示修复批（最终精修六阶段任务书 · 阶段一，2026-12-20）
+
+> 阶段一：独立复核 8 问题修复。不打 tag、不发布、version.py 保持 1.5.0。
+
+- **① 概览服务卡最后样本时间三态**：`renderOvService` 改 `last_success_at`
+  字段存在性判断（字段不存在→回退 `last_update`、显式 null→「未采集」、
+  有效→时间戳）；Strata 切换 `_isolate_service` 同步重置 `last_update`
+  ——切到 B 服务后旧 A 的最后样本时间不再漏入。
+- **② fetch_all_requests 旧代结果整体丢弃**：调用前捕获身份
+  `(server_id, metrics_rel_path, _epoch)`，fetch 在途时身份变化则
+  `return [], False`——旧代数据不再被按新服务身份标注返回；前端
+  `loadRequests` 已有 `reqSeq` 序号护栏（1.6 #8），两端闭环。场景D
+  测试按新语义更新（在途切换 → ok=False、缓存不写）。
+- **③ 测试去真实 9091 依赖**：`test_strata_timestamps_progress_and_reset`
+  改 `_fetch_text` stub（fixture metrics_idle.json），不再依赖真实
+  Strata 网关；断言补 `last_update` 推进与重置。
+- **④ charts.js 每曲线独立 showSymbol**：吞吐双图 `_isolatedPoints`
+  孤立点（前后邻皆 null 而实值非 null）散点系列常显，主系列 ≤7 点
+  才开 showSymbol，缺口断线不插值——孤立点不再被 `showSymbol:false`
+  吞掉。
+- **⑤ 「可用数据」重复文案**：概览 `data-note` 去前缀（页头徽标已承载），
+  仅保留数据范围说明。
+- **⑥ 配置时间线遵守时间筛选**：`loadEvents` 按所选范围取数（limit
+  5000 + 窗口参数）；后端 `get_perf_config_events(start_ts, end_ts)` +
+  `get_perf_config_baseline`（窗前最后有效配置）；前端：baseline 首段
+  （synthetic）、未知来源虚线段（`.phase-unknown`）、窗口含当前时刻才
+  标「进行中」、同指纹稳定色（fp 哈希）、`fmtDur` 中文自然时长、带容器
+  `overflow-x:auto` 收敛。
+- **⑦ /api/throughput 活动语义**：`last_activity_ts` 从「最后样本时间」
+  改「最后推理活动时间」（processing/busy>0 或 prompt/output delta>0，
+  逆序扫描）；新增 `last_sample_ts` 保留原语义——「最后活跃」不再把
+  空闲采样误报为推理活动。
+- **⑧ GPU 功耗聚合口径统一**：新增 `_gpu_power_total_w`（device_uuids
+  监控过滤 + 非 null 每卡功耗求和），概览 system 功耗与 `/api/gpu`
+  列表同源；仅监控 N/A 卡 → 「不可用」（不画 0W）；每 GPU 卡携带
+  `sample_timestamp`（`/api/gpu/status` + overview gpus 块 +
+  `poll_interval_seconds`），前端超 3×轮询间隔单卡「已过期」徽标
+  ——「概览 GPU0 39W / GPU1 不可用 / GPU2 181W 而主机摘要 39W」的双源
+  分裂消解。
+
+**测试与验证**：新增 4 例（`test_gpu_api.PowerAggregation160Tests` 三卡
+fixture：两卡有功耗+一卡 N/A → 合计 150.5W / 监控过滤 / 仅 N/A → None /
+每卡 sample_timestamp）；全量回归 **1112/1112 OK**；checks 五件套：
+check_backend 8/8、check_frontend 18/18、verify_intervals 5/5 PASS、UI
+审计（8912 实机）page-fails 0 / console-errors 0、性能审计三页 DOM
+2373–4888 / heap 10–21MB / 空闲 41–103 请求/30s（与阶段八基线相当）。
+受影响模块复跑全绿：gpu 25 / llama_ns 14 / strata_rel 27 / perf 83 /
+api 17 / terminology 92 / coverage 5。
+
 ## [1.5.1] - 2026-12-18（验收进行中，暂未打 tag/发布）
 
 **正确性修复（任务书第二步）**：9 项已复现缺陷 + 4 项源码风险复核。

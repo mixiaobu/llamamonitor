@@ -137,12 +137,17 @@
     return (Number(v) * 100).toFixed(1) + "%";
   }
 
+  /* 1.6 阶段一·修复6：自然中文时长（任务书：不再用 "X min Y s" 混排）。 */
   function fmtDur(v) {
     if (v === null || v === undefined || isNaN(v)) return "—";
-    var s = Number(v);
-    if (s < 10) return s.toFixed(2) + " s";
-    if (s < 600) return s.toFixed(1) + " s";
-    return Math.floor(s / 60) + " min " + Math.round(s % 60) + " s";
+    var s = Math.max(0, Math.round(Number(v)));
+    if (s < 60) return s + " 秒";
+    var m = Math.floor(s / 60);
+    if (m < 60) return m + " 分钟";
+    var h = Math.floor(m / 60);
+    if (h < 24) return (m % 60) ? h + " 小时 " + (m % 60) + " 分钟" : h + " 小时";
+    var d = Math.floor(h / 24);
+    return (h % 24) ? d + " 天 " + (h % 24) + " 小时" : d + " 天";
   }
 
   /* 显存：strata_hardware.gpu_mem_used 为字节（与 Strata 遥测/假服务器一致） */
@@ -342,10 +347,18 @@
     });
   }
 
-  /* 1.4.2：配置变更时间线（只观测不推断；ts 倒序，最多 500 条） */
+  /* 1.4.2：配置变更时间线（只观测不推断）。
+     1.6 阶段一·修复6：按当前筛选窗口（start/end）查询 + limit 5000；后端另
+     返回 baseline（窗口起点前最后一条配置事件）——时间线首段=窗口起点的既有
+     配置而非"未知"。失败保留旧时间线。 */
   function loadEvents() {
-    return LM.api.get("/api/perf/config-events?limit=500").then(function (data) {
+    var b = bounds();
+    var qs = "limit=5000";
+    if (b.start !== null) qs += "&start=" + b.start;
+    if (b.end !== null) qs += "&end=" + b.end;
+    return LM.api.get("/api/perf/config-events?" + qs).then(function (data) {
       state.events = (data && data.events) || [];
+      state.eventsBaseline = (data && data.baseline) || null;
       markOk("events");
     }).catch(function () {
       /* 1.6 风险2：失败保留旧时间线（无筛选依赖，恒可保留） */
@@ -901,53 +914,100 @@
     return fmtNum(rec) + " 次 / " + fmtPct(cov);
   }
 
-  /* 1.4.2：配置变更时间线（startup/poll/reconnect/backfill 观测） */
+  /* 1.4.2：配置变更时间线（startup/poll/reconnect/backfill 观测）。
+     1.6 阶段一·修复6 窗口感知重写：
+     - 首段=baseline（窗口起点既有配置；无 baseline 且有窗口内事件 -> "未知
+       配置"虚线段，不假装知道窗口起点的配置状态）；
+     - 窗口内连续同指纹事件合并为段；段宽 ∝ 时长；
+     - 历史窗口（end 已过）末段不标"进行中"——事件已完整；
+     - 颜色按指纹哈希稳定映射（同一配置恒同色——A→B→A 的两段 A 同色）；
+     - 来源中文（启动/重连/轮询/回填）；时长按自然中文（秒/分钟/小时/天）。 */
+  var SRC_ZH = { startup: "启动", reconnect: "重连", poll: "轮询", backfill: "回填" };
+
+  function fpColor(fp) {
+    var h = 0;
+    for (var i = 0; i < fp.length; i++) h = (h * 31 + fp.charCodeAt(i)) >>> 0;
+    return "phase-" + (h % 6);
+  }
+
   function renderEvents() {
     var wrap = $("perfEventsWrap");
     var hint = $("perfEventsHint");
     if (!wrap) return;
-    if (!state.events.length) {
+    if (!state.events.length && !state.eventsBaseline) {
       wrap.innerHTML = "";
       if (hint) hint.textContent = "暂无配置变更记录——引擎配置指纹变化时自动记录。";
       return;
     }
-    /* 1.6 阶段六：A→B→A 阶段带（任务书：时间线 A→B→A 三阶段）——events 为 ts
-       倒序，反转成时间正序后连续同指纹合并为一个阶段；段宽 ∝ 时长（最小可见
-       宽），字母按出现顺序指派（A/B/C…），摘要行给阶段数/切换次数/模式。
-       最后一段=进行中（至当前时刻）。悬停 title 给指纹/时长/来源/档案/请求数。 */
-    var band = "";
-    var asc = state.events.slice().reverse();
+    var b = bounds();
+    var nowS = Date.now() / 1000;
+    var winStart = (b.start !== null) ? b.start : null;
+    var winEnd = (b.end !== null) ? b.end : nowS;
+    var liveWindow = winEnd >= nowS - 30;   // 窗口 reaching 现在 -> 末段可标"进行中"
+    var asc = (state.events || []).slice().reverse();  // ts 升序
+    // 1) 构建阶段：baseline（或未知段）作起点 + 窗口内事件切段
     var phases = [];
-    asc.forEach(function (e) {
-      var fp = String(e.fingerprint || "");
-      var last = phases.length ? phases[phases.length - 1] : null;
-      if (last && last.fp === fp) last.end = e.ts;
-      else phases.push({ fp: fp, start: e.ts, end: e.ts, source: e.source, profileId: e.profile_id, requests: e.request_count || 0 });
-    });
+    var base = state.eventsBaseline;
+    if (winStart !== null) {
+      if (base && base.fingerprint) {
+        phases.push({ fp: String(base.fingerprint), start: winStart,
+                      source: base.source, profileId: base.profile_id,
+                      requests: base.request_count || 0, synthetic: true });
+      } else if (asc.length) {
+        // 窗口起点的配置状态未知（无历史事件）——单独标记，不假装知道
+        phases.push({ fp: "", start: winStart, unknown: true });
+      }
+      asc.forEach(function (e) {
+        if (e.ts < winStart || e.ts >= winEnd) return;
+        var fp = String(e.fingerprint || "");
+        var last = phases.length ? phases[phases.length - 1] : null;
+        // baseline 与窗口内首事件同指纹 -> 并入首段（同色延续，不重复成段）
+        if (last && last.fp === fp && !last.unknown) last.end = e.ts;
+        else phases.push({ fp: fp, start: e.ts, source: e.source,
+                           profileId: e.profile_id, requests: e.request_count || 0 });
+      });
+    } else {
+      asc.forEach(function (e) {
+        var fp = String(e.fingerprint || "");
+        var last = phases.length ? phases[phases.length - 1] : null;
+        if (last && last.fp === fp) last.end = e.ts;
+        else phases.push({ fp: fp, start: e.ts, source: e.source,
+                           profileId: e.profile_id, requests: e.request_count || 0 });
+      });
+    }
+    var band = "";
     if (phases.length) {
       var letters = {}, order = 0;
       phases.forEach(function (p) {
+        if (p.unknown) return;
         if (!(p.fp in letters)) letters[p.fp] = String.fromCharCode(65 + order++);
       });
-      var nowS = Date.now() / 1000;
-      var totalSec = Math.max(1, nowS - phases[0].start);
+      var segEnd = liveWindow ? nowS : winEnd;
+      var totalSec = Math.max(1, segEnd - phases[0].start);
       var segs = "";
       phases.forEach(function (p, i) {
-        var end = i + 1 < phases.length ? phases[i + 1].start : nowS;
+        var end = i + 1 < phases.length ? phases[i + 1].start : segEnd;
         var dur = Math.max(0, end - p.start);
         var grow = Math.max(3, Math.round(dur / totalSec * 100));
-        var L = letters[p.fp];
-        var tip = L + " · 指纹 " + p.fp.slice(0, 12) + "… · " + fmtTs(p.start, true) + " 起 · 时长 "
-          + fmtDur(dur) + (i + 1 < phases.length ? "" : " · 进行中")
-          + " · 来源 " + (p.source || "—")
+        var isLast = i + 1 >= phases.length;
+        var L = p.unknown ? "?" : letters[p.fp];
+        var cls = p.unknown ? "perf-phase-seg phase-unknown"
+                            : "perf-phase-seg " + fpColor(p.fp);
+        var tip = (p.unknown
+          ? "未知配置 · " + fmtTs(p.start, true) + " 起 · 时长 " + fmtDur(dur)
+          : L + " · 指纹 " + (p.fp ? p.fp.slice(0, 12) + "…" : "—") + " · "
+            + fmtTs(p.start, true) + " 起 · 时长 " + fmtDur(dur)
+            + (isLast && liveWindow ? " · 进行中" : ""))
+          + (p.synthetic ? "（窗口起点既有配置）" : "")
+          + " · 来源 " + (p.unknown ? "—" : (SRC_ZH[p.source] || p.source || "—"))
           + " · 档案 " + (p.profileId === null || p.profileId === undefined ? "—" : profileName(p.profileId))
-          + " · 回填请求 " + fmtNum(p.requests);
-        segs += '<div class="perf-phase-seg phase-' + (i % 6) + '" style="flex-grow:' + grow
+          + " · 回填请求 " + fmtNum(p.requests || 0);
+        segs += '<div class="' + cls + '" style="flex-grow:' + grow
           + '" title="' + esc(tip) + '"><span>' + esc(L) + "</span></div>";
       });
-      var pattern = phases.map(function (p) { return letters[p.fp]; }).join("→");
+      var pattern = phases.map(function (p) { return p.unknown ? "?" : letters[p.fp]; }).join("→");
       band = '<div class="perf-phase-band-wrap"><div class="perf-phase-summary">配置阶段 '
-        + phases.length + " 个 · 切换 " + (phases.length - 1) + " 次"
+        + phases.length + " 个 · 切换 " + Math.max(0, phases.length - 1) + " 次"
         + (phases.length <= 8 ? " · 模式 " + esc(pattern) : "") + "</div>"
         + '<div class="perf-phase-band" aria-hidden="true">' + segs + "</div></div>";
     }
@@ -956,7 +1016,7 @@
       rows += "<tr>"
         + '<td data-label="时间">' + esc(fmtTs(e.ts, true)) + "</td>"
         + '<td data-label="配置指纹"><code>' + esc(String(e.fingerprint || "").slice(0, 12)) + "…</code></td>"
-        + '<td data-label="来源">' + esc(e.source || "—") + "</td>"
+        + '<td data-label="来源">' + esc(SRC_ZH[e.source] || e.source || "—") + "</td>"
         + '<td data-label="对应档案">' + esc(e.profile_id === null || e.profile_id === undefined ? "—" : profileName(e.profile_id)) + "</td>"
         + '<td data-label="回填请求数">' + esc(e.request_count === null || e.request_count === undefined ? "—" : fmtNum(e.request_count)) + "</td>"
         + "</tr>";
@@ -966,7 +1026,7 @@
       + "<th>时间</th><th>配置指纹</th><th>来源</th><th>对应档案</th><th>回填请求数</th>"
       + "</tr></thead><tbody>" + rows + "</tbody></table>";
     if (hint) {
-      hint.textContent = "最多显示 500 条（ts 倒序）；时间线只记录指纹变化，不记录参数内容。";
+      hint.textContent = "最多显示 5000 条（ts 倒序，随所选时间窗过滤）；时间线只记录指纹变化，不记录参数内容。";
     }
   }
 

@@ -3016,18 +3016,44 @@ class Database:
             return False
 
     def get_perf_config_events(self, server_id: str | None = None,
-                               limit: int = 500) -> list[dict]:
-        """配置事件时间线（ts 倒序）；server_id 为空时跨服务器。"""
+                               limit: int = 500,
+                               start_ts: float | None = None,
+                               end_ts: float | None = None) -> list[dict]:
+        """配置事件时间线（ts 倒序）；server_id 为空时跨服务器。
+
+        1.6 阶段一·修复6：start_ts/end_ts 可选窗口过滤（[start_ts, end_ts)，
+        左闭右开——与 /api/perf/requests 窗口口径一致）。
+        """
         conn = self._connect()
         where, args = [], []
         if server_id:
             where.append("server_id = ?")
             args.append(server_id)
+        if start_ts is not None:
+            where.append("ts >= ?")
+            args.append(start_ts)
+        if end_ts is not None:
+            where.append("ts < ?")
+            args.append(end_ts)
         clause = (" WHERE " + " AND ".join(where)) if where else ""
         rows = conn.execute(
             "SELECT * FROM perf_config_events" + clause +
             " ORDER BY ts DESC LIMIT ?", (*args, limit)).fetchall()
         return [dict(r) for r in rows]
+
+    def get_perf_config_baseline(self, server_id: str | None,
+                                 before_ts: float) -> dict | None:
+        """1.6 阶段一·修复6：before_ts 之前最后一条配置事件（窗口起点的既有
+        配置状态——时间线首段需要起点）；无事件返回 None。"""
+        conn = self._connect()
+        where, args = ["ts < ?"], [before_ts]
+        if server_id:
+            where.insert(0, "server_id = ?")
+            args.insert(0, server_id)
+        row = conn.execute(
+            "SELECT * FROM perf_config_events WHERE " + " AND ".join(where) +
+            " ORDER BY ts DESC LIMIT 1", args).fetchone()
+        return dict(row) if row else None
 
     def get_last_perf_config_fingerprint(self, server_id: str) -> str | None:
         """该服务器最近一条配置事件的指纹（无事件返回 None）。"""

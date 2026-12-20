@@ -35,7 +35,7 @@ from collector import MetricsCollector, parse_metrics
 from configutil import loopback_app, make_config
 from db import Database
 from gpu_collector import GpuCollector, GpuSnapshot
-from server import build_app
+from server import build_app, _gpu_power_total_w
 
 # 1.1.0：20 列 fast query（列序见 gpu_collector.NVSMI_QUERY）
 GPU_ROW = ("0, GPU-API-1, Test GPU, 5120, 8192, 77, 58, 58, 240.5, 350.0, 62, "
@@ -614,6 +614,121 @@ class GpuApiTests(unittest.TestCase):
         # R6：pos0 +6（12->18），pos2 +4（5->9）—— 重启不影响
         self.assertEqual(pos_sum("0"), 28)
         self.assertEqual(pos_sum("2"), 7)
+
+
+class PowerAggregation160Tests(unittest.TestCase):
+    """1.6 阶段一·修复8：三卡 fixture（两卡有功耗、一卡 N/A）分层验证 GPU 功耗聚合。
+
+    链路：nvidia-smi 假输出 -> gpu_collector 解析（N/A -> None，_parse_number）
+    -> gpu.latest -> _gpu_power_total_w（device_uuids 监控过滤 + 非 null 求和）
+    -> /api/gpu/status 与 /api/overview 每卡 sample_timestamp（前端单卡陈旧标注）。
+    判定背景：概览"GPU0 39W / GPU1 不可用 / GPU2 181W"而主机摘要 39W——列表源
+    （DB 每卡最新）与功耗合计源（live 采集卡）分裂；GPU 列表含 DB-only 陈旧卡
+    （种子注入伪影），合计却漏掉未监控过滤（真实缺口）。修复后两源同口径。
+    """
+
+    # 20 列 nvidia-smi CSV（列序同 GPU_ROW/NVSMI_QUERY）：
+    # idx,uuid,name,mem_used,mem_total,util,mem_ctrl,temp,power_draw,power_limit,
+    # fan,sm_clock,mem_clock,pstate,...
+    # B 卡 power_draw/power_limit/fan 全 N/A（T400 实机行为：不上报功耗）
+    ROW_A = ("0, GPU-PW-A, Test GPU A, 1024, 8192, 50, 40, 55, 100.0, 350.0, 40, "
+             "1900, 9501, P0, 3, 16, 4, 16, 566.36, 0x0")
+    ROW_B = ("1, GPU-PW-B, Test GPU B, 2048, 4096, 30, 25, 45, N/A, N/A, N/A, "
+             "1800, 9000, P0, 3, 8, 4, 8, 566.36, 0x0")
+    ROW_C = ("2, GPU-PW-C, Test GPU C, 512, 8192, 20, 30, 50, 50.5, 300.0, 35, "
+             "1900, 9501, P0, 4, 16, 8, 16, 566.36, 0x0")
+    ROWS_3 = "\n".join([ROW_A, ROW_B, ROW_C])
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self._dbs: list[Database] = []
+        self._clients: list[TestClient] = []
+        self._patches: list = []
+        self._patch = mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.tmp / "lad")})
+        self._patch.start()
+
+    def tearDown(self):
+        for c in self._clients:
+            try:
+                c.__exit__(None, None, None)
+            except Exception:
+                pass
+        for p in self._patches:
+            p.stop()
+        for db in self._dbs:
+            try:
+                db.close()
+            except Exception:
+                pass
+        self._patch.stop()
+        self._tmp.cleanup()
+
+    def _start(self, device_uuids=None):
+        cfg = make_config()
+        cfg.gpu.poll_interval_seconds = 3600.0  # 测试期间周期任务不触发
+        if device_uuids is not None:
+            cfg.gpu.device_uuids = list(device_uuids)
+        db = Database(self.tmp / "gpu160.db")
+        self._dbs.append(db)
+        collector = MetricsCollector(cfg, db)
+
+        async def _slots_mock():
+            return None
+
+        async def _fetch():
+            return None
+
+        collector._fetch_slots = _slots_mock
+        collector._fetch_parsed = _fetch
+        gpu_obj = _gpu_collector(cfg, db, row=self.ROWS_3)
+        smi_patch = mock.patch(
+            "gpu_collector.find_nvidia_smi", return_value=Path("/fake/nvidia-smi")
+        )
+        smi_patch.start()
+        self._patches.append(smi_patch)
+        app = build_app(db, collector, None, gpu_obj)
+        client = TestClient(loopback_app(app))
+        client.__enter__()
+        self._clients.append(client)
+        return client, db, gpu_obj
+
+    def test_three_card_power_total_excludes_na_card(self):
+        """两卡有功耗 + 一卡 N/A：gpu.latest 3 卡，合计 = A+C = 150.5W。"""
+        _client, _db, gpu = self._start()
+        self.assertTrue(gpu.available)
+        self.assertEqual(len(gpu.latest), 3)
+        by_uuid = {s.uuid: s.power_draw_w for s in gpu.latest}
+        self.assertEqual(by_uuid["GPU-PW-A"], 100.0)
+        self.assertIsNone(by_uuid["GPU-PW-B"])  # N/A -> None（不把 'N/A' 传前端）
+        self.assertEqual(by_uuid["GPU-PW-C"], 50.5)
+        self.assertAlmostEqual(_gpu_power_total_w(gpu), 150.5)
+
+    def test_monitored_filter_keeps_only_selected(self):
+        """修复8 真实缺口：device_uuids=[A] -> 合计只含 A（C 有功耗也不计）。"""
+        _client, _db, gpu = self._start(device_uuids=["GPU-PW-A"])
+        self.assertAlmostEqual(_gpu_power_total_w(gpu), 100.0)
+
+    def test_monitored_filter_only_na_card_gives_none(self):
+        """只监控 N/A 卡 -> None（UI "不可用"，不画 0W）。"""
+        _client, _db, gpu = self._start(device_uuids=["GPU-PW-B"])
+        self.assertIsNone(_gpu_power_total_w(gpu))
+
+    def test_api_payload_per_card_sample_timestamp(self):
+        """/api/gpu/status 与 /api/overview：每卡带 sample_timestamp；
+        overview gpus 块带 poll_interval_seconds（前端 3×阈值标注用）。"""
+        client, _db, _gpu = self._start()
+        d = client.get("/api/gpu/status").json()
+        self.assertTrue(d["available"])
+        self.assertEqual(len(d["gpus"]), 3)
+        for g in d["gpus"]:
+            self.assertIsNotNone(g["sample_timestamp"], g.get("uuid"))
+        ov = client.get("/api/overview").json()
+        gpus = ov.get("gpus", {})
+        self.assertEqual(gpus.get("count"), 3)
+        for g in gpus.get("gpus", []):
+            self.assertIsNotNone(g["sample_timestamp"])
+        self.assertEqual(gpus.get("poll_interval_seconds"), 3600.0)
 
 
 if __name__ == "__main__":

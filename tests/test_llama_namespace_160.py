@@ -246,6 +246,19 @@ class FreshnessTimestampTests(unittest.TestCase):
 
     def test_strata_timestamps_progress_and_reset(self):
         c = self._strata()
+        # 1.6 阶段一·修复3：不依赖真实 9091（无 Strata 网关的机器上会失败）——
+        # stub _fetch_text：metrics 路径返回 fixture 文本；其余路径走真实实现
+        #（端口未监听立即 connection refused -> record_failure，不影响 HOT 轮）
+        strata_metrics = (Path(__file__).resolve().parent / "fixtures" / "strata"
+                          / "metrics_idle.json").read_text(encoding="utf-8")
+        real_fetch = c._fetch_text
+
+        async def _stub_fetch_text(path, limit, *args, **kwargs):
+            if path == c.metrics_rel_path:
+                return strata_metrics, True, None
+            return await real_fetch(path, limit, *args, **kwargs)
+
+        c._fetch_text = _stub_fetch_text
         asyncio.run(c.collect_once())
         self.assertIsNotNone(c.last_attempt_at)
         self.assertIsNotNone(c.last_success_at)
@@ -254,8 +267,9 @@ class FreshnessTimestampTests(unittest.TestCase):
         new_cfg = make_config(url="http://127.0.0.1:9093", poll_interval=2.0)
         new_cfg.llama_server.provider = "strata"
         c.apply_config_update(new_cfg, ["llama_server.url"])
+        # 1.6 修复1 配套：last_update 切换时一并归零（旧服务值不得漏进新服务）
         for attr in ("last_attempt_at", "last_success_at", "sample_timestamp",
-                     "last_persisted_at"):
+                     "last_persisted_at", "last_update"):
             self.assertIsNone(getattr(c, attr), attr)
 
     def test_status_and_overview_expose_timestamps(self):
