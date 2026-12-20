@@ -504,3 +504,44 @@ test('issue3: throughput refresh wiring carries generation guard', () => {
   assert.ok(fnO.includes('isCurrent'), 'refreshOvThroughput must discard stale responses');
   assert.ok(fnO.includes('.next()'), 'refreshOvThroughput must capture a generation');
 });
+
+// 问题4（1.6.0）：历史页交互轮询——soft 刷新保留已加载范围（gaps 40→20 /
+// events 60→30 回缩）+ historyGen 仅在聚合发射时递增（2s 心跳不再过期
+// 10s 聚合响应）+ custom 范围清除预设高亮残留
+{
+  const document = { readyState: 'loading', addEventListener() {},
+    getElementById: () => null, querySelectorAll: () => [], querySelector: () => null };
+  const LM = {};
+  vm.runInNewContext(fs.readFileSync('static/js/app.js','utf8'),
+    {LM, window:{LM}, document, console});
+  const softLimit = LM.app._histSoftLimit;
+  test('issue4: _histSoftLimit preserves loaded extent, clamps to server cap', () => {
+    assert.equal(typeof softLimit, 'function', '_histSoftLimit must be exported for tests');
+    assert.equal(softLimit(40, 20, 200), 40, 'gaps 已加载 40 → 保留 40（不回缩 20）');
+    assert.equal(softLimit(60, 30, 100), 60, 'events 已加载 60 → 保留 60');
+    assert.equal(softLimit(0, 20, 200), 20, '未加载 → 页大小');
+    assert.equal(softLimit(250, 20, 200), 200, '超服务端上限（gaps le=200）→ 截到上限');
+    assert.equal(softLimit(5, 20, 200), 20, '低于页大小 → 页大小');
+  });
+}
+
+test('issue4: history polling wiring — preserve extent, gen guard, highlight clear', () => {
+  const src = fs.readFileSync('static/js/app.js','utf8');
+  assert.ok(!src.includes('historyRangeParams() + "&limit=20"'),
+    'gaps 拉取不得硬编码 limit=20（soft 刷新须保留范围）');
+  assert.ok(!src.includes('historyRangeParams() + "&limit=30"'),
+    'events 拉取不得硬编码 limit=30');
+  assert.ok(src.includes('_histSoftLimit(state.histGaps.length, 20, 200)'), 'gaps soft limit 接线');
+  assert.ok(src.includes('_histSoftLimit(state.histEvents.length, 30, 100)'), 'events soft limit 接线');
+  // historyGen 仅在聚合发射分支内递增（问题4：2s 心跳不再过期 10s 聚合响应）
+  const fn = src.slice(src.indexOf('function applyHistoryRange'),
+                       src.indexOf('function refreshHistoryNow'));
+  const ifIdx = fn.indexOf('if (hard || state.histAggAt <= nowMs)');
+  const genIdx = fn.indexOf('++state.historyGen');
+  assert.ok(ifIdx > 0 && genIdx > ifIdx, 'historyGen 递增必须在聚合发射分支内');
+  // soft 刷新不再收起「显示全部」展开态
+  assert.ok(!fn.includes('if (!hard) state.histGapsShowAll = false;'),
+    'soft 轮询不得收起 showAll（刷新不打断）');
+  // custom 范围清除预设高亮残留（segmented .set 无匹配 → 全 aria-pressed=false）
+  assert.ok(src.includes('rangeSeg.set("custom")'), 'custom apply 必须清除 seg 高亮');
+});

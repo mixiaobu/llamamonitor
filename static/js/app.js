@@ -990,14 +990,24 @@
   }
 
   // ---- 采集缺口：拉取（Range + 来源 + 风险 + cursor 分页，§82-119/217-235） ----
+  /* 1.6.0 问题4：soft 刷新保留已加载范围——用户点过「显示更多」加载了 N 条后，
+     轮询 soft 刷新不得缩回第 1 页（gaps 40→20 / events 60→30 回缩）。
+     limit = min(服务端上限, max(页大小, 已加载数))；append（cursor 下一页）
+     保持页大小；超服务端上限（gaps le=200 / events le=100）截到上限。 */
+  function _histSoftLimit(loaded, page, cap) {
+    var n = loaded || 0;
+    if (n < page) n = page;
+    return Math.min(cap, n);
+  }
   function refreshHistoryGaps(reset, append) {
     // reset=true 范围/筛选变化清空重拉；append=true 显示更多 cursor 追加；
-    // 否则 soft 刷新（轮询）原子替换第 1 页，不清屏（§303-304 避免闪烁）。
+    // 否则 soft 刷新（轮询）保留已加载范围原子替换，不清屏（§303-304 避免闪烁；问题4）。
     var gen = ++state.histGapsGen;
     if (reset) { state.histGaps = []; state.histGapsCursor = null; state.histGapsHasMore = false; state.histGapExpanded = {}; state.histGapsShowAll = false; }
     if (!append) state.histGapsCursor = null;
     state.histGapsLoading = true;
-    var params = historyRangeParams() + "&limit=20";
+    var fetchLimit = append ? 20 : _histSoftLimit(state.histGaps.length, 20, 200);
+    var params = historyRangeParams() + "&limit=" + fetchLimit;
     if (state.histGapSource) params += "&source=" + state.histGapSource;
     if (state.histGapRisk) params += "&risk=" + state.histGapRisk;
     // 趋势点击 → 筛选到该桶（§81-83）
@@ -1105,12 +1115,13 @@
   // ---- 监控事件（Presentation Layer 后端已给 display_*；前端筛选/搜索/Timeline，§128-184） ----
   function refreshHistoryEvents(reset, append) {
     // reset=true：范围/筛选变化 -> 清空重拉；append=true：显示更多 -> cursor 拉下一页
-    // reset=false && append=false：轮询 soft 刷新 -> 不清空，拉第 1 页原子替换（避免闪烁，§303-304）
+    // reset=false && append=false：轮询 soft 刷新 -> 不清空，保留已加载范围原子替换（问题4；避免闪烁 §303-304）
     var gen = ++state.histEventsGen;
     if (reset) { state.histEvents = []; state.histEventsCursor = null; state.histEventsHasMore = false; state._evExpanded = {}; }
     if (!append) state.histEventsCursor = null;
     state.histEventsLoading = true;
-    var params = historyRangeParams() + "&limit=30";
+    var fetchLimit = append ? 30 : _histSoftLimit(state.histEvents.length, 30, 100);
+    var params = historyRangeParams() + "&limit=" + fetchLimit;
     if (state.histEventCategory) params += "&category=" + encodeURIComponent(state.histEventCategory);
     if (state.histEventSeverity) params += "&min_severity=" + state.histEventSeverity;
     if (state.histEventSearch) params += "&search=" + encodeURIComponent(state.histEventSearch);
@@ -1217,9 +1228,10 @@
   // ---- Range 控件（segmented + 自定义日历，§18-24） ----
   function initHistoryRange() {
     var el = $("historyRange");
+    var rangeSeg = null;
     if (el && !el.dataset.wired) {
       el.dataset.wired = "1";
-      ui.segmented(el, [
+      rangeSeg = ui.segmented(el, [
         { value: "24h", label: "24 小时" },
         { value: "7d", label: "7 天" },
         { value: "30d", label: "30 天" },
@@ -1254,6 +1266,9 @@
           if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || !/^\d{4}-\d{2}-\d{2}$/.test(e)) { if (hint) { hint.textContent = "请选择开始与结束日期。"; hint.classList.add("bad"); } return; }
           if (s > e) { if (hint) { hint.textContent = "开始日期不能晚于结束日期。"; hint.classList.add("bad"); } return; }
           state.historyCustom = { start_date: s, end_date: e }; state.historyRange = "custom"; state.histGapBucket = null;
+          // 1.6.0 问题4：custom 无对应预设项——清除「7 天」等高亮残留
+          // （segmented .set 无匹配 → 全部 aria-pressed=false）
+          if (rangeSeg) rangeSeg.set("custom");
           close(); applyHistoryRange(true);
         }
         btn.addEventListener("click", function (ev) { ev.stopPropagation(); if (!pop.hidden) close(); else open(); });
@@ -1269,14 +1284,16 @@
   // Range 变化：一次拉 summary + trend + gaps + events（§19-24 控制四个 Section；DB 状态/最后采样不重拉）
   function applyHistoryRange(hard) {
     // hard=true（进页 / 切 Range / 切 Filter）：缺口+事件清空重拉。
-    // hard=false（轮询，§303-304）：soft 刷新——不清屏，第 1 页原子替换（慢 API 下不闪烁）。
-    var gen = ++state.historyGen;
+    // hard=false（轮询，§303-304）：soft 刷新——不清屏，缺口/事件保留已加载范围原子替换（问题4）。
     updateHistoryRangeSummary(); // 1.6 步骤三：顶部范围摘要即时反馈（不等数据返回）
-    if (!hard) state.histGapsShowAll = false;
     // 1.6 阶段五：实时/历史频率分离——gaps/events 保持 2s 实时节奏；summary/trend/health
     // 为聚合口径，节流至 10s 一次（hard 刷新与首次进页豁免；基线：历史页 41 req/10s → ~28）。
+    // 1.6.0 问题4：historyGen 仅在聚合发射时递增——旧版每次调用无条件 ++gen，
+    // 2s 轮询心跳会让 10s 聚合响应到达时 gen 已变 → 被静默丢弃（summary/trend
+    // 停留旧值）。soft 心跳不再触碰 gen。
     var nowMs = Date.now();
     if (hard || state.histAggAt <= nowMs) {
+      var gen = ++state.historyGen;
       state.histAggAt = nowMs + 10000;
       Promise.allSettled([
         api.get("/api/history/summary?" + historyRangeParams()),
@@ -4901,6 +4918,8 @@
     refreshEventsNow: function () { if (LM.nav.currentPage() === "history") return refreshHistoryNow(false); },
     // 1.6 阶段四：phase 中文化纯函数导出仅供 check_frontend 单测
     _phaseLabel: _phaseLabel,
+    // 1.6.0 问题4：soft 刷新保留范围纯函数导出仅供 check_frontend 单测
+    _histSoftLimit: _histSoftLimit,
     // 设置页"服务器"卡复用已有 /api/status 轮询状态
     // （不额外高频探测）。返回 {status:'unknown'|'online'|'offline', url}
     serverConnectionState: function () {
