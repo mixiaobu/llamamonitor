@@ -137,6 +137,8 @@
             lastActivityTs: state.throughputData.last_activity_ts,
             availableMinutes: state.throughputData.available_minutes,
             requestedMinutes: state.throughputData.minutes,
+            gaps: state.throughputData.gaps,
+            downsampled: !!(state.throughputData.downsample && state.throughputData.downsample.applied),
           });
         }
       },
@@ -148,6 +150,8 @@
             lastActivityTs: state.ovThroughputData.last_activity_ts,
             availableMinutes: state.ovThroughputData.available_minutes,
             requestedMinutes: state.ovThroughputData.minutes,
+            gaps: state.ovThroughputData.gaps,
+            downsampled: !!(state.ovThroughputData.downsample && state.ovThroughputData.downsample.applied),
           });
         }
       },
@@ -3329,9 +3333,18 @@
   /* Token 吞吐率（Round 5 §35-§58）：范围 15m/1h/6h/24h，默认 1h。
      /api/throughput 返回 samples（含 prompt/decode tps + requests + 计数/秒数）
      + window_avg（窗口加权平均吞吐，Δtoken/Δseconds）。 */
+  /* 1.6.0 问题3：窗口切换竞态守卫——性能页双图/概览单图各一个代次计数器。
+     懒建：避免 IIFE 顶层依赖 charts（脚本顺序 charts 先于 app，但懒建对
+     挂载顺序免疫）。切窗后在途旧响应按 isCurrent 丢弃，不覆盖新选择。 */
+  var _tpsReqGuard = null;
+  var _ovTpsReqGuard = null;
+
   function refreshThroughput() {
+    if (!_tpsReqGuard) _tpsReqGuard = charts.createReqGuard();
+    var seq = _tpsReqGuard.next();
     return api.get("/api/throughput?minutes=" + state.throughputRangeMinutes)
       .then(function (d) {
+        if (!_tpsReqGuard.isCurrent(seq)) return; // 过期响应：窗口已切换，丢弃（问题3）
         state.throughputData = d;
         // 1.6 阶段五：双图（Prompt/Decode 独立 Y 轴，共享时间轴——单 Y 轴时
         // Decode 曲线被 Prompt 量级压底无法读变化）
@@ -3340,6 +3353,8 @@
           lastActivityTs: d.last_activity_ts,
           availableMinutes: d.available_minutes,
           requestedMinutes: d.minutes,
+          gaps: d.gaps,
+          downsampled: !!(d.downsample && d.downsample.applied),
         });
         renderThroughputMeta(d);
       })
@@ -3351,14 +3366,19 @@
      独立 15s 低频轮询（仅概览页）——图表数据只随采集节拍变化。 */
   function refreshOvThroughput() {
     // 1.6 阶段三：窗口随概览 seg（5/15/60 分钟）——后端同步重查，非前端切片
+    if (!_ovTpsReqGuard) _ovTpsReqGuard = charts.createReqGuard();
+    var seq = _ovTpsReqGuard.next();
     return api.get("/api/throughput?minutes=" + state.ovThroughputMinutes)
       .then(function (d) {
+        if (!_ovTpsReqGuard.isCurrent(seq)) return; // 过期响应：窗口已切换，丢弃（问题3）
         state.ovThroughputData = d;
         charts.renderTpsChart("ovTpsBox", "ovTps", d.samples || [], {
           pollIntervalSec: state.pollIntervalSec,
           lastActivityTs: d.last_activity_ts,
           availableMinutes: d.available_minutes,
           requestedMinutes: d.minutes,
+          gaps: d.gaps,
+          downsampled: !!(d.downsample && d.downsample.applied),
         });
       })
       .catch(function (e) { console.warn("ov throughput failed:", e.message || e); });

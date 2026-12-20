@@ -431,3 +431,76 @@ test('stage4 dual chart spacing + local empty state', () => {
   assert.ok(src.includes('该窗口无 Prompt 采样'), 'prompt empty placeholder');
   assert.ok(src.includes('该窗口无 Decode 采样'), 'decode empty placeholder');
 });
+
+// 问题2（1.6.0）：_gapBreaks 精确边界模式——vm 加载 charts.js（IIFE 末尾
+// 挂 window.LM.charts；echarts 仅在 chart() 内按需引用，纯函数加载安全）
+{
+  const document = { readyState: 'loading', addEventListener() {},
+    getElementById: () => null, querySelectorAll: () => [], querySelector: () => null };
+  const LM = {};
+  vm.runInNewContext(fs.readFileSync('static/js/charts.js','utf8'),
+    {LM, window:{LM}, document, console});
+  const gb = LM.charts._gapBreaks;
+  const T0 = 1700000000;
+  // bucket=6 × poll 2s → 段内间隔 12s；旧阈值 poll×3=6s 会全判为断点
+  const pts = Array.from({length: 100}, (_, i) => ({timestamp: T0 + i * 12}));
+  test('issue2: gapBreaks exported, heuristic mode preserved', () => {
+    assert.equal(typeof gb, 'function', '_gapBreaks must be exported for tests');
+    const b = gb(pts, 2);   // 旧签名/旧行为：12s > 6s → 99 个断点
+    assert.equal(Object.keys(b).length, 99);
+  });
+  test('issue2: exact mode breaks only at true gap junctions', () => {
+    const b = gb(pts, 2, [[T0 + 49 * 12, T0 + 50 * 12]], true);
+    assert.deepEqual(Object.keys(b), ['50'], '仅 49/50 交界断线（降采样桶距不再假断）');
+  });
+  test('issue2: exact mode with empty gaps yields zero breaks', () => {
+    const b = gb(pts, 2, [], true);
+    assert.deepEqual(Object.keys(b), [], '降采样且无真实缺口 → 零断线');
+  });
+}
+
+// 问题3（1.6.0）：时间范围切换异步竞态——createReqGuard 代次守卫（charts.js
+// 纯函数语义）+ app.js refreshThroughput/refreshOvThroughput 接线断言（源码静态）
+{
+  const document = { readyState: 'loading', addEventListener() {},
+    getElementById: () => null, querySelectorAll: () => [], querySelector: () => null };
+  const LM = {};
+  vm.runInNewContext(fs.readFileSync('static/js/charts.js','utf8'),
+    {LM, window:{LM}, document, console});
+  const makeGuard = LM.charts.createReqGuard;
+  test('issue3: createReqGuard exported, out-of-order responses resolve to latest', () => {
+    assert.equal(typeof makeGuard, 'function', 'createReqGuard must be exported for tests');
+    const g = makeGuard();
+    // 模拟快速切换 5→15→60：A/B/C 依次发出，响应到达顺序相反 C→B→A
+    const a = g.next(), b = g.next(), c = g.next();
+    const applied = [];
+    [c, b, a].forEach(function (seq) { if (g.isCurrent(seq)) applied.push(seq); });
+    assert.deepEqual(applied, [c], '仅最后请求可应用——先发出的乱序响应全部丢弃');
+    // 新请求 D 发出后，A/B/C 全部过期
+    const d = g.next();
+    assert.equal(g.isCurrent(a), false);
+    assert.equal(g.isCurrent(b), false);
+    assert.equal(g.isCurrent(c), false);
+    assert.equal(g.isCurrent(d), true);
+  });
+  test('issue3: guards are independent instances', () => {
+    const g1 = makeGuard(), g2 = makeGuard();
+    const s1 = g1.next();            // g1 有在途请求
+    const t2 = g2.next(); g2.next(); // g2 又发出两次
+    assert.equal(g1.isCurrent(s1), true, 'g2 的活动不会过期 g1 的在途请求');
+    assert.equal(g2.isCurrent(t2), false, 'g2 自身新请求过期旧代次');
+  });
+}
+
+test('issue3: throughput refresh wiring carries generation guard', () => {
+  const src = fs.readFileSync('static/js/app.js','utf8');
+  assert.ok(src.includes('createReqGuard'), 'app.js must create throughput req guards');
+  const fnT = src.slice(src.indexOf('function refreshThroughput()'),
+                        src.indexOf('function refreshOvThroughput()'));
+  assert.ok(fnT.includes('isCurrent'), 'refreshThroughput must discard stale responses');
+  assert.ok(fnT.includes('.next()'), 'refreshThroughput must capture a generation');
+  const fnO = src.slice(src.indexOf('function refreshOvThroughput()'),
+                        src.indexOf('function renderThroughputMeta'));
+  assert.ok(fnO.includes('isCurrent'), 'refreshOvThroughput must discard stale responses');
+  assert.ok(fnO.includes('.next()'), 'refreshOvThroughput must capture a generation');
+});

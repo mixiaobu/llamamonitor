@@ -584,16 +584,44 @@
  ================================================================ */
   /* 采集缺口判定（Round 5 §44-§45）：相邻样本间隔 > pollInterval*3 -> 明显断点，
      必须在图中断线（connectNulls=false），绝不把 Idle/Gap 连成斜线。
-     返回 Set（下标 i 处需要在其前插一个 null 断点）。 */
-  function _gapBreaks(pts, pollIntervalSec) {
+     返回 Set（下标 i 处需要在其前插一个 null 断点）。
+     1.6.0 问题2：精确边界模式——后端降采样时（downsampled=true）桶距
+     = bucket×poll 恒超 poll×3 阈值，启发式会把每个连接点都判成断点
+     （10800→1800 曾产 1799 假断线）。后端已在原始层识别真实缺口并返回
+     输出层边界对 gaps=[[ts_before,ts_after],...]，此处按输出点精确匹配，
+     不再用间隔猜。 */
+  function _gapBreaks(pts, pollIntervalSec, gaps, downsampled) {
     var breaks = {};
     if (!pts || pts.length < 2) return breaks;
+    if (downsampled && Array.isArray(gaps)) {
+      var set = {};
+      for (var g = 0; g < gaps.length; g++) {
+        set[gaps[g][0] + "|" + gaps[g][1]] = true;
+      }
+      for (var j = 1; j < pts.length; j++) {
+        if (set[pts[j - 1].timestamp + "|" + pts[j].timestamp]) breaks[j] = true;
+      }
+      return breaks;
+    }
     var thresh = (pollIntervalSec || 2) * 3;
     for (var i = 1; i < pts.length; i++) {
       var gap = pts[i].timestamp - pts[i - 1].timestamp;
       if (gap > thresh) breaks[i] = true;
     }
     return breaks;
+  }
+
+  /* 1.6.0 问题3：请求代次守卫工厂——时间窗口快速切换（如概览 5→15→60 分钟）
+     时在途旧响应可能后到，若直接落地会把新选择覆盖回旧窗口数据。每张图
+     一个守卫：发请求前 seq = guard.next()；响应落地时 guard.isCurrent(seq)
+     为 false 即丢弃。无需 AbortController：请求照常完成，过期结果不应用
+     （幂等安全，且覆盖轮询与手动刷新并发）。 */
+  function createReqGuard() {
+    var cur = 0;
+    return {
+      next: function () { cur += 1; return cur; },
+      isCurrent: function (seq) { return seq === cur; },
+    };
   }
 
   /* 1.6 阶段一·修复4：孤立点 = 同系列前后邻皆 null 的实值点（含 gap 断点
@@ -627,7 +655,7 @@
       return;
     }
     setEmpty(containerId, false);
-    var breaks = _gapBreaks(pts, opts.pollIntervalSec);
+    var breaks = _gapBreaks(pts, opts.pollIntervalSec, opts.gaps, opts.downsampled);
     // 系列数据：缺口处插 [ts,null]（connectNulls=false -> 断线；
     // 同一 ts 的 null→实值段不连线，避免竖直假线）
     function buildData(field) {
@@ -740,7 +768,7 @@
       return;
     }
     setEmpty(containerId, false);
-    var breaks = _gapBreaks(pts, opts.pollIntervalSec);
+    var breaks = _gapBreaks(pts, opts.pollIntervalSec, opts.gaps, opts.downsampled);
     function seriesData(field) {
       var data = [];
       for (var i = 0; i < pts.length; i++) {
@@ -1873,5 +1901,9 @@
     renderSysPowerChart: renderSysPowerChart,
     renderPcieTrendChart: renderPcieTrendChart,
     renderLatencyTrendChart: renderLatencyTrendChart,
+    // 1.6.0 问题2：缺口断点纯函数（check_frontend 功能测试依赖）
+    _gapBreaks: _gapBreaks,
+    // 1.6.0 问题3：请求代次守卫工厂（check_frontend 逆序返回测试依赖）
+    createReqGuard: createReqGuard,
   };
 })();
