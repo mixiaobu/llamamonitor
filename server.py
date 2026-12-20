@@ -533,9 +533,21 @@ def _throughput_window_avg(samples: list[dict]) -> dict:
     }
 
 
-def _downsample_throughput(samples: list[dict], max_points: int = 2000) -> list[dict]:
+def _estimate_poll_sec(samples: list[dict]):
+    """中位采样间隔（上中位）——名义采集周期的稳健估计。
+    间隔热改（如 2s↔10s）时中位数可能落在任一节奏档，由
+    _downsample_throughput 的节奏频次豁免兜底不误报。"""
+    deltas = sorted(b["timestamp"] - a["timestamp"]
+                    for a, b in zip(samples, samples[1:])
+                    if b["timestamp"] > a["timestamp"])
+    if not deltas:
+        return None
+    return deltas[len(deltas) // 2]
+
+
+def _downsample_throughput(samples: list[dict], max_points: int = 2000):
     """
-    throughput 窗口的 bucket 降采样（纯 Python）。
+    throughput 窗口的 bucket 降采样（纯 Python）——1.6.0 问题2 重写。
 
     24h / 5s 采集 = ~1.7 万点；折线一次画 ~2000 点足够。分桶规则：
     - 时间戳取桶内第一个；
@@ -544,25 +556,68 @@ def _downsample_throughput(samples: list[dict], max_points: int = 2000) -> list[
       另由 _throughput_window_avg 在原始样本上计算，不走降采样，保证精确）；
     - prompt_delta / output_delta / prompt_seconds / predicted_seconds 取桶内
       求和（保持窗口加权平均与 tooltip 计数在降采样后仍一致）。
+
+    假断线修复（问题2：10800→1800 曾产 1799 个假断点）：旧版整条等宽分桶，
+    桶内相邻间隔 = bucket×poll 恒大于前端 _gapBreaks 阈值 poll×3 → 全线碎成
+    孤立点。新契约（tests/test_throughput_gaps.py 钉扎）：
+    - 原始层识别真实缺口：间隔 > 3×中位采样周期（与前端同口径），并有节奏
+      频次豁免——间隔值出现 ≥ max(3, 5%×总间隔数) 视为持续节奏（间隔热改
+      2s↔10s 不误报）；
+    - 降采样只在真实缺口段内合并、绝不跨缺口；短段（≤bucket）逐点保留
+      （单点/短突发保真）；
+    - 返回 (points, gaps, meta)：gaps = 输出层段交界的 [ts_before, ts_after]
+      对（前端按输出点精确匹配——降采样时不再用间隔阈值猜）；
+      meta = {applied, bucket, raw_points, kept}（applied=False 时前端维持
+      间隔启发式，向后兼容 /api/live 等未降采样路径）。
     """
-    if len(samples) <= max_points:
-        return samples
-    bucket = (len(samples) + max_points - 1) // max_points
+    n = len(samples)
+    if n <= max_points:
+        return samples, [], {"applied": False, "bucket": 1,
+                             "raw_points": n, "kept": n}
+    poll = _estimate_poll_sec(samples)
+    thresh = (poll if poll else 2.0) * 3
+    # 两遍：先全量统计间隔频次（节奏豁免需要完整计数），再分段
+    deltas = [samples[i]["timestamp"] - samples[i - 1]["timestamp"]
+              for i in range(1, n)]
+    counts: dict = {}
+    for d in deltas:
+        counts[d] = counts.get(d, 0) + 1
+    exempt = max(3, 0.05 * len(deltas))
     avg_fields = ("prompt_tps", "decode_tps", "requests_processing",
                   "requests_deferred", "busy_slots")
-    sum_fields = ("prompt_delta", "output_delta", "prompt_seconds", "predicted_seconds")
+    sum_fields = ("prompt_delta", "output_delta", "prompt_seconds",
+                  "predicted_seconds")
+    bucket = (n + max_points - 1) // max_points
     out: list[dict] = []
-    for start in range(0, len(samples), bucket):
-        chunk = samples[start:start + bucket]
-        merged: dict = {"timestamp": chunk[0]["timestamp"]}
-        for f in avg_fields:
-            vals = [c[f] for c in chunk if c.get(f) is not None]
-            merged[f] = round(sum(vals) / len(vals), 3) if vals else None
-        for f in sum_fields:
-            vals = [c[f] for c in chunk if c.get(f) is not None]
-            merged[f] = (sum(vals) if vals else None)
-        out.append(merged)
-    return out
+    junctions: list[int] = []   # out 中"真实缺口前最后一个点"的下标
+
+    def _emit(seg):
+        if len(seg) <= bucket:
+            out.extend(seg)          # 短段逐点保留（单点/短突发保真）
+            return
+        for st in range(0, len(seg), bucket):
+            chunk = seg[st:st + bucket]
+            merged: dict = {"timestamp": chunk[0]["timestamp"]}
+            for f in avg_fields:
+                vals = [c[f] for c in chunk if c.get(f) is not None]
+                merged[f] = round(sum(vals) / len(vals), 3) if vals else None
+            for f in sum_fields:
+                vals = [c[f] for c in chunk if c.get(f) is not None]
+                merged[f] = (sum(vals) if vals else None)
+            out.append(merged)
+
+    seg_start = 0
+    for i, d in enumerate(deltas, start=1):
+        # 真实缺口 = 间隔超阈值 且 该间隔值不是持续节奏（频次豁免）
+        if d > thresh and counts[d] < exempt:
+            _emit(samples[seg_start:i])
+            junctions.append(len(out) - 1)
+            seg_start = i
+    _emit(samples[seg_start:])
+    gaps = [[out[j]["timestamp"], out[j + 1]["timestamp"]] for j in junctions]
+    meta = {"applied": True, "bucket": bucket, "raw_points": n,
+            "kept": len(out)}
+    return out, gaps, meta
 
 
 def _summary_shape(prompt: int, cached: int, output: int) -> dict:
@@ -5303,7 +5358,9 @@ def build_app(
         window = capped if capped <= available_minutes else max(5, available_minutes)
         # 加权平均在**原始**样本上算（精确），降采样只用于画图
         avg = _throughput_window_avg(samples)
-        plot = _downsample_throughput(samples)
+        # 1.6.0 问题2：降采样返回 (points, gaps, meta)——gaps = 原始层识别的
+        # 真实缺口在输出层的边界对；meta.applied 决定前端走精确边界模式
+        plot, gaps, ds_meta = _downsample_throughput(samples)
         # 1.6 阶段一·修复7：区分"最后采样时间"与"最后推理活动时间"——
         # live_samples 空闲时照常落 0 delta 样本（timestamp 持续推进），原
         # last_activity_ts=最后样本时间会让空闲页显示"刚刚推理"。活动=
@@ -5322,6 +5379,8 @@ def build_app(
             "window_minutes": window,
             "window_avg": avg,
             "samples": plot,
+            "gaps": gaps,
+            "downsample": ds_meta,
             "last_sample_ts": (samples[-1]["timestamp"] if samples else None),
             "last_activity_ts": last_active_ts,
         }
