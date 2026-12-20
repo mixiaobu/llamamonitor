@@ -1,0 +1,169 @@
+{
+ "overview_steady_10s": {
+  "total": 16,
+  "per_endpoint": {
+   "/api/status": 5,
+   "/api/runtime": 5,
+   "/api/overview": 5,
+   "/api/throughput": 1
+  },
+  "p95_ms": 71,
+  "max_ms": 71
+ },
+ "overview_steady_30s": {
+  "total": 48,
+  "per_endpoint": {
+   "/api/status": 15,
+   "/api/runtime": 15,
+   "/api/overview": 15,
+   "/api/update/status": 1,
+   "/api/throughput": 2
+  },
+  "p95_ms": 36,
+  "max_ms": 136
+ },
+ "baseline_snapshot": {
+  "heapMB": 9,
+  "canvases": 1,
+  "domNodes": 2459,
+  "wired": 1,
+  "poll": {
+   "tasks": 30,
+   "active": 8
+  },
+  "page": "overview"
+ },
+ "history_steady_10s": {
+  "total": 28,
+  "per_endpoint": {
+   "/api/history/gaps": 4,
+   "/api/events": 4,
+   "/api/data/quality": 4,
+   "/api/health": 5,
+   "/api/status": 4,
+   "/api/runtime": 4,
+   "/api/update/status": 1,
+   "/api/history/summary": 1,
+   "/api/history/trend": 1
+  },
+  "p95_ms": 688,
+  "max_ms": 691
+ },
+ "inventory": [
+  {
+   "u": "/api/status",
+   "bytes": 1227,
+   "ms": 81
+  },
+  {
+   "u": "/api/runtime",
+   "bytes": 886,
+   "ms": 36
+  },
+  {
+   "u": "/api/overview",
+   "bytes": 3350,
+   "ms": 33
+  },
+  {
+   "u": "/api/summary",
+   "bytes": 434,
+   "ms": 7
+  },
+  {
+   "u": "/api/data/quality",
+   "bytes": 3343,
+   "ms": 7
+  },
+  {
+   "u": "/api/health",
+   "bytes": 323,
+   "ms": 14
+  },
+  {
+   "u": "/api/system/status",
+   "bytes": 2893,
+   "ms": 173
+  },
+  {
+   "u": "/api/throughput",
+   "bytes": 548530,
+   "ms": 72
+  },
+  {
+   "u": "/api/daily",
+   "bytes": 2190,
+   "ms": 349
+  },
+  {
+   "u": "/api/history/summary",
+   "bytes": 319,
+   "ms": 334
+  },
+  {
+   "u": "/api/history/trend",
+   "bytes": 1487,
+   "ms": 325
+  },
+  {
+   "u": "/api/history/gaps",
+   "bytes": 6470,
+   "ms": 79
+  },
+  {
+   "u": "/api/events",
+   "bytes": 8974,
+   "ms": 8
+  },
+  {
+   "u": "/api/update/status",
+   "bytes": 302,
+   "ms": 4
+  }
+ ],
+ "switch30": {
+  "switches": 30,
+  "cpu": {
+   "avg_pct": 12.8,
+   "peak_pct": 23.5,
+   "r1_avg_pct": 13.2,
+   "r2_avg_pct": 12.4
+  },
+  "round1_warmup": {
+   "elapsed_s": 36.9,
+   "requests_total": 175,
+   "requests_per_switch": 5.83,
+   "heapMB": 41.4,
+   "canvases": 13,
+   "domNodes": 3349,
+   "wired": 62
+  },
+  "round2_measured": {
+   "elapsed_s": 36.9,
+   "requests_total": 173,
+   "requests_per_switch": 5.77,
+   "heap_delta_MB": 1.1,
+   "heap_delta_base_MB": 33.5,
+   "canvas_delta": 0,
+   "canvas_delta_base": 12,
+   "dom_delta": 0,
+   "dom_delta_base": 890,
+   "wired_delta": 0,
+   "wired_delta_base": 61,
+   "poll_active_after": 5,
+   "poll_tasks_after": 30
+  }
+ },
+ "after_snapshot": {
+  "heapMB": 42.5,
+  "canvases": 13,
+  "domNodes": 3349,
+  "wired": 62,
+  "poll": {
+   "tasks": 30,
+   "active": 5
+  },
+  "page": "history"
+ },
+ "verdict": "PASS"
+}

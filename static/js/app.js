@@ -80,7 +80,7 @@
     historyGen: 0,             // Summary/Trend Range 切换 race 防护（§296-304）
     histGapsGen: 0,           // 缺口分页独立 gen（与 events 互不干扰）
     histEventsGen: 0,         // 事件分页独立 gen
-    histGaps: [], histGapsCursor: null, histGapsHasMore: false, histGapsLoading: false, histGapsShowAll: false,
+    histGaps: [], histGapsCursor: null, histGapsHasMore: false, histGapsLoading: false, histGapsShowAll: false, histAggAt: 0,
     histGapSource: "", histGapRisk: "", histGapExpanded: {}, histGapBucket: null,
     histEvents: [], histEventsCursor: null, histEventsHasMore: false, histEventsLoading: false,
     histEventCategory: "", histEventSeverity: "", histEventSearch: "",
@@ -1269,18 +1269,24 @@
     var gen = ++state.historyGen;
     updateHistoryRangeSummary(); // 1.6 步骤三：顶部范围摘要即时反馈（不等数据返回）
     if (!hard) state.histGapsShowAll = false;
-    Promise.allSettled([
-      api.get("/api/history/summary?" + historyRangeParams()),
-      api.get("/api/history/trend?" + historyRangeParams()),
-      api.get("/api/health"),
-    ]).then(function (rs) {
-      if (gen !== state.historyGen) return;
-      if (rs[0].status === "fulfilled") state.historySummary = rs[0].value;
-      if (rs[1].status === "fulfilled") state.historyTrend = rs[1].value;
-      if (rs[2].status === "fulfilled") state.health = rs[2].value; // DB 状态（Range 无关，§240-262）
-      renderHistorySummary();
-      renderHistoryTrend();
-    });
+    // 1.6 阶段五：实时/历史频率分离——gaps/events 保持 2s 实时节奏；summary/trend/health
+    // 为聚合口径，节流至 10s 一次（hard 刷新与首次进页豁免；基线：历史页 41 req/10s → ~28）。
+    var nowMs = Date.now();
+    if (hard || state.histAggAt <= nowMs) {
+      state.histAggAt = nowMs + 10000;
+      Promise.allSettled([
+        api.get("/api/history/summary?" + historyRangeParams()),
+        api.get("/api/history/trend?" + historyRangeParams()),
+        api.get("/api/health"),
+      ]).then(function (rs) {
+        if (gen !== state.historyGen) return;
+        if (rs[0].status === "fulfilled") state.historySummary = rs[0].value;
+        if (rs[1].status === "fulfilled") state.historyTrend = rs[1].value;
+        if (rs[2].status === "fulfilled") state.health = rs[2].value; // DB 状态（Range 无关，§240-262）
+        renderHistorySummary();
+        renderHistoryTrend();
+      });
+    }
     refreshHistoryGaps(!!hard);
     refreshHistoryEvents(!!hard);
   }
@@ -4584,8 +4590,19 @@
     });
     // 摘要/质量（Overview bootstrap + Usage/History 共用；1.5.0 C9 修复：
     // visibleOnly:false 每 2s 全局空转 -> 收敛到消费页面 + 隐藏跳过）
-    LM.poll.register("summary", { intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["overview", "usage"], run: refreshSummary });
-    LM.poll.register("dataQuality", { intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["overview", "usage", "history"], run: refreshDataQuality });
+    LM.poll.register("summary", { intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["overview", "usage"], run: function () {
+      // 1.6 阶段五：概览首载后 6 项卡片由 /api/overview 驱动（renderSummaryCards 的 ovLoaded 守卫），
+      // /api/summary 在概览页空转 → 跳过（端点去重；bootstrap 期 ovLoaded=false 不受影响，
+      // 离开概览页守卫自动解除）。基线：概览 8 端点 → 稳态 5。
+      if (LM.nav.currentPage() === "overview" && ovLoaded) return;
+      return refreshSummary();
+    } });
+    LM.poll.register("dataQuality", { intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["overview", "usage", "history"], run: function () {
+      // 1.6 阶段五：概览 dq* 元素仅 bootstrap 填充（renderDataQuality 的 ovLoaded 守卫），
+      // 之后 /api/overview.integrity 驱动 → 概览页跳过 quality+health 两请求（同上）。
+      if (LM.nav.currentPage() === "overview" && ovLoaded) return;
+      return refreshDataQuality();
+    } });
     // Round-5 History 页：页面作用域轮询（hidden 页不跑，§296-304）。
     // 仅前台 2s（visibleOnly，hidden 页暂停）；soft 刷新（hard=false，不清屏，慢 API 下不闪烁）。
     // 进页 + 切 Range/Filter 时立即硬刷新（applyHistoryRange(true)）。
@@ -4706,13 +4723,14 @@
     // 1.5.0 A1 修复：daily poller 原 `return refreshDaily()` 先行，下方 usage
     // 附加刷新（usage-summary/today-hourly）是永不可达死代码 -> 合并 Promise.all。
     LM.poll.register("daily", {
-      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["usage", "history"],
+      intervalMs: 2000, visibleIntervalMs: 2000, visibleOnly: true, pages: ["usage"],
       run: function () {
         var p = LM.nav.currentPage();
         // Round 5：performance 页的吞吐/MTP 改由 /api/throughput + /api/mtp/range
         // 独立驱动（throughput / mtpRange poller），不再依赖 /api/daily——
         // 去掉 performance，避免该页停留时多余的全量 daily 请求（Network 门 §276）。
-        if (p === "history") return refreshDaily();
+        // 1.6 阶段五：历史页（index.html:1553 起）无任何 daily* 元素，refreshDaily 在该页
+        // 纯空转 → 移除 history（基线：历史页 -4 req/10s）。
         // 用量页：使用汇总卡 + 今天逐小时 随 daily 轮询一起刷新（保持前台新鲜）
         if (p === "usage") {
           var extra = [refreshUsageSummary()];
@@ -4735,6 +4753,9 @@
       run: function () {
         if (!LM.system) return;
         var p = LM.nav.currentPage();
+        // 1.6 阶段五：概览首载后主机面板由 /api/overview.system 驱动（renderOvSystem），
+        // /api/system/status 在概览页空转 → 跳过（bootstrap 期不受影响，离页自动恢复）。
+        if (p === "overview" && ovLoaded) return;
         if (p === "system" || p === "overview") {
           // 系统页：刷新后重绘逻辑处理器 Heat Grid（per-core 是 live-only，须随 status 节奏更新）
           return LM.system.refreshStatus().then(function () {

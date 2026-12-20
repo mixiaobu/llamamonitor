@@ -450,6 +450,75 @@ DOM 2385–4934 / heap 10–14MB / FCP 196ms / 空闲 41–101 请求/30s（与�
 相当）；check_frontend 18/18、test_ui_terminology 92/92、全量回归
 **1113/1113 OK**。
 
+### 性能页精修（最终精修六阶段任务书 · 阶段四，2026-12-20）
+
+> 阶段四：性能页精修（推理状态区中文化 / 0 与 — 语义 / 四时间口径 /
+> 双图局部空态）。提交 075ac7e；check_frontend 18→21 断言。
+
+- **阶段全中文化**（`_phaseLabel` 纯函数，app.js）：引擎原始 phase
+  （Strata /metrics live.phase 英文自由文本）经精确表映射——thinking→
+  思考中 / generating·decode→生成中 / reading·prefill→处理 Prompt /
+  queued→排队中 / draining·finalizing→收尾中 / idle→空闲；前缀族兜底
+  （think*/tool*·writing*/read*·generat*·decod*·final*·wrap*·summar*）；
+  未知 phase 回落状态标签（必为中文），原始串进 `stPhase` 悬停 title
+  可核对。info-tip 同步更新。
+- **0 与 — 语义统一**：真实 0（空闲 Counter 差分/无请求）显示「0 tok/s」；
+  仅 null/缺失/离线显示「--」；「--」且在线、窗口内有推理活动时 title
+  补「当前无推理活动 · 最后推理 HH:MM（N 前）」——区分「无数据」与
+  「当前无推理」，不再同时出现「0 tok/s」+「暂无速率上报」矛盾表述。
+- **四时间口径区分**（推理状态区）：①采样时刻=页头新鲜度 badge；
+  ②最后推理活动=`/api/throughput` last_activity_ts（速率副标+进度副标+
+  窗口平均行同源）；③引擎运行时长=stUptime；④速率统计窗口=引擎 Ns
+  窗口提示。空闲时副标不留白——显示最后推理时刻；进度副标空闲补
+  「最后推理 HH:MM（N 前）」。
+- **双图局部空态**（renderDualTpsChart）：一侧窗口内完全无采样时在对应
+  grid 中心放「该窗口无 Prompt/Decode 采样」占位文字（旧行为整图空白，
+  无法区分「本侧无采样」与「采集中断」——中断仍由 _gapBreaks 断线
+  表达）；共享时间轴 axisPointer link 同步悬停保留。
+
+**测试与验证**：check_frontend 21/21（新增 _phaseLabel 单测：精确表/
+前缀族/未知回落/title 四断言）；阶段四截图验收 artifacts/ui-160-stage4/
+（stPhase 中文化桌面+移动实证 / 双图 grid 40→58 间距 / 名称列宽
+-8px 溢出修复）；全量回归 1112/1112 OK。
+
+### 前端性能（最终精修六阶段任务书 · 阶段五，2026-12-20）
+
+> 阶段五：前端轮询去重与性能审计（不改后端采集频率）。八指标对称
+> 审计（stash 前后对比）+ 30 次切页泄漏检查 + 请求清单。
+
+- **轮询去重（同端点不重复请求）**：summary/dataQuality/sysStatus 三
+  poller 加概览页守卫（`LM.nav.currentPage() === "overview" && ovLoaded`
+  才拉取——离开概览页即停）；历史页聚合三件套（summary/trend/health）
+  从 2s daily poller 迁出，改 `applyHistoryRange` 内 10s 节流
+  （`state.histAggAt`，hard 刷新豁免）+ 事件/可见性变化驱动；daily
+  任务收敛 `pages: ["usage"]` 单页（历史页无 daily* 元素）。
+- **请求计数导出**（api.js）：`_reqCount{total, byUrl}` 按 URL 计数 +
+  `requestCount()/clearRequestCount()` 导出——审计脚本与未来诊断可用。
+- **审计设施**（_live_test/poll_audit.py）：两轮 30 次切页（首轮=预热
+  一次性成本，次轮=稳态口径）+ 八指标（30s 请求总量/CPU 平均/峰值/
+  JS Heap/DOM/ECharts 实例/定时器/接口 P95）+ 14 端点一次性采样清单
+  （响应大小/耗时）；fetch 包装器记录 {路径, 耗时}。
+- **八指标结果**（stash 对称审计，1366×768，真实 Strata；旧→新）：
+  概览 30s 请求总量 **94→48**（任务书基线 103 同量级；新代码 5 端点：
+  status/runtime/overview 各 15 + throughput 2 + update/status 1，旧
+  代码 8 端点各 13）；历史页 10s 46→28；接口 P95 **2346→36ms**（max
+  2356→136ms——旧代码 8 端点并发风暴排队消失）；CPU 平均 13.1→12.8%/
+  峰值 25.1→23.5%；30 次切页次轮 Δheap **+18.8→+1.1MB**/Δcanvas 0/
+  ΔDOM 0/Δwired 0（双侧无泄漏，新代码增长趋平），首轮增量 canvas+12/
+  DOM+890/wired+61 双跑一致 = 一次性图表初始化非泄漏；poll 任务 30
+  稳定。
+- **请求清单发现**：/api/throughput 单次响应 **548KB** 为最大（60 分钟
+  窗口全量采样点）；最慢端点 daily 349ms / history-summary 334ms /
+  trend 325ms / system-status 173ms（均为 DB 聚合查询）。
+- **可见性语义核实**（既有行为，无需改）：polling.js visibleOnly 任务
+  页面隐藏跳过本轮（计时器续）；变可见 refreshAllNow + rescheduleAll
+  ——「离页停轮询/最小化降频/恢复即刷」全部满足。
+
+**测试与验证**：test_daily_registration_pages 契约更新（pages usage
+单页 + histAggAt 节流断言）；check_frontend 21/21、check_backend OK、
+node --check 0；审计产物 artifacts/ui-160-stage5/poll_{before2,after3,
+before3}.json。
+
 ## [1.5.1] - 2026-12-18（验收进行中，暂未打 tag/发布）
 
 **正确性修复（任务书第二步）**：9 项已复现缺陷 + 4 项源码风险复核。

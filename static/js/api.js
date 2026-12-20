@@ -29,7 +29,15 @@
    绝不继承 30s 默认——慢响应拖住 1s 轮询节奏会让"实时"区块停更。 */
   var REALTIME_TIMEOUT_MS = 2000;
 
+  /* 1.6 阶段五：请求计数器——总量+按端点分布（运行时排障用；跨页审计基线
+   * 由 _live_test/poll_audit.py 的注入 fetch 包装器承担，两者互补）。 */
+  var _reqCount = { total: 0, byUrl: {} };
+  function clearRequestCount() { _reqCount.total = 0; _reqCount.byUrl = {}; }
+
   async function request(method, url, body, timeoutMs) {
+    _reqCount.total++;
+    var _p = String(url).split("?")[0];
+    _reqCount.byUrl[_p] = (_reqCount.byUrl[_p] || 0) + 1;
     var ctrl = new AbortController();
     var timer = setTimeout(function () { ctrl.abort(); }, timeoutMs || DEFAULT_TIMEOUT_MS);
     try {
@@ -95,5 +103,7 @@
     },
     post: function (url, body, timeoutMs) { return request("POST", url, body, timeoutMs); },
     put: function (url, body, timeoutMs) { return request("PUT", url, body, timeoutMs); },
+    requestCount: function () { return { total: _reqCount.total, byUrl: _reqCount.byUrl }; },
+    clearRequestCount: clearRequestCount,
   };
 })();

@@ -544,9 +544,14 @@ class PollingV2Phase3ContractTests(unittest.TestCase):
         self.assertIn("LM.perf.refreshAuto()", self.js)
 
     def test_daily_registration_pages(self):
-        # A1：daily poller 双页作用域（usage + history），run 内按页分派
+        # 阶段五（轮询去重）：daily 任务收敛为 usage 单页——历史页无 daily* 元素，
+        # 其聚合三件套（summary/trend/health）改 applyHistoryRange 10s 节流 +
+        # 事件/可见性变化驱动，不再走 2s poller（同端点不重复请求）。
         self.assertIn('intervalMs: 2000, visibleIntervalMs: 2000, '
-                      'visibleOnly: true, pages: ["usage", "history"],', self.js)
+                      'visibleOnly: true, pages: ["usage"],', self.js)
+        # 历史聚合 10s 节流契约（hard 刷新豁免；10s 窗口内切页不重复拉取）
+        self.assertIn("if (hard || state.histAggAt <= nowMs)", self.js)
+        self.assertIn("state.histAggAt = nowMs + 10000;", self.js)
 
     def test_config_hot_interval_link(self):
         # 阶段三（配置热生效联动）：设置保存成功后重读 /api/config 并热应用

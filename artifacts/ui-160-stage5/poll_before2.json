@@ -1,0 +1,80 @@
+{
+ "overview_steady_10s": {
+  "total": 36,
+  "per_endpoint": {
+   "/api/status": 5,
+   "/api/runtime": 5,
+   "/api/overview": 5,
+   "/api/summary": 5,
+   "/api/data/quality": 5,
+   "/api/health": 5,
+   "/api/system/status": 5,
+   "/api/throughput": 1
+  }
+ },
+ "baseline_snapshot": {
+  "heapMB": 11,
+  "canvases": 1,
+  "domNodes": 2459,
+  "wired": 1,
+  "poll": {
+   "tasks": 30,
+   "active": 8
+  },
+  "page": "overview"
+ },
+ "history_steady_10s": {
+  "total": 41,
+  "per_endpoint": {
+   "/api/daily": 4,
+   "/api/status": 4,
+   "/api/runtime": 4,
+   "/api/data/quality": 4,
+   "/api/health": 8,
+   "/api/history/summary": 4,
+   "/api/history/trend": 4,
+   "/api/history/gaps": 4,
+   "/api/events": 4,
+   "/api/update/status": 1
+  }
+ },
+ "switch30": {
+  "switches": 30,
+  "round1_warmup": {
+   "elapsed_s": 36.9,
+   "requests_total": 181,
+   "requests_per_switch": 6.03,
+   "heapMB": 30.5,
+   "canvases": 13,
+   "domNodes": 3349,
+   "wired": 62
+  },
+  "round2_measured": {
+   "elapsed_s": 36.9,
+   "requests_total": 187,
+   "requests_per_switch": 6.23,
+   "heap_delta_MB": 11.9,
+   "heap_delta_base_MB": 31.4,
+   "canvas_delta": 0,
+   "canvas_delta_base": 12,
+   "dom_delta": 0,
+   "dom_delta_base": 890,
+   "wired_delta": 0,
+   "wired_delta_base": 61,
+   "poll_active_after": 6,
+   "poll_tasks_after": 30
+  }
+ },
+ "after_snapshot": {
+  "heapMB": 42.4,
+  "canvases": 13,
+  "domNodes": 3349,
+  "wired": 62,
+  "poll": {
+   "tasks": 30,
+   "active": 6
+  },
+  "page": "history"
+ },
+ "verdict": "PASS"
+}
