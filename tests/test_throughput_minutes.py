@@ -164,6 +164,19 @@ class TestThroughputEndpointMinutes(unittest.TestCase):
         data = client.get("/api/throughput", params={"minutes": 60}).json()
         self.assertEqual(data["window_minutes"], 30)
 
+    def test_coverage_clamped_to_selected_window(self):
+        """验收④：覆盖率不能超过用户选择窗口——跨「现在」的 350s 连续数据
+        （now-298..now+52，176 点×2s；最老点在 5 分钟 cutoff 内侧 2s，对
+        请求时刻漂移鲁棒）、请求 minutes=5 → available_minutes=5。
+        旧口径：自然分钟桶 7 → min(7, floor(350/60)+1=6) = 6 > 所选窗口。"""
+        offsets = [-(298 - i * 2) for i in range(176)]
+        client = self._client(offsets)
+        data = client.get("/api/throughput", params={"minutes": 5}).json()
+        self.assertEqual(data["minutes"], 5)
+        self.assertLessEqual(data["available_minutes"], 5,
+                             "覆盖率不得超过所选窗口（minutes=5）")
+        self.assertEqual(data["window_minutes"], 5)
+
 
 if __name__ == "__main__":
     unittest.main()

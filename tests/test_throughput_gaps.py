@@ -362,5 +362,58 @@ class TestMixedCadenceGaps(unittest.TestCase):
         self.assertEqual(gaps2, [], "3 连 10s = 局部节奏，不是缺口")
 
 
+class TestCadenceJitter(unittest.TestCase):
+    """1.6.0 验收④：调度抖动与已知中断记录。
+
+    复现（任务书）：5000×2s + 25×[9,10,11,10] 交替——真实采集调度误差使
+    「连续 ≥3 相同间隔」不成立（run 全为长度 1），旧版产 ~100 处假缺口。
+    修复：局部周期容差（居中 ±5 邻域中位 + 容差）与 run 豁免 OR；
+    已知中断记录（data_gaps llama/application 源）优先——节奏豁免也强制断线。
+    """
+
+    T0 = 1_700_000_000
+
+    def test_jittered_cadence_no_false_gaps(self):
+        """5000×2s + 25×[9,10,11,10]（降采样路径）：调度抖动零假缺口。"""
+        jitter = [9, 10, 11, 10] * 25          # 100 间隔，run 全为长度 1
+        raw = (_cont(5000, 2, t0=self.T0)
+               + _mk_samples(jitter, t0=self.T0 + 5000 * 2))
+        pts, gaps, meta = _downsample_throughput(raw)
+        self.assertTrue(meta["applied"])
+        self.assertEqual(gaps, [], "9/10/11/10 抖动 = 局部节奏（周期容差），不是缺口")
+
+    def test_real_outage_still_breaks_with_jitter(self):
+        """2s 海 + 62s 真实中断 + 抖动海：中断仍断线、抖动不误报。"""
+        jitter = [9, 10, 11, 10] * 25
+        intervals = [2] * 2500 + [62] + jitter
+        raw = _mk_samples(intervals, t0=self.T0)
+        pts, gaps, meta = _downsample_throughput(raw)
+        self.assertTrue(meta["applied"])
+        self.assertEqual(len(gaps), 1, "只有 62s 中断是真实缺口")
+
+    def test_known_gaps_overlay_passthrough(self):
+        """已知中断记录优先：10s 节奏中 12s delta（容差豁免）+ known_gaps
+        → 强制断线；无 known_gaps → 不断线。"""
+        intervals = [10] * 250 + [12] + [10] * 250
+        raw = _mk_samples(intervals, t0=self.T0)
+        _, gaps0, _ = _downsample_throughput(raw)
+        self.assertEqual(gaps0, [], "12s≈10s 节奏（容差 2.5s）——无已知记录不断线")
+        t_a = self.T0 + 250 * 10   # 12s delta 的样本对：(t_a, t_a+12)
+        _, gaps1, _ = _downsample_throughput(raw, known_gaps=[(t_a + 1, t_a + 11)])
+        self.assertEqual(len(gaps1), 1, "已知中断记录跨越样本对 → 强制断线")
+
+    def test_known_gaps_overlay_downsampled(self):
+        """同上但走降采样路径（>2000 点）。"""
+        intervals = [10] * 1300 + [12] + [10] * 1299
+        raw = _mk_samples(intervals, t0=self.T0)
+        self.assertGreater(len(raw), 2000)
+        t_a = self.T0 + 1300 * 10
+        _, gaps0, meta0 = _downsample_throughput(raw)
+        self.assertTrue(meta0["applied"])
+        self.assertEqual(gaps0, [], "无已知记录：节奏豁免零缺口")
+        _, gaps1, _ = _downsample_throughput(raw, known_gaps=[(t_a + 1, t_a + 11)])
+        self.assertEqual(len(gaps1), 1, "已知中断记录 → 降采样后仍强制断线")
+
+
 if __name__ == "__main__":
     unittest.main()

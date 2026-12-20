@@ -554,9 +554,14 @@ def _cadence_analysis(samples: list[dict]):
     - counts：间隔值频次表；
     - exempt：频次豁免阈值 = max(3, 5%×总间隔数)；
     - thresh：真实缺口间隔阈值 = 3×中位采样周期；
-    - in_rhythm：逐间隔的局部节奏标记——连续 ≥3 个相同间隔的最大 run
-      整段标 True（间隔热改 2s↔10s 时，少数派节奏段即使不足总间隔数
-      的 5% 也豁免——修复 5000×2s+100×10s 场景 ~100 处假缺口）。
+    - in_rhythm：逐间隔的局部节奏标记（双信号 OR）：
+      ① run 豁免——连续 ≥3 个相同间隔的最大 run 整段标 True（间隔热改
+        2s↔10s 时少数派节奏段即使不足总间隔数 5% 也豁免）；
+      ② 局部周期容差（验收④）——每个 delta 与其中位 ±5 邻域中位数比较：
+        |d-med| <= max(1.0, 0.25×med) → 局部节奏。真实采集存在调度误差，
+        「连续 ≥3 完全相等」在抖动下不成立（9/10/11/10 交替 → run 全为
+        长度 1 → 旧版产 ~100 处假缺口）；真实中断（如 2s 海中 60s 洞）
+        远超容差，仍标记为缺口。
     """
     n = len(samples)
     deltas = [samples[i]["timestamp"] - samples[i - 1]["timestamp"]
@@ -579,28 +584,58 @@ def _cadence_analysis(samples: list[dict]):
             for k in range(i, j + 1):
                 in_rhythm[k] = True
         i = j + 1
+    # 验收④：局部周期容差（与 run 豁免 OR）——调度抖动不再依赖完全相等
+    nd = len(deltas)
+    for i in range(nd):
+        if in_rhythm[i]:
+            continue
+        lo = i - 5 if i >= 5 else 0
+        hi = i + 6 if i + 6 <= nd else nd
+        window = sorted(deltas[lo:hi])
+        med = window[len(window) // 2]
+        if abs(deltas[i] - med) <= max(1.0, 0.25 * med):
+            in_rhythm[i] = True
     return deltas, counts, exempt, thresh, in_rhythm
 
 
-def _throughput_gap_pairs(samples: list[dict]) -> list:
-    """1.6.0 RC三节：原始层真实缺口边界对 [ts_before, ts_after]（直通路径用）。
+def _throughput_gap_pairs(samples: list[dict], known_gaps=None) -> list:
+    """1.6.0 RC三节+验收④：原始层真实缺口边界对 [ts_before, ts_after]（直通路径用）。
 
     真实缺口 = 间隔 > thresh 且 非局部节奏（in_rhythm）且 非频次节奏
-    （counts < exempt）——与 _downsample_throughput 的分段判定同一口径。
-    直通（n≤2000）借此返回真实 gaps，前端按 gaps 键精确断线，不再退回
-    poll×3 间隔启发式（混合节奏 120×10s+600×2s 曾误判 120 处断连）。
+    （counts < exempt），或 样本对跨越已知中断记录（known_gaps——data_gaps
+    llama/application 源：明确记录优先，节奏豁免也强制断线）。与
+    _downsample_throughput 的分段判定同一口径。直通（n≤2000）借此返回
+    真实 gaps，前端按 gaps 键精确断线（混合节奏曾误判 120 处断连）。
     """
     deltas, counts, exempt, thresh, in_rhythm = _cadence_analysis(samples)
     if not deltas or thresh is None:
         return []
     pairs = []
     for i, d in enumerate(deltas):
-        if d > thresh and counts[d] < exempt and not in_rhythm[i]:
+        if ((d > thresh and counts[d] < exempt and not in_rhythm[i])
+                or _spans_known_gap(known_gaps,
+                                    samples[i]["timestamp"],
+                                    samples[i + 1]["timestamp"])):
             pairs.append([samples[i]["timestamp"], samples[i + 1]["timestamp"]])
     return pairs
 
 
-def _downsample_throughput(samples: list[dict], max_points: int = 2000):
+def _spans_known_gap(known_gaps, ts_before, ts_after) -> bool:
+    """1.6.0 验收④：样本对 (ts_before, ts_after) 是否跨越已知中断记录
+    [start, end]（data_gaps，llama/application 源）。明确的中断记录优先——
+    即使节奏豁免也强制断线。gpu 源缺口不在 live_samples 产生空洞，调用方
+    已过滤；查询失败传 None 即可（节奏识别照常）。
+    """
+    if not known_gaps:
+        return False
+    for gs, ge in known_gaps:
+        if ts_before < ge and ts_after > gs:
+            return True
+    return False
+
+
+def _downsample_throughput(samples: list[dict], max_points: int = 2000,
+                           known_gaps=None):
     """
     throughput 窗口的 bucket 降采样（纯 Python）——1.6.0 问题2 重写。
 
@@ -618,8 +653,12 @@ def _downsample_throughput(samples: list[dict], max_points: int = 2000):
     - 原始层识别真实缺口：间隔 > 3×中位采样周期（与前端同口径），双节奏
       豁免（RC三节，_cadence_analysis 统一）——局部节奏：连续 ≥3 个相同
       间隔即节奏段（间隔热改 2s↔10s 不误报，少数派节奏段不再因不足总
-      间隔 5% 而漏豁免）；频次豁免：间隔值出现 ≥ max(3, 5%×总间隔数)
-      （交替节奏兜底）；
+      间隔 5% 而漏豁免）或 周期容差（验收④：|delta−居中±5 邻域中位| ≤
+      max(1s, 25%×中位)——调度抖动 9/10/11/10 不误报）；频次豁免：间隔值
+      出现 ≥ max(3, 5%×总间隔数)（交替节奏兜底）；
+    - 已知中断记录（验收④）：known_gaps=[(start,end),...]（data_gaps
+      llama/application 源、与窗口重叠）——跨越中断边界的样本对即使节奏
+      豁免也强制断线（明确记录优先）；
     - 直通（n≤max_points）同样返回真实 gaps——降采样/非降采样语义统一
       （RC三节；旧版直通硬编码 gaps=[]，前端退回启发式误判混合节奏）；
     - 降采样只在真实缺口段内合并、绝不跨缺口；短段（≤bucket）逐点保留
@@ -633,7 +672,7 @@ def _downsample_throughput(samples: list[dict], max_points: int = 2000):
     if n <= max_points:
         # RC三节：直通也做真实缺口识别（语义统一——前端按 gaps 键精确
         # 断线，不再退回 poll×3 启发式误判混合节奏为 120 处断连）
-        return samples, _throughput_gap_pairs(samples), {
+        return samples, _throughput_gap_pairs(samples, known_gaps), {
             "applied": False, "bucket": 1, "raw_points": n, "kept": n}
     # RC三节：间隔节奏分析与 _throughput_gap_pairs 同源（局部节奏+频次双豁免）
     deltas, counts, exempt, thresh, in_rhythm = _cadence_analysis(samples)
@@ -662,8 +701,12 @@ def _downsample_throughput(samples: list[dict], max_points: int = 2000):
 
     seg_start = 0
     for i, d in enumerate(deltas, start=1):
-        # 真实缺口 = 间隔超阈值 且 非局部节奏（连续≥3 相同间隔）且 非频次节奏
-        if d > thresh and counts[d] < exempt and not in_rhythm[i - 1]:
+        # 真实缺口 = 间隔超阈值 且 非局部节奏 且 非频次节奏，
+        # 或 跨越已知中断记录（验收④：明确记录优先，节奏豁免也强制断线）
+        if ((d > thresh and counts[d] < exempt and not in_rhythm[i - 1])
+                or _spans_known_gap(known_gaps,
+                                    samples[i - 1]["timestamp"],
+                                    samples[i]["timestamp"])):
             _emit(samples[seg_start:i])
             junctions.append(len(out) - 1)
             seg_start = i
@@ -5441,12 +5484,29 @@ def build_app(
         # 可用时长：空库 max(1,0)=1、59 分钟前单点宣称 ~60 分钟。
         now = time.time()
         span_minutes, available_minutes = _throughput_coverage(samples, now)
+        # 验收④：覆盖率不能超过用户选择窗口——数据多于所选窗口时 available
+        # 只报所选量（window_minutes 亦 ≤ minutes）。
+        available_minutes = min(available_minutes, capped)
         window = capped if capped <= available_minutes else max(5, available_minutes)
         # 加权平均在**原始**样本上算（精确），降采样只用于画图
         avg = _throughput_window_avg(samples)
+        # 验收④：真实采集中断记录优先——data_gaps 与窗口重叠者（llama/
+        # application 源；gpu 缺口不在 live_samples 产生空洞，排除），跨越
+        # 中断边界的样本对即使节奏豁免也强制断线。since_ts 留 24h 余量覆盖
+        # 窗口开始前已久的缺口；查询失败不阻塞主响应（节奏识别照常）。
+        win_start = now - capped * 60
+        known_gaps = []
+        try:
+            for g in db.get_gaps(since_ts=int(win_start) - 86400, limit=500):
+                if (g.get("source") != "gpu"
+                        and g.get("start_timestamp", 0) < now
+                        and g.get("end_timestamp", 0) >= win_start):
+                    known_gaps.append((g["start_timestamp"], g["end_timestamp"]))
+        except Exception:
+            known_gaps = []
         # 1.6.0 问题2：降采样返回 (points, gaps, meta)——gaps = 原始层识别的
         # 真实缺口在输出层的边界对；meta.applied 决定前端走精确边界模式
-        plot, gaps, ds_meta = _downsample_throughput(samples)
+        plot, gaps, ds_meta = _downsample_throughput(samples, known_gaps=known_gaps)
         # 1.6 阶段一·修复7：区分"最后采样时间"与"最后推理活动时间"——
         # live_samples 空闲时照常落 0 delta 样本（timestamp 持续推进），原
         # last_activity_ts=最后样本时间会让空闲页显示"刚刚推理"。活动=
