@@ -1061,8 +1061,12 @@
               </span>
             </div>
             <div class="section-body">
-              <div class="stat-hint" id="perfConfigsHint">勾选两份档案进行参数对比；「名称 / 备注」可内联编辑。</div>
-              <div id="perfConfigs" class="perf-config-list"></div>
+              <div class="stat-hint" id="perfConfigsHint">「设A / 设B」选择两份档案对比（A=基准，B=对比）；点击行查看详情；「名称 / 备注」可内联编辑。</div>
+              <!-- 1.6 阶段二：配置管理表格 + 右侧详情面板（替代双列卡片） -->
+              <div class="perf-cfg-layout">
+                <div id="perfConfigs" class="perf-config-table"></div>
+                <aside id="perfCfgDetail" class="perf-cfg-detail" aria-label="档案详情"></aside>
+              </div>
             </div>
           </div>
 

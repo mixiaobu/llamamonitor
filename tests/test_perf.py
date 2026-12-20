@@ -917,6 +917,52 @@ class TestPerfApi(unittest.TestCase):
                           params={"limit": "0"}).json()
         self.assertEqual(body["limit"], 1)
 
+    def test_perf_requests_sort(self):
+        # 1.6 阶段二：服务端排序——作用于完整筛选集（非仅已加载页）；
+        # 白名单外列/方向静默回退 start_ts desc（不 422，前端可重放）
+        client = self._client()
+
+        def _seed():
+            sid = self.collector.server_id
+            pid = self.db.record_perf_config(
+                sid, "fp_sort", {"kv": "q8_0"}, "m.gguf", "1.3.1", now=T0)
+            # 3 条请求：output 30/10/20、decode 90/110/100、start_ts 升序
+            for i, (out, dec) in enumerate([(30, 90.0), (10, 110.0),
+                                            (20, 100.0)]):
+                self.db.record_perf_request({
+                    "server_id": sid, "instance_id": "i1",
+                    "request_id": f"sort{i}", "profile_id": pid,
+                    "start_ts": T0 + i, "end_ts": T0 + i + 1,
+                    "duration_s": 1.0, "prompt_tokens": 100,
+                    "prompt_new": 50, "cached_tokens": 50,
+                    "output_tokens": out, "decode_tok_s": dec,
+                    "drafts_offered": 0, "drafts_accepted": 0,
+                    "finish": "stop", "first_token_s": 0.1})
+            return pid
+
+        client.portal.call(_seed)
+        # 默认 start_ts desc -> sort2, sort1, sort0
+        body = client.get("/api/perf/requests").json()
+        self.assertEqual([r["request_id"] for r in body["requests"]],
+                         ["sort2", "sort1", "sort0"])
+        # output_tokens asc -> 10/20/30（完整筛选集排序，非页内）
+        body = client.get("/api/perf/requests",
+                          params={"sort": "output_tokens",
+                                  "order": "asc"}).json()
+        self.assertEqual([r["output_tokens"] for r in body["requests"]],
+                         [10, 20, 30])
+        # decode_tok_s 默认方向 desc -> 110/100/90
+        body = client.get("/api/perf/requests",
+                          params={"sort": "decode_tok_s"}).json()
+        self.assertEqual([r["decode_tok_s"] for r in body["requests"]],
+                         [110.0, 100.0, 90.0])
+        # 白名单外列 + 非法方向 -> 静默回退 start_ts desc
+        body = client.get("/api/perf/requests",
+                          params={"sort": "evil; DROP TABLE perf_requests",
+                                  "order": "ascending"}).json()
+        self.assertEqual([r["request_id"] for r in body["requests"]],
+                         ["sort2", "sort1", "sort0"])
+
     def test_perf_requests_csv_export(self):
         # 1.4.0 §5：CSV 导出（UTF-8 BOM、attachment、含全部匹配行）
         client = self._client()

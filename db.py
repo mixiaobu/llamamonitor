@@ -2844,8 +2844,10 @@ class Database:
                           profile_id: int | None = None,
                           finish: str | None = None,
                           instance_id: str | None = None,
-                          reuse: str | None = None) -> list[dict]:
-        """请求级历史（start_ts 倒序；可选 server/窗口/配置档案筛选）。
+                          reuse: str | None = None,
+                          sort: str = "start_ts",
+                          order: str = "desc") -> list[dict]:
+        """请求级历史（默认 start_ts 倒序；可选 server/窗口/配置档案筛选）。
 
         1.4.2 §5 新增筛选：finish（精确匹配结束原因）、instance_id（实例）、
         reuse（请求类型：fresh=无缓存复用 / reused=有缓存复用）。
@@ -2853,6 +2855,10 @@ class Database:
         1.6 审查修复：end_ts 为开区间上界（start_ts < end_ts）——前端自然日
         范围传 [开始日 00:00, 次日 00:00)，结束日当天 23:59:59.500 这类
         毫秒级请求不再被漏掉（旧版 <= 配 +86399s 会丢）。
+
+        1.6 阶段二：sort/order 服务端排序——排序作用于**完整筛选集**（非仅
+        已加载页），白名单外列静默回退 start_ts；id 与主列同向作次级排序，
+        OFFSET 分页保持稳定。
         """
         conn = self._connect()
         where, args = [], []
@@ -2879,11 +2885,16 @@ class Database:
         elif reuse == "reused":
             where.append("cached_tokens > 0")
         clause = (" WHERE " + " AND ".join(where)) if where else ""
+        # 1.6 阶段二：排序白名单（服务端=完整筛选集口径）；id 同向次级排序保分页稳定
+        _sort_cols = {"start_ts", "prompt_tokens", "output_tokens",
+                      "decode_tok_s", "first_token_s", "finish"}
+        col = sort if sort in _sort_cols else "start_ts"
+        direction = "ASC" if str(order).lower() == "asc" else "DESC"
         rows = conn.execute(
             "SELECT * FROM perf_requests" + clause +
-            # 1.6 #8：start_ts 相同（同秒并发完成）时以自增 id 作第二排序，
+            # 1.6 #8：主排序列值相同（同秒并发完成）时以自增 id 作第二排序，
             # 保证 OFFSET 分页稳定——否则翻页可能跳行/重复
-            " ORDER BY start_ts DESC, id DESC LIMIT ? OFFSET ?",
+            f" ORDER BY {col} {direction}, id {direction} LIMIT ? OFFSET ?",
             (*args, limit, offset)).fetchall()
         return [dict(r) for r in rows]
 

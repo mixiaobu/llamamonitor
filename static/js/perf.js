@@ -110,6 +110,10 @@
     lastGoodStats: null,  // 上次成功的 stats/truncated/baselineStats（同筛选失败时保留）
     lastGoodTruncated: false,
     lastGoodBaselineStats: null,
+    /* 1.6 阶段二：配置详情面板 + 请求历史服务端排序 */
+    detailId: null,       // 详情面板当前档案 id（null=未选，显示引导）
+    sortKey: "",          // 请求历史排序列（服务端排序=完整筛选集口径）
+    sortOrder: "desc",    // desc/asc
   };
 
   /* ---------- 格式化 ---------- */
@@ -271,8 +275,13 @@
     var token = ++state.reqSeq;
     if (!reset) state.moreLoading = true;
     var qs = filterQuery();
+    /* 1.6 阶段二：服务端排序参数（完整筛选集口径；db 层 id 次级排序保证分页稳定） */
+    var sortQs = state.sortKey
+      ? "&sort=" + encodeURIComponent(state.sortKey)
+        + "&order=" + encodeURIComponent(state.sortOrder)
+      : "";
     var url = "/api/perf/requests?limit=" + state.limit + "&offset=" + state.offset
-      + (qs ? "&" + qs : "");
+      + (qs ? "&" + qs : "") + sortQs;
     return LM.api.get(url).then(function (data) {
       if (token !== state.reqSeq) return;
       state.total = (data && data.total) || 0;
@@ -443,84 +452,159 @@
     return parts.join(" · ") || "—";
   }
 
+  /* 1.6 阶段二：配置管理表格（替代双列卡片）——A/B 选择 + 行点击详情 + 内联编辑。
+     A=基准、B=对比（state.compare[0]=A、[1]=B，与 renderCompare 的 a/b 一致）。 */
   function renderConfigs() {
     var box = $("perfConfigs");
     if (!box) return;
     if (!state.configs.length) {
       box.innerHTML = '<div class="stat-hint">暂无配置档案——采集到 Strata /metrics 后自动生成。</div>';
+      renderCfgDetail();
       return;
     }
-    var html = "";
+    var aId = state.compare.length > 0 ? state.compare[0] : null;
+    var bId = state.compare.length > 1 ? state.compare[1] : null;
+    var rows = "";
     state.configs.forEach(function (c, i) {
       var cfg = c.config || {};
-      var checked = state.compare.indexOf(c.id) >= 0;
       var editing = state.editing && state.editing.id === c.id
         ? state.editing.field : null;
-      html += '<div class="card perf-config-card' + (checked ? " selected" : "") + '">'
-        + '<label class="perf-config-check"><input type="checkbox" data-cmp="' + c.id + '"'
-        + (checked ? " checked" : "") + ' aria-label="选择对比"> 对比</label>'
-        + '<div class="perf-config-main">'
-        + (editing
-          ? '<div class="perf-config-edit">'
-            + '<input class="input small" type="text" data-edit-input="' + c.id + '"'
-            + ' value="' + esc(editing === "name" ? (c.name || "") : (c.note || ""))
-            + '" placeholder="' + (editing === "name" ? "档案名称（留空 = 自动编号）" : "备注（可留空）") + '">'
-            + '<button class="btn primary small" data-edit-save="' + c.id + '" type="button">保存</button>'
-            + '<button class="btn subtle small" data-edit-cancel="' + c.id + '" type="button">取消</button>'
-            + "</div>"
-          : '<div class="perf-config-title">' + esc(c.name || ("档案 #" + (i + 1)))
-            + ' <span class="perf-config-fp" title="指纹">' + esc(c.fingerprint) + "</span></div>")
-        + '<div class="perf-config-meta">' + esc(cfg.model || "—") + " · "
-        + esc(c.engine_version || cfg.engine_version || "—") + " · " + cfgSummary(cfg) + "</div>"
-        + '<div class="perf-config-window">' + fmtTs(c.first_seen) + " → " + fmtTs(c.last_seen)
-        + (c.note ? " · 备注：" + esc(c.note) : "") + "</div>"
-        + "</div>"
-        + '<div class="perf-config-actions">'
-        + '<button class="btn subtle small" data-edit-name="' + c.id + '" type="button">名称</button>'
-        + '<button class="btn subtle small" data-edit-note="' + c.id + '" type="button">备注</button>'
-        + "</div></div>";
+      var nameCell;
+      if (editing) {
+        nameCell = '<div class="perf-config-edit">'
+          + '<input class="input small" type="text" data-edit-input="' + c.id + '"'
+          + ' value="' + esc(editing === "name" ? (c.name || "") : (c.note || ""))
+          + '" placeholder="' + (editing === "name" ? "档案名称（留空 = 自动编号）" : "备注（可留空）") + '">'
+          + '<button class="btn primary small" data-edit-save="' + c.id + '" type="button">保存</button>'
+          + '<button class="btn subtle small" data-edit-cancel="' + c.id + '" type="button">取消</button>'
+          + "</div>";
+      } else {
+        nameCell = '<div class="perf-config-title">' + esc(c.name || ("档案 #" + (i + 1)))
+          + ' <span class="perf-config-fp" title="指纹">' + esc(c.fingerprint) + "</span></div>";
+      }
+      rows += '<tr data-cfg-row="' + c.id + '"'
+        + (state.detailId === c.id ? ' class="cfg-selected"' : "") + ">"
+        + '<td data-label="选择">'
+        + '<button class="btn small perf-ab' + (c.id === aId ? " perf-ab-on" : "") + '" data-cmp-a="' + c.id + '" type="button" title="设为基准 A">A</button> '
+        + '<button class="btn small perf-ab' + (c.id === bId ? " perf-ab-on" : "") + '" data-cmp-b="' + c.id + '" type="button" title="设为对比 B">B</button></td>'
+        + '<td class="al" data-label="名称">' + nameCell + "</td>"
+        + '<td class="al" data-label="备注">' + esc(c.note || "—") + "</td>"
+        + '<td class="al" data-label="模型">' + esc(cfg.model || "—") + "</td>"
+        + '<td class="al" data-label="参数摘要">' + esc(cfgSummary(cfg)) + "</td>"
+        + '<td class="al" data-label="生效窗口">' + fmtTs(c.first_seen) + " → " + fmtTs(c.last_seen) + "</td>"
+        + '<td data-label="操作"><button class="btn subtle small" data-edit-name="' + c.id + '" type="button">名称</button> '
+        + '<button class="btn subtle small" data-edit-note="' + c.id + '" type="button">备注</button></td>'
+        + "</tr>";
     });
-    box.innerHTML = html;
-    box.querySelectorAll("input[data-cmp]").forEach(function (cb) {
-      cb.addEventListener("change", function () {
-        var id = Number(cb.getAttribute("data-cmp"));
-        var at = state.compare.indexOf(id);
-        if (cb.checked) {
-          if (state.compare.length >= 2) {
-            LM.ui.toast("最多对比两份档案", "warning");
-            cb.checked = false;
-            return;
-          }
-          state.compare.push(id);
-        } else if (at >= 0) {
-          state.compare.splice(at, 1);
-        }
+    box.innerHTML = '<table class="table-full table-perf-cfg"><thead><tr>'
+      + '<th>选择</th><th class="al">名称</th><th class="al">备注</th><th class="al">模型</th>'
+      + '<th class="al">参数摘要</th><th class="al">生效窗口</th><th>操作</th>'
+      + '</tr></thead><tbody>' + rows + "</tbody></table>";
+    // A/B 槽位分配：同槽再点取消；从另一槽移入；A/B 各一槽天然上限 2
+    function assign(slot, id) {
+      var at = state.compare.indexOf(id);
+      if (at === slot) {
+        state.compare.splice(at, 1);
+      } else {
+        if (at >= 0) state.compare.splice(at, 1);
+        if (slot === 0) state.compare.unshift(id);
+        else state.compare.push(id);
+      }
+      state.detailId = id;
+      renderConfigs();
+      renderCompare();
+      renderCfgDetail();
+    }
+    box.querySelectorAll("[data-cmp-a]").forEach(function (b) {
+      b.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        assign(0, Number(b.getAttribute("data-cmp-a")));
+      });
+    });
+    box.querySelectorAll("[data-cmp-b]").forEach(function (b) {
+      b.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        assign(1, Number(b.getAttribute("data-cmp-b")));
+      });
+    });
+    // 行点击 -> 右侧详情面板
+    box.querySelectorAll("tr[data-cfg-row]").forEach(function (tr) {
+      tr.addEventListener("click", function () {
+        state.detailId = Number(tr.getAttribute("data-cfg-row"));
         renderConfigs();
-        renderCompare();
+        renderCfgDetail();
       });
     });
     box.querySelectorAll("button[data-edit-name]").forEach(function (b) {
-      b.addEventListener("click", function () { startEdit(Number(b.getAttribute("data-edit-name")), "name"); });
+      b.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        startEdit(Number(b.getAttribute("data-edit-name")), "name");
+      });
     });
     box.querySelectorAll("button[data-edit-note]").forEach(function (b) {
-      b.addEventListener("click", function () { startEdit(Number(b.getAttribute("data-edit-note")), "note"); });
+      b.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        startEdit(Number(b.getAttribute("data-edit-note")), "note");
+      });
     });
     box.querySelectorAll("[data-edit-save]").forEach(function (b) {
-      b.addEventListener("click", function () { saveEdit(Number(b.getAttribute("data-edit-save"))); });
+      b.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        saveEdit(Number(b.getAttribute("data-edit-save")));
+      });
     });
     box.querySelectorAll("[data-edit-cancel]").forEach(function (b) {
-      b.addEventListener("click", function () {
+      b.addEventListener("click", function (ev) {
+        ev.stopPropagation();
         state.editing = null;
         renderConfigs();
       });
     });
     box.querySelectorAll("[data-edit-input]").forEach(function (inp) {
+      inp.addEventListener("click", function (ev) { ev.stopPropagation(); });
       inp.addEventListener("keydown", function (ev) {
         if (ev.key === "Enter") saveEdit(Number(inp.getAttribute("data-edit-input")));
         if (ev.key === "Escape") { state.editing = null; renderConfigs(); }
       });
       setTimeout(function () { inp.focus(); inp.select(); }, 0);
     });
+    renderCfgDetail();
+  }
+
+  /* 1.6 阶段二：右侧详情面板——选中档案的完整参数 + 指纹复制 + 窗口内统计。
+     指纹复制按钮走 bind() 里 #perfCfgDetail 的委托（与对比容器同模式）。 */
+  function renderCfgDetail() {
+    var box = $("perfCfgDetail");
+    if (!box) return;
+    var c = null;
+    state.configs.forEach(function (x) { if (x.id === state.detailId) c = x; });
+    if (!c) {
+      box.innerHTML = '<div class="stat-hint">点击左侧档案行查看完整参数与窗口内统计。</div>';
+      return;
+    }
+    var cfg = c.config || {};
+    var p = profileStat(c.id);
+    var html = '<div class="perf-subhead">' + esc(c.name || ("档案 #" + c.id)) + "</div>"
+      + '<div class="cmp-fp"><code>' + esc(c.fingerprint || "—") + "</code>"
+      + '<button class="btn subtle small" data-copy-fp="' + esc(c.fingerprint || "") + '" type="button">复制指纹</button></div>'
+      + '<div class="perf-config-meta">' + esc(cfg.model || "—") + " · "
+      + esc(c.engine_version || cfg.engine_version || "—") + "</div>"
+      + '<table class="table-full table-perf-cfg-detail"><tbody>';
+    CFG_LABELS.forEach(function (pair) {
+      html += '<tr><td class="al" data-label="参数">' + esc(pair[1])
+        + '</td><td class="al" data-label="值">' + esc(fmtCfgVal(cfg[pair[0]])) + "</td></tr>";
+    });
+    html += "</tbody></table>";
+    if (p) {
+      html += '<div class="perf-subhead">窗口内统计（' + esc(rangeLabel()) + "）</div>"
+        + '<table class="table-full table-perf-cfg-detail"><tbody>'
+        + '<tr><td class="al">样本数</td><td>' + esc(fmtNum(p.n)) + "</td></tr>"
+        + '<tr><td class="al">Decode 中位</td><td>' + esc(fmtNum(p.decode_tok_s.median, 1) + " tok/s") + "</td></tr>"
+        + '<tr><td class="al">首 Token P95</td><td>' + esc(fmtNum(p.first_token_s.p95, 2) + " s") + "</td></tr>"
+        + '<tr><td class="al">草稿接受率</td><td>' + esc(fmtPct(p.drafts.rate)) + "</td></tr>"
+        + "</tbody></table>";
+    }
+    box.innerHTML = html;
   }
 
   function startEdit(id, field) {
@@ -860,10 +944,21 @@
         if (r0.bottom > visTop) { anchorKey = trs[ti].getAttribute("data-req-key"); anchorTop = r0.top; break; }
       }
     }
+    /* 1.6 阶段二：列头排序——服务端排序（完整筛选集口径）；▲/▼ 标注当前排序列。
+       点击处理走 bind() 里 #perfRequestsWrap 的委托（innerHTML 重建不丢监听）。 */
+    function th(label, key, cls) {
+      var on = state.sortKey === key;
+      var ind = on ? (state.sortOrder === "asc" ? " ▲" : " ▼") : "";
+      return '<th class="' + (cls ? cls + " " : "") + 'perf-sort-th" data-sort="' + key
+        + '" aria-sort="' + (on ? (state.sortOrder === "asc" ? "ascending" : "descending") : "none")
+        + '" title="点击排序">' + esc(label) + ind + "</th>";
+    }
     wrap.innerHTML =
       '<table class="table-full table-perf-req"><thead><tr>'
-      + '<th class="al">时间</th><th class="al">配置</th><th>输入</th><th>输出</th>'
-      + "<th>生成速度 tok/s</th><th>首 Token 延迟</th><th>结束原因</th>"
+      + th("时间", "start_ts", "al") + '<th class="al">配置</th>'
+      + th("输入", "prompt_tokens") + th("输出", "output_tokens")
+      + th("生成速度 tok/s", "decode_tok_s") + th("首 Token 延迟", "first_token_s")
+      + "<th>结束原因</th>"
       + "</tr></thead><tbody>" + rows + "</tbody></table>";
     if (anchorKey !== null && scroller) {
       var trNew = wrap.querySelector('tr[data-req-key="' + window.CSS.escape(anchorKey) + '"]');
@@ -1683,15 +1778,42 @@
       window.location.href = "/api/perf/requests.csv" + (qs ? "?" + qs : "");
       LM.ui.toast("CSV 导出已开始", "success");
     });
-    /* 1.7：请求行展开（事件委托——表格 innerHTML 重建不丢监听） */
+    /* 1.7：请求行展开 + 1.6 阶段二列头排序（事件委托——表格 innerHTML 重建不丢监听） */
     var rw = $("perfRequestsWrap");
     if (rw) rw.addEventListener("click", function (ev) {
       var btn = ev.target && ev.target.closest ? ev.target.closest("[data-req-toggle]") : null;
-      if (btn) toggleReq(btn.getAttribute("data-req-toggle"));
+      if (btn) { toggleReq(btn.getAttribute("data-req-toggle")); return; }
+      var th = ev.target && ev.target.closest ? ev.target.closest(".perf-sort-th") : null;
+      if (th) {
+        var key = th.getAttribute("data-sort");
+        if (state.sortKey === key) {
+          state.sortOrder = state.sortOrder === "asc" ? "desc" : "asc";
+        } else {
+          state.sortKey = key;
+          state.sortOrder = "desc";
+        }
+        loadRequests(true).then(renderRequests);
+      }
     });
     /* 1.7：指纹复制（委托挂在对比容器——innerHTML 重建不丢监听） */
     var cw = $("perfCompareWrap");
     if (cw) cw.addEventListener("click", function (ev) {
+      var btn = ev.target && ev.target.closest ? ev.target.closest("[data-copy-fp]") : null;
+      if (!btn) return;
+      var fp = btn.getAttribute("data-copy-fp") || "";
+      if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(fp).then(function () {
+          LM.ui.toast("指纹已复制", "success");
+        }, function () {
+          LM.ui.toast("复制失败，请手动选择", "warning");
+        });
+      } else {
+        LM.ui.toast("当前环境不支持自动复制", "warning");
+      }
+    });
+    /* 1.6 阶段二：详情面板指纹复制（委托同对比容器模式） */
+    var cd = $("perfCfgDetail");
+    if (cd) cd.addEventListener("click", function (ev) {
       var btn = ev.target && ev.target.closest ? ev.target.closest("[data-copy-fp]") : null;
       if (!btn) return;
       var fp = btn.getAttribute("data-copy-fp") || "";

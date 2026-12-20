@@ -650,31 +650,58 @@
 .perf-history-link { margin-top: var(--spacing-sm); }
 .perf-history-link .link { font-size: var(--font-size-caption); }
 
-/* 1.4.0 性能分析页（page-perf：配置档案 / 对比 / 请求历史 / 报告） */
-.perf-config-list {
+/* 1.4.0 性能分析页（page-perf：配置档案 / 对比 / 请求历史 / 报告）
+   1.6 阶段二：配置管理表格 + 右侧详情面板（替代 1.4.0 双列卡片） */
+.perf-cfg-layout {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 2.2fr) minmax(280px, 1fr);
   gap: var(--spacing-md);
+  align-items: start;
 }
-@media (max-width: 900px) {
-  .perf-config-list { grid-template-columns: 1fr; }
+@media (max-width: 1100px) {
+  .perf-cfg-layout { grid-template-columns: 1fr; }
 }
-.perf-config-card {
-  display: flex;
-  gap: var(--spacing-md);
-  align-items: flex-start;
-}
-.perf-config-card.selected { border-color: var(--accent); }
-.perf-config-check {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-size: var(--font-size-caption);
-  color: var(--text-secondary);
+.perf-config-table { overflow-x: auto; }
+.table-perf-cfg td { vertical-align: top; }
+/* 1.6 阶段二：模型长名截断（详情面板有全量），保住参数摘要/窗口/操作列可见 */
+.table-perf-cfg td[data-label="模型"] {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
-  cursor: pointer;
 }
-.perf-config-main { flex: 1; min-width: 0; }
+tr[data-cfg-row] { cursor: pointer; }
+tr[data-cfg-row].cfg-selected td { background: var(--accent-subtle); }
+.perf-ab {
+  min-width: 32px;
+  padding: 2px 8px;
+  font-weight: 600;
+}
+.perf-ab.perf-ab-on {
+  background: var(--accent-subtle);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.perf-cfg-detail {
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-card);
+  background: var(--bg-card);
+  padding: var(--spacing-md);
+  position: sticky;
+  top: var(--spacing-sm);
+  max-height: calc(100vh - 180px);
+  overflow-y: auto;
+}
+.perf-cfg-detail .table-perf-cfg-detail td {
+  padding: 3px 6px;
+  font-size: var(--font-size-caption);
+}
+.perf-sort-th {
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.perf-sort-th:hover { color: var(--accent); }
 .perf-config-title { font-weight: 600; }
 .perf-config-fp {
   font-family: var(--font-mono, monospace);
@@ -682,25 +709,18 @@
   font-size: var(--font-size-caption);
   color: var(--text-disabled);
 }
-.perf-config-meta,
-.perf-config-window {
+.perf-config-meta {
   font-size: var(--font-size-caption);
   color: var(--text-secondary);
   margin-top: 2px;
   overflow-wrap: anywhere;
 }
-.perf-config-window { color: var(--text-disabled); }
 .perf-config-edit {
   display: flex;
   gap: var(--spacing-sm);
   align-items: center;
 }
 .perf-config-edit .input { flex: 1; min-width: 0; }
-.perf-config-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
 .perf-report {
   font-size: var(--font-size-body);
   line-height: 1.6;

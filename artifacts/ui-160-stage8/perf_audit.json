@@ -3,75 +3,75 @@
   "label": "概览",
   "render": {
    "charts": 1,
-   "dom_nodes": 2373,
+   "dom_nodes": 2375,
    "heap_mb": 10,
    "paints": [
     {
      "name": "first-paint",
-     "start": 492
+     "start": 196
     },
     {
      "name": "first-contentful-paint",
-     "start": 492
+     "start": 196
     }
    ]
   },
   "idle_requests_30s": {
-   "GET /api/data/quality": 15,
-   "GET /api/health": 15,
-   "GET /api/system/status": 14,
-   "GET /api/status": 14,
-   "GET /api/runtime": 14,
-   "GET /api/overview": 14,
-   "GET /api/summary": 14,
+   "GET /api/system/status": 13,
+   "GET /api/overview": 13,
+   "GET /api/status": 13,
+   "GET /api/runtime": 13,
+   "GET /api/summary": 13,
+   "GET /api/data/quality": 13,
+   "GET /api/health": 13,
    "GET /api/throughput": 2,
    "GET /api/update/status": 1
   },
-  "idle_total": 103
+  "idle_total": 94
  },
  "performance": {
   "label": "性能",
   "render": {
    "charts": 4,
-   "dom_nodes": 2547,
-   "heap_mb": 11,
+   "dom_nodes": 2549,
+   "heap_mb": 12,
    "paints": [
     {
      "name": "first-paint",
-     "start": 492
+     "start": 196
     },
     {
      "name": "first-contentful-paint",
-     "start": 492
+     "start": 196
     }
    ]
   },
   "idle_requests_30s": {
-   "GET /api/status": 14,
-   "GET /api/runtime": 14,
-   "GET /api/realtime": 27,
-   "GET /api/strata/live": 26,
-   "GET /api/throughput": 13,
+   "GET /api/status": 15,
+   "GET /api/runtime": 15,
+   "GET /api/realtime": 29,
+   "GET /api/strata/live": 28,
+   "GET /api/throughput": 14,
    "GET /api/update/status": 1,
    "GET /api/strata/latency": 1,
    "GET /api/strata/hardware-trend": 1
   },
-  "idle_total": 97
+  "idle_total": 104
  },
  "perf": {
   "label": "分析",
   "render": {
    "charts": 4,
-   "dom_nodes": 4888,
-   "heap_mb": 21,
+   "dom_nodes": 4924,
+   "heap_mb": 16,
    "paints": [
     {
      "name": "first-paint",
-     "start": 492
+     "start": 196
     },
     {
      "name": "first-contentful-paint",
-     "start": 492
+     "start": 196
     }
    ]
   },

@@ -385,6 +385,37 @@ check_backend 8/8、check_frontend 18/18、verify_intervals 5/5 PASS、UI
 受影响模块复跑全绿：gpu 25 / llama_ns 14 / strata_rel 27 / perf 83 /
 api 17 / terminology 92 / coverage 5。
 
+### 分析页重构（最终精修六阶段任务书 · 阶段二，2026-12-20）
+
+> 阶段二：分析页（page-perf）完全重新设计。不打 tag、不发布、version.py 保持 1.5.0。
+
+- **配置管理表格替代双列卡片**：`renderConfigs` 改 `table-full` 表格
+  （选择/名称+指纹/备注/模型/参数摘要/生效窗口/操作）；模型长名 240px
+  截断省略（全量参数在详情面板），保住参数摘要/窗口/操作列可见。
+- **A/B 槽位选择**：「设A / 设B」按钮替代复选框（A=基准、B=对比，各占
+  一槽天然上限 2）；同槽再点取消、跨槽自动移入；选中行 `cfg-selected`
+  高亮。
+- **右侧详情面板**：新 `#perfCfgDetail`（grid 2.2fr/1fr、≤1100px 单列、
+  sticky）——行点击展示完整 CFG_LABELS 参数 + 指纹复制 + 模型/引擎 +
+  窗口内统计（样本数/Decode 中位/首 Token P95/草稿接受率）。
+- **请求历史服务端排序**：`/api/perf/requests` + `db.get_perf_requests`
+  增 sort/order 参数（白名单 start_ts/prompt_tokens/output_tokens/
+  decode_tok_s/first_token_s/finish；非法值静默回退 start_ts desc，不
+  422）；排序作用于**完整筛选集**（非仅已加载页），id 同向次级排序保
+  OFFSET 分页稳定；列头点击 ▲/▼ 标注 + aria-sort。
+- **对比视图沿用阶段一语义**：A=基准/B=对比 meta 行、方向色
+  （改善/退化/持平）、可比性提示（样本量<5/模型/引擎版本/上下文/缓存
+  复用分布）、完整指纹折叠——新表格布局下复核。
+
+**测试与验证**：新增 `test_perf_requests_sort`（默认 desc/asc/白名单外
+注入回退）；全量回归 **1113/1113 OK**；checks：check_backend 8/8、
+check_frontend 18/18（新表格布局 mount 测试含内）、verify_intervals
+5/5 PASS、UI 审计（8912 实机）page-fails 0 / console-errors 0、性能审计
+三页 DOM 2375–4924 / heap 10–16MB / FCP 196ms / 空闲 41–104 请求/30s
+（与阶段一基线相当或更好）；截图验收 artifacts/ui-160-stage2-perf/
+（6 镜：默认 / A·B 选中 / 详情 / 请求历史 / 排序▼ / 移动 390——ab_on=2、
+detail_params=35、delta 3↑/7↓、doc_overflow 0）。
+
 ## [1.5.1] - 2026-12-18（验收进行中，暂未打 tag/发布）
 
 **正确性修复（任务书第二步）**：9 项已复现缺陷 + 4 项源码风险复核。

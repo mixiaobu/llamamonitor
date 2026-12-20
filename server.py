@@ -2420,12 +2420,16 @@ def build_app(
         finish: str | None = None,
         instance_id: str | None = None,
         reuse: str | None = None,
+        sort: str | None = None,
+        order: str | None = None,
     ) -> dict:
         """请求级长期历史（start_ts 倒序；可选 server/窗口/配置档案筛选）。
 
         1.4.2 §5：新增 finish（精确匹配结束原因）、instance_id（实例）、
         reuse（请求类型：fresh=无缓存复用 / reused=有缓存复用）筛选。
         1.6 #7：无请求级能力且未显式 server= 时返回 200+空列表+capability。
+        1.6 阶段二：sort/order 服务端排序（白名单列，完整筛选集口径；
+        无效值回退 start_ts desc）。
         """
         sid, capability = _perf_source()
         server_id = server or sid
@@ -2444,10 +2448,15 @@ def build_app(
             return {"server_id": None, "total": 0, "limit": limit,
                     "offset": offset, "requests": [],
                     "capability": capability}
+        # 1.6 阶段二：排序白名单——非法列/方向静默回退默认（不 422，前端可重放）
+        _sort_cols = {"start_ts", "prompt_tokens", "output_tokens",
+                      "decode_tok_s", "first_token_s", "finish"}
+        sort_col = sort if sort in _sort_cols else "start_ts"
+        sort_order = "asc" if order == "asc" else "desc"
         rows = db.get_perf_requests(
             server_id, start, end, limit, offset, profile_id=pid,
             finish=finish or None, instance_id=instance_id or None,
-            reuse=reuse or None)
+            reuse=reuse or None, sort=sort_col, order=sort_order)
         total = db.count_perf_requests(
             server_id, start, end, profile_id=pid,
             finish=finish or None, instance_id=instance_id or None,
