@@ -200,7 +200,7 @@ class UiTerminologyTests(unittest.TestCase):
             "复制诊断信息",
             "项目与支持",
             "工作方式与隐私",
-            "llama.cpp 本地只读监控工具",
+            "llama.cpp / Strata 本地只读监控工具",
             # Round-5：事件标题从前端 EVENT_TYPE_LABELS 硬编码改为后端
             # server.EVENT_PRESENTATION 统一来源（display_title），前端不再硬编码
             # "llama-server 已连接 / TokenMonitor 启动 / 数据库备份完成 / 数据库迁移"，

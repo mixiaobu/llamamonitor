@@ -563,15 +563,15 @@ verify_intervals 5/5、node --check 0；ui_audit（8912）全 PASS
 
 ### 发布前修复轮（1.6.0 发布前：问题 1–7 + 二节六页精修/三节三页收尾，2026-12-20）
 
-**问题 1–7（各自红→绿测试与提交：cb26519 / aaa6fe1 / bf6137b / 5eb3094 / e8d79dc / 192f427 / de79d97）：**
+**问题 1–7（各自红→绿测试与提交：cb26519 / aaa6fe1 / bf6137b / 5eb3094 / e8d79dc / 192f427 / de79d97；问题①②⑦深化：521ffd1 / 0324e63 / 6431570）：**
 
-1. **请求历史排序/分页/自动刷新一致性**（cb26519）：服务端排序白名单 6 列（`db.get_perf_requests` ORDER BY+分页）；前端请求代次计数防过期响应覆盖新选择；自动刷新保留用户筛选与排序。
-2. **吞吐图长窗降采样假断线**（bf6137b）：`_downsample_throughput` v2——原始层识别真实缺口（间隔 > 3×中位采样周期 + 节奏频次豁免 ≥max(3, 5%)），降采样只在缺口段内合并、短段（≤bucket）逐点保留；响应携带 `gaps`+`downsample` 元数据，前端 `_gapBreaks` 精确边界模式。10800→1800 不再产 1799 个假断点。
+1. **请求历史排序/分页/自动刷新一致性**（cb26519）：服务端排序白名单 6 列（`db.get_perf_requests` ORDER BY+分页）；前端请求代次计数防过期响应覆盖新选择；自动刷新保留用户筛选与排序。RC二节深化（521ffd1）：请求身份统一 `reqIdentity`（稳定 DB id 优先；server+instance+request_id 复合兜底、缺失段省略兼容旧数据）——跨实例同名 request_id 不再互相吞并/去重误删；加载更多 `moreSeq` 代次（守卫通过才占用，过期响应不锁死列表）；`refresh`/`refreshAuto` 计数 loading（范围切换等用户操作不再被 `state.loading` 吞掉）；分页稳定性测试（700/5400/10000 条+持续插入：首页∪次页=全集、不丢不重）。
+2. **吞吐图长窗降采样假断线**（bf6137b）：`_downsample_throughput` v2——原始层识别真实缺口（间隔 > 3×中位采样周期 + 节奏频次豁免 ≥max(3, 5%)），降采样只在缺口段内合并、短段（≤bucket）逐点保留；响应携带 `gaps`+`downsample` 元数据，前端 `_gapBreaks` 精确边界模式。10800→1800 不再产 1799 个假断点。RC三节深化（0324e63）：`_cadence_analysis` 双豁免——局部节奏（连续 ≥3 相同间隔整段豁免）+频次豁免，修复混合节奏 5000×2s+100×10s（10s 段仅占 ~2%<5% → 旧版 ~100 处假缺口）与 120×10s+600×2s（直通硬编码 `gaps=[]` → 前端启发式误判 120 处断连）；直通路径也返回真实 gaps（`_throughput_gap_pairs`）——降采样/非降采样语义统一；`_gapBreaks` 有 gaps 键即精确模式（`/api/live` 等无 gaps 键旧路径保留间隔启发式）；`coverage = min(分钟桶数, 整跨度+1)`（5 分钟连续数据不再虚报 available_minutes=6）。
 3. **时间范围切换异步竞态**（aaa6fe1）：概览/分析窗口切换请求代次守卫（`createReqGuard`），逆序返回丢弃，最终画面与最后选择一致；5→15→60 快速切换+慢网络+逆序返回测试。
 4. **历史页轮询打断用户**（5eb3094）：soft 刷新保留已加载范围（`_histSoftLimit` 纯函数导出单测），聚合代次与范围代次分离，showAll 展开态不被收起。
 5. **available_minutes 语义错误**（e8d79dc）：六口径区分——range/span/coverage/gaps/last_sample/last_inference；空库=0（旧版 `max(1,0)` 假装 1 分钟）、59 分钟前单点=1（旧版按 oldest→now 跨度宣称 ~59/60，采集已停不知情）；`_throughput_coverage` 纯函数 + 8 用例钉扎。
 6. **Strata 活跃 Slot 口径**（192f427）：`perfActiveSlots` 钉住 Slot 语义（`/slots` is_processing 计数/总 Slot 数，`_strataActiveSlots` 纯函数）；活跃请求/排队由 perfProcessing/perfQueued（Telemetry work，含 Slot 外请求）、并发配置由 stConcurrency 承载——四口径各归其位；slots 空显式 `--`（旧 guard 保留上一轮旧值）。
-7. **SQLite 损坏恢复**（de79d97）：`db.recover_database(src, dst)` 抢救式重建——每表独立连接整表扫描；扫描 RAISED→完好索引 rowid 清单+逐行点查（单行失败跳过并计数，无静默丢失）；无可用索引→暴力 rowid 探测；显式事务；终态 VACUUM；绝不修改 src。真实验证：seed160_offline.db（非优雅退出遗留 WAL 未 checkpoint→btreeInitPage error 11/Rowid out of order；全表 COUNT 全绿是索引扫描假象）18 表 4 抢救（gpu_samples +40528/-320、system_samples +19908/-331、gpu_daily +6/-4、system_daily +2/-2），integrity bad=0。4 契约测试 + E2E 三轮（离线 :9/恢复 9091/断连 :9，全新隔离库）9/9 PASS。
+7. **SQLite 损坏恢复**（de79d97）：`db.recover_database(src, dst)` 抢救式重建——每表独立连接整表扫描；扫描 RAISED→完好索引 rowid 清单+逐行点查（单行失败跳过并计数，无静默丢失）；无可用索引→暴力 rowid 探测；显式事务；终态 VACUUM；绝不修改 src。真实验证：seed160_offline.db（非优雅退出遗留 WAL 未 checkpoint→btreeInitPage error 11/Rowid out of order；全表 COUNT 全绿是索引扫描假象）18 表 4 抢救（gpu_samples +40528/-320、system_samples +19908/-331、gpu_daily +6/-4、system_daily +2/-2），integrity bad=0。4 契约测试 + E2E 三轮（离线 :9/恢复 9091/断连 :9，全新隔离库）9/9 PASS。RC一节深化（6431570）：`recover_database` 安全契约 v2——前置验证零副作用（src 存在/SQLite 头合法；src=dst 以 samefile+realpath 双判拒绝；dst 主文件/-wal/-shm 任一存在即拒绝——绝不覆盖用户数据）；src 只读 URI（mode=ro）+单一读事务（运行中库未 checkpoint 的 WAL 数据完整可见，src 字节绝不回写）；dst 临时文件构建+os.replace 原子改名；批量插入失败回退逐行（scan_rowwise）并计数核对；恢复后五项核对（integrity/foreign_key/schema 缺失/逐表行数/档案↔请求孤儿）；四态分类 ok/partial/unknown_loss/failed。gpu_daily「COUNT=5 但恢复 6 行」谜底：内联 UNIQUE(date,gpu_uuid) autoindex 损坏丢条目（COUNT 少报 5 vs 物理 10 行/唯一键 6），v2 保留 6 唯一键、拒收 4 重复份并显式标记。测试 4→21 用例（拒绝路径/原子性/WAL 字节不变/四态/真实标本 src 哈希不变；symlink skip=1 需 Windows 权限）。
 
 **二节 · 六页精修（本节提交）：**
 - 关于页：品牌统一 TokenMonitor（static/ 零 LlamaMonitor 残留）；双支持——tagline/隐私改「llama.cpp / Strata 本地只读监控工具（启动时自动识别后端）」。
@@ -585,9 +585,9 @@ verify_intervals 5/5、node --check 0；ui_audit（8912）全 PASS
 - 分析页：「1366 列宽」——统计条 `minmax(150px→140px)`，1366 下 7 格一行放下（原第 7 格孤行）；「详情面板默认选中」——loadConfigs 回退选中首条档案（原占位文案致右侧长期空白；用户点击行接管后不再覆盖）；「横向滚动」项核查 `.perf-config-table{overflow-x:auto}`（pages.css:664）已满足，零改动。
 - 性能页：审计达标零改动（缺失值 `--` 统一/窗口+当前语义/双轴图 14px 不缩字体/Strata 专属段标注）。
 
-**验证**：全量回归 1144/1144 OK（982.7s，基线 1116+本轮新增 28）；check_backend 8/8；check_frontend 38/38（+4 接线测试：CSS 守卫/GPU 固定槽位/双 Y 轴/默认选中）；verify_intervals 5/5；node --check ×3 exit 0；ui_audit(8912) exit 0、page-fails 0、console-errors 0（含 bp 1366/1367）；quick 截图 18/18 零溢出（9 页×深浅 @1366×768，artifacts/ui-160-issue7/quick/）——六项修复逐项目检通过（artifacts/ui-160-issue7/）。
+**验证**：全量回归 1168 Ran（基线 1144+RC一节 17+RC二节 2+RC三节 5）——唯一失败=术语字典未同步关于页新文案（已修：字典术语更新为「llama.cpp / Strata 本地只读监控工具」，复跑 92/92 OK；此后仅测试侧变更，未再全量重跑）；1 skipped=symlink 恢复测试（需 Windows 权限）；check_backend 8/8（RC3 服务器复跑）；check_frontend 46/46（+8：RC二节请求身份 5+RC三节混合节奏 3；此前另有 +4 接线测试：CSS 守卫/GPU 固定槽位/双 Y 轴/默认选中）；verify_intervals 5/5（RC3 复跑全阶段 PASS）；node --check ×3 exit 0；ui_audit(8912) 两轮均 exit 0、page-fails 0、console-errors 0（issue7 postfix + RC3 HEAD postfix，含 bp 1366/1367）；quick 截图 18/18 零溢出（9 页×深浅 @1366×768，artifacts/ui-160-issue7/quick/）；acceptance_matrix 270/270 零溢出（e74e9ed HEAD，acc_{theme}_z{zoom}_{res}_{page}.png，artifacts/ui-160-acceptance/）。
 
-**未验证/未做**：acceptance_matrix 270 镜（9 页×5 分辨率×3 缩放×深浅）与 poll_audit 复测进行中；tag/发布仍未打（version.py 保持 1.5.0）。
+**未验证/未做**：RC2/RC3 为行为级修复（check_frontend 46+gaps 16+minutes 9+perf 90+db_recovery 21 用例钉扎），无布局改动——acceptance_matrix 270 镜保持 e74e9ed HEAD 记录，ui_audit 已于 RC3 HEAD postfix 复核零 page-fails/console-errors；poll_audit 复测（RC3 HEAD）=verdict PASS（active 5、history 页，artifacts/ui-160-stage5/poll_rc_final.json）；symlink 恢复用例需 Windows 权限（skip=1）；tag/发布仍未打（version.py 保持 1.5.0）。
 
 ## [1.5.1] - 2026-12-18（验收进行中，暂未打 tag/发布）
 

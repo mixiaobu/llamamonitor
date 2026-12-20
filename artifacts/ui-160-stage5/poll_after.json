@@ -6,12 +6,26 @@
    "/api/runtime": 5,
    "/api/overview": 5,
    "/api/throughput": 1
-  }
+  },
+  "p95_ms": 77,
+  "max_ms": 77
+ },
+ "overview_steady_30s": {
+  "total": 48,
+  "per_endpoint": {
+   "/api/status": 15,
+   "/api/runtime": 15,
+   "/api/overview": 15,
+   "/api/update/status": 1,
+   "/api/throughput": 2
+  },
+  "p95_ms": 94,
+  "max_ms": 122
  },
  "baseline_snapshot": {
-  "heapMB": 11,
+  "heapMB": 10.6,
   "canvases": 1,
-  "domNodes": 2459,
+  "domNodes": 2362,
   "wired": 1,
   "poll": {
    "tasks": 30,
@@ -20,51 +34,131 @@
   "page": "overview"
  },
  "history_steady_10s": {
-  "total": 32,
+  "total": 28,
   "per_endpoint": {
-   "/api/data/quality": 5,
-   "/api/health": 6,
-   "/api/status": 5,
-   "/api/runtime": 5,
+   "/api/status": 4,
+   "/api/runtime": 4,
+   "/api/data/quality": 4,
+   "/api/health": 5,
    "/api/history/gaps": 4,
    "/api/events": 4,
    "/api/history/summary": 1,
    "/api/history/trend": 1,
    "/api/update/status": 1
-  }
+  },
+  "p95_ms": 2145,
+  "max_ms": 2146
  },
+ "inventory": [
+  {
+   "u": "/api/status",
+   "bytes": 1187,
+   "ms": 7
+  },
+  {
+   "u": "/api/runtime",
+   "bytes": 890,
+   "ms": 4
+  },
+  {
+   "u": "/api/overview",
+   "bytes": 3375,
+   "ms": 8
+  },
+  {
+   "u": "/api/summary",
+   "bytes": 428,
+   "ms": 3
+  },
+  {
+   "u": "/api/data/quality",
+   "bytes": 1576,
+   "ms": 4
+  },
+  {
+   "u": "/api/health",
+   "bytes": 323,
+   "ms": 5
+  },
+  {
+   "u": "/api/system/status",
+   "bytes": 2816,
+   "ms": 215
+  },
+  {
+   "u": "/api/throughput",
+   "bytes": 543081,
+   "ms": 138
+  },
+  {
+   "u": "/api/daily",
+   "bytes": 561,
+   "ms": 54
+  },
+  {
+   "u": "/api/history/summary",
+   "bytes": 311,
+   "ms": 53
+  },
+  {
+   "u": "/api/history/trend",
+   "bytes": 1451,
+   "ms": 52
+  },
+  {
+   "u": "/api/history/gaps",
+   "bytes": 2627,
+   "ms": 60
+  },
+  {
+   "u": "/api/events",
+   "bytes": 8807,
+   "ms": 5
+  },
+  {
+   "u": "/api/update/status",
+   "bytes": 302,
+   "ms": 4
+  }
+ ],
  "switch30": {
   "switches": 30,
+  "cpu": {
+   "avg_pct": 11.7,
+   "peak_pct": 24.3,
+   "r1_avg_pct": 11.4,
+   "r2_avg_pct": 12.0
+  },
   "round1_warmup": {
    "elapsed_s": 36.9,
-   "requests_total": 173,
-   "requests_per_switch": 5.77,
-   "heapMB": 23.8,
+   "requests_total": 177,
+   "requests_per_switch": 5.9,
+   "heapMB": 41.5,
    "canvases": 13,
-   "domNodes": 3349,
-   "wired": 62
+   "domNodes": 3183,
+   "wired": 50
   },
   "round2_measured": {
    "elapsed_s": 36.9,
    "requests_total": 173,
    "requests_per_switch": 5.77,
-   "heap_delta_MB": 18.8,
+   "heap_delta_MB": 0.7,
    "heap_delta_base_MB": 31.6,
    "canvas_delta": 0,
    "canvas_delta_base": 12,
    "dom_delta": 0,
-   "dom_delta_base": 890,
+   "dom_delta_base": 821,
    "wired_delta": 0,
-   "wired_delta_base": 61,
+   "wired_delta_base": 49,
    "poll_active_after": 5,
    "poll_tasks_after": 30
   }
  },
  "after_snapshot": {
-  "heapMB": 42.6,
+  "heapMB": 42.2,
   "canvases": 13,
-  "domNodes": 3349,
-  "wired": 62,
+  "domNodes": 3183,
+  "wired": 50,
   "poll": {
    "tasks": 30,
    "active": 5
