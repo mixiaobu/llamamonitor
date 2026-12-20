@@ -104,6 +104,7 @@
     editing: null, // { id, field: "name"|"note" } 内联编辑态
     /* 1.6 风险2：失败保留与过期响应防护 */
     statsSeq: 0,          // stats 序号——筛选切换后丢弃在途旧参数响应
+    eventsSeq: 0,         // 1.6.0 验收③：配置时间线序号——范围切换后丢弃在途旧响应（7d 后到覆盖 30d 时间线/基线）
     cycleOk: 0,           // 本轮刷新成功域数（refresh/refreshAuto 重置）
     failedDomains: {},    // 域 → 最近失败时刻（configs/stats/hardware/events/requests）
     failedAt: 0,          // 最近一次失败时刻（0 = 当前无失败域）
@@ -437,11 +438,18 @@
     var qs = "limit=5000";
     if (b.start !== null) qs += "&start=" + b.start;
     if (b.end !== null) qs += "&end=" + b.end;
+    /* 1.6.0 验收③：代次守卫——复现「7 天请求发出后切 30 天，30d 先回、
+       7d 后回 → 界面选中 30 天但配置时间线被 7 天数据覆盖」。与 reqSeq/
+       statsSeq 同模式：过期响应与过期失败都不落地（新代次接管渲染）。
+       loadConfigs/loadHardware 与范围无关（无范围参数）无需守卫。 */
+    var token = ++state.eventsSeq;
     return LM.api.get("/api/perf/config-events?" + qs).then(function (data) {
+      if (token !== state.eventsSeq) return;
       state.events = (data && data.events) || [];
       state.eventsBaseline = (data && data.baseline) || null;
       markOk("events");
     }).catch(function () {
+      if (token !== state.eventsSeq) return;
       /* 1.6 风险2：失败保留旧时间线（无筛选依赖，恒可保留） */
       markFailed("events");
     });

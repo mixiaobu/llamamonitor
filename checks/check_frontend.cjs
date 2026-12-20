@@ -839,3 +839,60 @@ test('RC2: wiring — moreSeq generation, counter loading, unified identity', ()
     assert.equal(Object.keys(b).length, 129, '/api/live 等无 gaps 键路径：启发式保留（向后兼容）');
   });
 }
+
+// 验收③（1.6.0）：分析页剩余竞态——loadEvents 代次守卫
+// （复现：7 天请求发出后切 30 天，30d 先回、7d 后回 → 时间线被 7d 覆盖）
+test('acceptance3: loadEvents generation guard — out-of-order responses keep newest timeline', async () => {
+  const a = mount('perf');
+  const s = a.LM.perf._state;
+  a.LM.perf.show();                       // bind() 注册 perfRange seg + 首刷（原 stub 即回）
+  await tick(); await tick();
+  const held = [];
+  a.LM.api.get = (path) => new Promise((res, rej) => held.push({ path: String(path), res, rej }));
+  a.range('7d');                          // 刷新 #1：loadEvents(7d) 在途
+  await tick();
+  a.range('30d');                         // 刷新 #2：loadEvents(30d) 在途
+  await tick();
+  const evs = held.filter((h) => h.path.includes('/api/perf/config-events'));
+  assert.equal(evs.length, 2, '两代 loadEvents 在途');
+  const pay = (tag) => ({ events: [{ id: tag === '7d' ? 1 : 2, tag }], baseline: { tag } });
+  evs[1].res(pay('30d'));                 // 30d 先回
+  await tick();
+  assert.equal(s.events[0].tag, '30d');
+  assert.equal(s.eventsBaseline.tag, '30d');
+  evs[0].res(pay('7d'));                  // 7d 后回——过期，应丢弃
+  await tick();
+  assert.equal(s.events[0].tag, '30d', '过期 7d 响应不得覆盖 30d 时间线');
+  assert.equal(s.eventsBaseline.tag, '30d', '基线同响应一致（不会出现 30d 时间线+7d 基线）');
+});
+
+test('acceptance3: stale loadEvents failure does not poison failedDomains', async () => {
+  const a = mount('perf');
+  const s = a.LM.perf._state;
+  a.LM.perf.show();
+  await tick(); await tick();
+  const held = [];
+  a.LM.api.get = (path) => new Promise((res, rej) => held.push({ path: String(path), res, rej }));
+  a.range('7d');
+  await tick();
+  a.range('30d');
+  await tick();
+  const evs = held.filter((h) => h.path.includes('/api/perf/config-events'));
+  evs[1].res({ events: [{ id: 2, tag: '30d' }], baseline: null });
+  await tick();
+  evs[0].rej(new Error('stale 7d failed'));   // 过期失败
+  await tick();
+  assert.ok(!s.failedDomains.events, '过期失败不得 markFailed（新代次已成功）');
+  assert.equal(s.events[0].tag, '30d');
+});
+
+test('acceptance3: wiring — eventsSeq guard + range-independent loaders unchanged', () => {
+  const src = fs.readFileSync('static/js/perf.js', 'utf8');
+  assert.ok(src.includes('eventsSeq: 0'), 'state 必须有 eventsSeq');
+  assert.ok(src.includes('var token = ++state.eventsSeq;'), 'loadEvents 必须捕获代次');
+  assert.ok((src.match(/token !== state\.eventsSeq/g) || []).length >= 2,
+    'then/catch 双路都要代次检查');
+  // 范围无关加载器（无范围参数）——无需守卫（核查结论，防回归误加）
+  assert.ok(src.includes('"/api/perf/configs"'), 'loadConfigs 无范围参数');
+  assert.ok(src.includes('/api/strata/hardware-trend?minutes=1440'), 'loadHardware 固定 24h 无范围参数');
+});
