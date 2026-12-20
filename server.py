@@ -5266,11 +5266,12 @@ def build_app(
         }
 
     @app.get("/api/throughput")
-    async def api_throughput(minutes: int = Query(60, ge=15, le=1440)) -> dict:
+    async def api_throughput(minutes: int = Query(60, ge=5, le=1440)) -> dict:
         """
         Token 吞吐历史窗口（Round 5 §35-§48）。
 
-        - minutes：15 / 60 / 360 / 1440（15分钟/1小时/6小时/24小时），钳到 [15,1440]；
+        - minutes：5 / 15 / 60 / 360 / 1440（5/15分钟/1/6/24小时），钳到 [5,1440]
+          （1.6 阶段三：概览吞吐图 5 分钟窗口接入，下限 15→5）；
           live_samples 保留时长不足 24h 时，available_minutes 反映真实可用窗口
           （§168-§169：不假装 24h 完整）。
         - samples：窗口内逐样本（时间戳/prompt_tps/decode_tps/requests_processing/
@@ -5285,13 +5286,13 @@ def build_app(
         - 采集缺口（Monitoring Gap）由前端按 timestamp 间隔 > poll*3 判断线
           （§44-§45），这里原样保留 null（connectNulls=false）。
         """
-        capped = max(15, min(1440, minutes))
+        capped = max(5, min(1440, minutes))
         samples = db.get_live_samples(hours=capped / 60.0)
         # 真实可用窗口：live 保留上限内、且窗口起点之后是否有数据
         now = time.time()
         oldest = samples[0]["timestamp"] if samples else now
         available_minutes = max(1, int(round((now - oldest) / 60)))
-        window = capped if capped <= available_minutes else max(15, available_minutes)
+        window = capped if capped <= available_minutes else max(5, available_minutes)
         # 加权平均在**原始**样本上算（精确），降采样只用于画图
         avg = _throughput_window_avg(samples)
         plot = _downsample_throughput(samples)

@@ -259,9 +259,10 @@ class ApiTests(unittest.TestCase):
         db, collector, app, client = self._start(TEXT_A)
         try:
             self._round(client, collector, TEXT_B)
-            # 参数钳制：minutes 范围 [15,1440]
-            self.assertEqual(client.get("/api/throughput", params={"minutes": 14}).status_code, 422)
+            # 参数钳制：minutes 范围 [5,1440]（1.6 阶段三：下限 15→5，概览 5 分钟窗口）
+            self.assertEqual(client.get("/api/throughput", params={"minutes": 4}).status_code, 422)
             self.assertEqual(client.get("/api/throughput", params={"minutes": 1441}).status_code, 422)
+            self.assertEqual(client.get("/api/throughput", params={"minutes": 5}).status_code, 200)
 
             data = client.get("/api/throughput", params={"minutes": 60}).json()
             self.assertEqual(data["minutes"], 60)

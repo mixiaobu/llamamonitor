@@ -54,6 +54,7 @@
     mtpGran: "day",       // 1.5.0 B10：MTP 趋势粒度：day | week | month（纯前端分桶，不重取数）
     mtpData: null,         // /api/mtp/range 响应（summary + days + positions）
     throughputRangeMinutes: 60, // Token 吞吐率范围：15/60/360/1440
+    ovThroughputMinutes: 60, // 1.6 阶段三：概览吞吐图窗口 5/15/60 分钟（后端同步重查）
     throughputData: null,  // /api/throughput 响应（samples + window_avg）
     strataLatency: null,       // 1.5.0 B3：/api/strata/latency?series=true 时序缓存（retheme 重绘用）
     strataLive: null,          // 1.3.0：/api/strata/live 最近响应（性能页 Strata 段数据源）
@@ -2153,9 +2154,6 @@
     setFullTip("ovTodayLogical", u.logical_tokens);
     setStatValue("ovTodayCompute", F.formatTokenCount(u.compute_tokens));
     setFullTip("ovTodayCompute", u.compute_tokens);
-    // 1.6 阶段四：横向关键指标条「今日 Token 总量」镜像 hero 数字（同源同口径）
-    setStatValue("ovStripTokens", F.formatTokenCount(u.logical_tokens));
-    setFullTip("ovStripTokens", u.logical_tokens);
     setStatValue("ovTodayPrompt", F.formatTokenCount(u.prompt_tokens));
     setFullTip("ovTodayPrompt", u.prompt_tokens);
     setStatValue("ovTodayCached", F.formatTokenCount(u.cached_tokens));
@@ -2165,6 +2163,31 @@
     // 缓存复用率：分母 0 -> None -> "--"（不显示 0%）
     setStatValue("ovTodayCacheRate", u.cache_reuse_rate_percent != null
       ? F.formatPercent(u.cache_reuse_rate_percent) : F.NA);
+    // 1.6 阶段三：构成比例条——输入/缓存复用/输出 占 Token 总量的百分比（堆叠条+图例）
+    var total = u.logical_tokens || 0;
+    var compEl = $("ovTodayComp");
+    if (compEl) {
+      if (total > 0) {
+        compEl.hidden = false;
+        var segs = [
+          ["ovCompPrompt", "ovCompPromptPct", u.prompt_tokens || 0, "输入"],
+          ["ovCompCached", "ovCompCachedPct", u.cached_tokens || 0, "缓存复用"],
+          ["ovCompOutput", "ovCompOutputPct", u.output_tokens || 0, "输出"],
+        ];
+        segs.forEach(function (s) {
+          var pct = (s[2] / total) * 100;
+          var el = $(s[0]);
+          if (el) {
+            el.style.width = pct.toFixed(1) + "%";
+            el.title = s[3] + " " + F.formatTokenCount(s[2]) + "（" + pct.toFixed(1) + "%）";
+          }
+          var pctEl = $(s[1]);
+          if (pctEl) pctEl.textContent = pct.toFixed(1) + "%";
+        });
+      } else {
+        compEl.hidden = true;
+      }
+    }
   }
 
   /* 推理状态（1.6 步骤三）：当前阶段（第一眼）+ Prompt/Decode 双速度。
@@ -2245,19 +2268,25 @@
     if (!i) return;
     setStatValue("ovRequestsProcessing", i.requests_processing != null ? F.formatInt(i.requests_processing) : F.NA);
     setStatValue("ovRequestsDeferred", i.requests_deferred != null ? F.formatInt(i.requests_deferred) : F.NA);
+    // 1.6 阶段三（推理资源动态展示）：运行中 >0 accent 高亮、排队 >0 warning 高亮
+    var procStat = $("ovProcStat"), defStat = $("ovDeferredStat");
+    if (procStat) procStat.classList.toggle("stat-hot", (i.requests_processing || 0) > 0);
+    if (defStat) defStat.classList.toggle("stat-warm", (i.requests_deferred || 0) > 0);
     // 1.6 阶段四（推理资源）：KV Cache 使用率——llama.cpp 0~1 gauge → 百分比；
-    // Strata 无来源（null）→ "--"（存在才显示，与 /api/llama/status 口径一致）
-    var kvEl = $("ovKvUsage");
+    // 1.6 阶段三：无来源（null）→ 整格隐藏（不再恒显 "--"）
+    var kvEl = $("ovKvUsage"), kvStat = $("ovKvStat");
     if (kvEl) {
       var kv = i.kv_cache_usage_ratio;
       if (kv != null && isFinite(kv)) {
         kvEl.textContent = F.formatPercent(kv * 100);
         kvEl.title = "精确值：" + F.formatPercent(kv * 100) + "（KV Cache 使用率）";
         kvEl.classList.remove("dim");
+        if (kvStat) kvStat.hidden = false;
       } else {
         kvEl.textContent = F.NA;
-        kvEl.title = "当前后端未提供 KV Cache 指标（Strata 无该数据源）";
+        kvEl.title = "当前后端未提供 KV Cache 指标（无该数据源）";
         kvEl.classList.add("dim");
+        if (kvStat) kvStat.hidden = true;
       }
     }
     // 上下文已用 / 上限（条形占比；data-level：<70 accent / ≥70 warning / ≥90 error）
@@ -2297,6 +2326,9 @@
       else { text = F.NA; dim = true; }
       mtpEl.textContent = text;
       mtpEl.classList.toggle("dim", dim);
+      // 1.6 阶段三：无数据源（unavailable）→ 整格隐藏；disabled/no_data 保留（有意义的状态）
+      var mtpStat = $("ovMtpStat");
+      if (mtpStat) mtpStat.hidden = mtp.state === "unavailable";
       if (mtpSub) {
         // 规格：说明接受率来源和分母——有真实分子/分母时直接给数字
         var expl = "";
@@ -2314,7 +2346,7 @@
     var swEl = $("ovStatWindow"), swSub = $("ovStatWindowSub");
     if (swEl) {
       if (i.online === false) {
-        swEl.textContent = "服务不可达";
+        swEl.textContent = "服务不可达 · 下方为最后成功采样";
         swEl.classList.add("dim");
         if (swSub) swSub.hidden = true;
       } else {
@@ -2329,6 +2361,9 @@
   /* 主机状态（6 指标：CPU / 内存 / 磁盘 I/O / 网络 / 监测组件功耗 / 系统运行时间）。
      数据来自 system 域（与 /api/system/status 同源）；组件功耗部分数据注明。 */
   function renderOvSystem(s) {
+    // 1.6 阶段三（离线数据源标注）：主机采集离线时面板头注明（NA 即"无最近成功采样"）
+    var hostLine = $("ovHostLine");
+    if (hostLine) hostLine.textContent = (!s || !s.available) ? "系统采集离线 · 指标不可用" : "";
     if (!s || !s.available) {
       ["ovHostCpu","ovHostMem","ovHostUptime"].forEach(function (id) { setStatValue(id, F.NA); });
       var dr = $("ovHostDiskR"), dw = $("ovHostDiskW"), nr = $("ovHostNetR"), nw = $("ovHostNetW");
@@ -3259,7 +3294,8 @@
      复用性能页 renderTpsChart 与 /api/throughput 端点（同一样本源）；
      独立 15s 低频轮询（仅概览页）——图表数据只随采集节拍变化。 */
   function refreshOvThroughput() {
-    return api.get("/api/throughput?minutes=60")
+    // 1.6 阶段三：窗口随概览 seg（5/15/60 分钟）——后端同步重查，非前端切片
+    return api.get("/api/throughput?minutes=" + state.ovThroughputMinutes)
       .then(function (d) {
         state.ovThroughputData = d;
         charts.renderTpsChart("ovTpsBox", "ovTps", d.samples || [], {
@@ -4230,6 +4266,18 @@
         : null;
       // 推理性能页：MTP 范围（今天/7天/30天/全部，默认今天；控制整个 MTP Section）
       var perfMtpEl = $("perfMtpRange");
+      // 概览页：吞吐趋势窗口 seg（5/15/60 分钟，1.6 阶段三；切换即后端重查）
+      var ovTpsEl = $("ovThroughputRange");
+      if (ovTpsEl) {
+        ui.segmented(ovTpsEl, [
+            { value: 5, label: "5 分钟" },
+            { value: 15, label: "15 分钟" },
+            { value: 60, label: "60 分钟" },
+          ], state.ovThroughputMinutes, function (v) {
+            state.ovThroughputMinutes = v;
+            refreshOvThroughput();
+          });
+      }
       perfMtpSeg = perfMtpEl
         ? ui.segmented(perfMtpEl, [
             { value: "today", label: "今天" },

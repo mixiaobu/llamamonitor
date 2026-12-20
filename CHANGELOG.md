@@ -416,6 +416,40 @@ check_frontend 18/18（新表格布局 mount 测试含内）、verify_intervals
 （6 镜：默认 / A·B 选中 / 详情 / 请求历史 / 排序▼ / 移动 390——ab_on=2、
 detail_params=35、delta 3↑/7↓、doc_overflow 0）。
 
+### 概览页精修（最终精修六阶段任务书 · 阶段三，2026-12-20）
+
+> 阶段三：概览页精修（指标条去重 / 吞吐图 / 今日用量 / 推理资源 /
+> 硬件摘要 / 离线标注）。不打 tag、不发布、version.py 保持 1.5.0。
+
+- **指标条去重**：横向关键指标条移除「今日 Token 总量」格（与今日用量
+  hero 数字同源同口径的纯镜像）——四格变三格（Prompt TPS / Decode TPS /
+  上下文已用），grid 4→3 列。
+- **吞吐图生成速度优先 + 窗口切换**：`renderTpsChart`（仅概览使用）
+  图例/系列/tooltip 序 Decode 在前；面板头新增 5/15/60 分钟 seg
+  （`state.ovThroughputMinutes`，切换即后端重查而非前端切片）；
+  `/api/throughput` 下限 15→5（`ge=15`→`ge=5` + 两处 `max(15,…)`→
+  `max(5,…)`）——修复实测：minutes=5 原被 422 拒绝，seg 切换后图表
+  冻结在旧窗口（x 轴不变）。
+- **今日用量去嵌套 + 构成比例条**：`.ov-today-card` 移除 `.card` 内嵌
+  （融入主区右栏，不再双卡中卡）；breakdown 下新增堆叠比例条 + 图例
+  （输入=accent / 缓存复用=success / 输出=warning；总量 0 时 JS 隐藏）。
+- **推理资源动态展示**：运行中 >0 accent 高亮、排队 >0 warning 高亮
+  （`stat-hot`/`stat-warm`）；KV Cache 无数据源时整格隐藏（不再恒显
+  "--"）；MTP unavailable 整格隐藏（disabled/no_data 保留——有意义
+  的状态）。
+- **硬件摘要高度 + 离线数据源标注**：GPU/主机双面板内容顶格
+  （`align-content:start`，不被对侧拉伸）；主机面板头新增 `#ovHostLine`
+  提示（「系统采集离线 · 指标不可用」）；服务不可达时统计窗口文案改
+  「服务不可达 · 下方为最后成功采样」。
+
+**测试与验证**：概览 DOM 审计全绿（strip_cells=3 / seg×3 / 构成条
+2.4%/96.7%/0.9% 与实数据一致 / today_flat / KV 格自动隐藏 / 三视口
+doc_overflow 0）；截图验收 artifacts/ui-160-stage3/（桌面 60 分钟默认 /
+5 分钟切换 x 轴 11:14→11:18 真实窗口 / 移动 390×844）；perf_audit 三页
+DOM 2385–4934 / heap 10–14MB / FCP 196ms / 空闲 41–101 请求/30s（与基线
+相当）；check_frontend 18/18、test_ui_terminology 92/92、全量回归
+**1113/1113 OK**。
+
 ## [1.5.1] - 2026-12-18（验收进行中，暂未打 tag/发布）
 
 **正确性修复（任务书第二步）**：9 项已复现缺陷 + 4 项源码风险复核。

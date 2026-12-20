@@ -2627,13 +2627,13 @@ details.core-heat[open] summary::before { content: "▾ "; }
    对应项），右 40% = 今日用量。窄屏（内容区 <900px）单栏上下排，见本节末
    @container ovpage。旧 6 列/3 列 + 视口 1700 断点规则随本块移除（1.3.10
    的折行问题由 2 列大单元解决）。 ---- */
-/* ---- 1.6 阶段四：横向关键指标条——Prompt TPS / Decode TPS / 今日 Token
-   总量 / 上下文已用 四格横排（原「推理状态」双速度 + 原紧凑行上下文移入）；
+/* ---- 1.6 阶段三：横向关键指标条——Prompt TPS / Decode TPS / 上下文已用
+   三格横排（「今日 Token 总量」与今日用量 hero 同源重复，去重移除）；
    data-phase 活动阶段突出与主区同规则（renderOvInference 同步写入）；
    窄内容区（<900px 容器查询）降为两列。 ---- */
 .ov-metrics-strip {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--spacing-md) var(--spacing-lg);
   /* 1.6 阶段四：md→sm、下边距 section-gap→md——1366×768 首屏预算 */
   padding: var(--spacing-sm) var(--spacing-xl);
@@ -2863,6 +2863,49 @@ details.core-heat[open] summary::before { content: "▾ "; }
 }
 .ov-ctx-bar-fill[data-level="mid"] { background: var(--warning); }
 .ov-ctx-bar-fill[data-level="high"] { background: var(--error); }
+
+/* ---- 1.6 阶段三：今日用量去嵌套（融入主区右栏，不再双卡中卡）+ 构成比例条
+   （输入/缓存复用/输出 堆叠条+图例；总量 0 时 JS 整体隐藏） ---- */
+.ov-today-card {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+}
+.ov-today-comp {
+  display: flex;
+  height: 8px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--bg-elevated);
+  margin-top: var(--spacing-md);
+}
+.ov-comp-seg { height: 100%; min-width: 0; }
+.ov-comp-seg + .ov-comp-seg { border-left: 1px solid var(--bg-card); }
+#ovCompPrompt { background: var(--accent); }
+#ovCompCached { background: var(--success); }
+#ovCompOutput { background: var(--warning); }
+.ov-comp-legend {
+  display: flex;
+  gap: var(--spacing-md);
+  margin-top: 6px;
+  font-size: var(--font-size-micro);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
+}
+.ov-comp-legend b { color: var(--text-primary); font-weight: var(--font-weight-medium); }
+.oc-leg-prompt b { color: var(--accent); }
+.oc-leg-cached b { color: var(--success); }
+.oc-leg-output b { color: var(--warning); }
+
+/* 推理资源动态高亮（阶段三）：运行中 >0 accent、排队 >0 warning */
+.ov-compact-row .stat.stat-hot .stat-value.mid { color: var(--accent); font-weight: var(--font-weight-semibold); }
+.ov-compact-row .stat.stat-warm .stat-value.mid { color: var(--warning); font-weight: var(--font-weight-semibold); }
+
+/* 硬件摘要高度对齐（阶段三）：双面板内容顶格，不被对侧内容拉伸 */
+.ov-gpu-rows,
+.ov-host-grid { align-content: start; }
 
 /* ---- 1.6 步骤三：第二行（GPU 行式 + 主机摘要）——与主区同卡同 3fr/2fr
    网格，列线对齐；窄屏单栏上下排（共用边线变上下边线） ---- */

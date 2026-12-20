@@ -178,10 +178,9 @@
           </div>
         </div>
 
-        <!-- 1.6 阶段四（横向关键指标）：四个最重要数字横向一排——Prompt TPS /
-             Decode TPS / 今日 Token 总量 / 上下文已用（原「推理状态」双速度与
-             原紧凑行的上下文移入）。data-phase 驱动活动阶段突出（renderOvInference
-             同步写入本容器）。 -->
+        <!-- 1.6 阶段三（指标条去重）：三个最重要数字横向一排——Prompt TPS /
+             Decode TPS / 上下文已用（「今日 Token 总量」与今日用量 hero 同源
+             重复，移除）。data-phase 驱动活动阶段突出（renderOvInference 同步写入）。 -->
         <div class="card ov-metrics-strip" id="ovMetricsStrip" data-phase="unknown">
           <div class="stat ov-tps-stat" data-role="prompt">
             <div class="stat-label">Prompt TPS <span class="info-tip-slot" data-tip="Prompt 处理（输入读入）速率；有输入任务时突出显示。"></span></div>
@@ -192,10 +191,6 @@
             <div class="stat-label">Decode TPS <span class="info-tip-slot" data-tip="生成（输出 Token）速率；生成时突出显示。"></span></div>
             <div class="stat-value mid" id="ovDecodeTps">--</div>
             <div class="stat-sub dim" id="ovDecodeTpsSub" hidden></div>
-          </div>
-          <div class="stat">
-            <div class="stat-label">今日 Token 总量 <span class="info-tip-slot" data-tip="派生指标：输入 Token + 缓存复用 Token + 输出 Token。"></span></div>
-            <div class="stat-value mid" id="ovStripTokens">--</div>
           </div>
           <div class="stat ov-ctx-stat">
             <div class="stat-label">上下文已用 / 上限 <span class="info-tip-slot" data-tip="条形为占比；主值 hover 显示精确 Token 数。"></span></div>
@@ -215,6 +210,7 @@
                 <span class="ov-phase-badge" id="ovPhaseBig">状态未知</span>
               </span>
               <span class="ov-stat-window" id="ovStatWindow" title="统计窗口口径：当前数字由什么窗口算出；无法确定实时值时不拿窗口均值顶替"></span>
+              <span class="ov-tps-range" id="ovThroughputRange"></span>
               <a class="link" href="#" data-goto="performance">查看 <span class="arr">→</span></a>
             </div>
             <div class="chart-box ov-trend-box" id="ovTpsBox">
@@ -227,7 +223,7 @@
               <span class="ov-panel-title">今日用量</span>
               <a class="link" href="#" data-goto="usage">查看 <span class="arr">→</span></a>
             </div>
-            <div class="card today-card ov-today-card">
+            <div class="today-card ov-today-card">
               <div class="today-hero">
                 <div>
                   <div class="hero-num" id="ovTodayLogical" title="">--</div>
@@ -245,6 +241,17 @@
                 <div><div class="tb-label">输出</div><div class="tb-value" id="ovTodayOutput">--</div></div>
                 <div><div class="tb-label">缓存复用率 <span class="info-tip-slot" data-tip="缓存复用 Token ÷（输入 Token + 缓存复用 Token）；今日无输入时为 --。"></span></div><div class="tb-value" id="ovTodayCacheRate">--</div></div>
               </div>
+              <!-- 1.6 阶段三：构成比例条（输入/缓存复用/输出 占总量百分比；总量 0 时 JS 隐藏） -->
+              <div class="ov-today-comp" id="ovTodayComp" hidden>
+                <div class="ov-comp-seg" id="ovCompPrompt"></div>
+                <div class="ov-comp-seg" id="ovCompCached"></div>
+                <div class="ov-comp-seg" id="ovCompOutput"></div>
+              </div>
+              <div class="ov-comp-legend">
+                <span class="oc-leg oc-leg-prompt">输入 <b id="ovCompPromptPct">--</b></span>
+                <span class="oc-leg oc-leg-cached">缓存复用 <b id="ovCompCachedPct">--</b></span>
+                <span class="oc-leg oc-leg-output">输出 <b id="ovCompOutputPct">--</b></span>
+              </div>
             </div>
           </div>
         </div>
@@ -253,20 +260,20 @@
              上下文已用移入上方横向关键指标条；与主区同 6:4 网格列线。
              KV Cache：llama.cpp 实时 gauge（0~1）；Strata 无来源 → "--"（存在才显示）。 -->
         <div class="card ov-compact-row">
-          <div class="stat">
+          <div class="stat" id="ovProcStat">
             <div class="stat-label">运行中</div>
             <div class="stat-value mid" id="ovRequestsProcessing">--</div>
           </div>
-          <div class="stat">
+          <div class="stat" id="ovDeferredStat">
             <div class="stat-label">排队</div>
             <div class="stat-value mid" id="ovRequestsDeferred">--</div>
           </div>
-          <div class="stat">
-            <div class="stat-label">KV Cache <span class="info-tip-slot" data-tip="KV Cache 使用率（llama.cpp 实时 gauge，0~1）；Strata 后端无该指标，显示 --。"></span></div>
+          <div class="stat" id="ovKvStat">
+            <div class="stat-label">KV Cache <span class="info-tip-slot" data-tip="KV Cache 使用率（llama.cpp 实时 gauge，0~1）；当前后端无该指标时本格隐藏。"></span></div>
             <div class="stat-value mid" id="ovKvUsage">--</div>
           </div>
-          <div class="stat">
-            <div class="stat-label">草稿接受率 <span class="info-tip-slot" data-tip="今日累计：接受草稿 Token ÷ 草稿 Token（推测解码 MTP）；副标给出分子/分母。"></span></div>
+          <div class="stat" id="ovMtpStat">
+            <div class="stat-label">草稿接受率 <span class="info-tip-slot" data-tip="今日累计：接受草稿 Token ÷ 草稿 Token（推测解码 MTP）；副标给出分子/分母；当前后端无该指标时本格隐藏。"></span></div>
             <div class="stat-value mid ov-mtp-value" id="ovMtpRate">--</div>
             <div class="stat-sub dim" id="ovMtpSub" hidden></div>
           </div>
@@ -291,7 +298,9 @@
           </div>
           <div class="ov-host-panel">
             <div class="ov-panel-head">
-              <span class="ov-panel-title">主机状态</span>
+              <span class="ov-panel-title">主机状态
+                <span class="ss-hint" id="ovHostLine"></span>
+              </span>
               <a class="link" href="#" data-goto="system">查看 <span class="arr">→</span></a>
             </div>
             <div class="stat-grid host-grid ov-host-grid">

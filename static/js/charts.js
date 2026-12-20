@@ -695,7 +695,8 @@
           return lines;
         },
       }),
-      legend: mobileLegend(p, ["Prompt TPS", "Decode TPS"]),
+      // 1.6 阶段三：生成速度优先——图例序 Decode 在前（renderTpsChart 仅概览使用）
+      legend: mobileLegend(p, ["Decode TPS", "Prompt TPS"]),
       grid: { left: 8, right: 8, top: 32, bottom: 4, containLabel: true },
       xAxis: _gpuTimeAxis(p, id, pts),  // TPS 60 分钟窗口：span 自适应抽稀（~4 标签）
       // Y 轴自动缩放 + ~15% headroom（§53-§54），不固定 350/500 硬上限
@@ -707,11 +708,11 @@
         splitLine: { lineStyle: { color: p.split } },
       },
       series: [
-        series("Prompt TPS", "prompt_tps", col.tpsPrompt),
         series("Decode TPS", "decode_tps", col.tpsDecode),
+        series("Prompt TPS", "prompt_tps", col.tpsPrompt),
       ].concat([
-        scatterSeries("Prompt TPS", "prompt_tps", col.tpsPrompt),
         scatterSeries("Decode TPS", "decode_tps", col.tpsDecode),
+        scatterSeries("Prompt TPS", "prompt_tps", col.tpsPrompt),
       ].filter(Boolean)),
     }, true);
   }
