@@ -313,6 +313,18 @@
     //  统一驱动，此处只管性能页摘要 + 全局状态。）
     setStatValue("perfPromptTps", data.prompt_tps != null ? F.formatTps(data.prompt_tps) + " tok/s" : F.NA);
     setStatValue("perfDecodeTps", data.decode_tps != null ? F.formatTps(data.decode_tps) + " tok/s" : F.NA);
+    /* 1.6 阶段四·0 与 — 语义统一：0 是真实值（空闲 Counter 差分/无请求），
+       null/缺失/离线才 --；-- 且在线、窗口内有推理活动时 title 补「最后推理」，
+       区分「无数据」与「当前无推理」。 */
+    (function () {
+      var la = (state.throughputData || {}).last_activity_ts;
+      var tip = (data.server_online === true && la != null)
+        ? "当前无推理活动 · 最后推理 " + F.formatHM(Math.round(la))
+          + "（" + F.formatAgo(Math.max(0, Math.round(Date.now() / 1000 - la))) + "）"
+        : "";
+      var e1 = $("perfPromptTps"); if (e1) e1.title = data.prompt_tps == null ? tip : "";
+      var e2 = $("perfDecodeTps"); if (e2) e2.title = data.decode_tps == null ? tip : "";
+    })();
     renderFreshnessBadge();
 
     if (state.online === true && state.lastUpdateTs) state.lastSuccessTs = state.lastUpdateTs;
@@ -2810,6 +2822,30 @@
     return act.active ? "处理中" : "空闲";
   }
 
+  /* 1.6 阶段四：引擎原始 phase 字符串中文化（Strata /metrics live.phase 与
+     /status phase 为英文自由文本，如 "thinking"/"writing a tool ..."）。
+     精确表 + 前缀族；未知 phase 回落状态标签（必为中文）；原始串进
+     stPhase 的 title 供悬停核对（_phaseLabel 纯函数，check_frontend 单测）。 */
+  var _ENGINE_PHASE_LABELS = {
+    thinking: "思考中", generating: "生成中", decode: "生成中",
+    reading: "处理 Prompt", prefill: "处理 Prompt", prompt: "处理 Prompt",
+    queued: "排队中", draining: "收尾中", finalizing: "收尾中",
+    idle: "空闲"
+  };
+  function _phaseLabel(act) {
+    var raw = String((act && act.phase) || "").trim();
+    if (!raw) return _strataStateLabel(act);
+    var lower = raw.toLowerCase();
+    if (_ENGINE_PHASE_LABELS[lower]) return _ENGINE_PHASE_LABELS[lower];
+    if (lower.indexOf("think") === 0) return "思考中";
+    if (lower.indexOf("tool") === 0 || lower.indexOf("writing") === 0) return "工具调用";
+    if (lower.indexOf("read") === 0 || lower.indexOf("prefill") === 0) return "处理 Prompt";
+    if (lower.indexOf("generat") === 0 || lower.indexOf("decod") === 0) return "生成中";
+    if (lower.indexOf("final") === 0 || lower.indexOf("wrap") === 0
+        || lower.indexOf("summar") === 0) return "收尾中";
+    return _strataStateLabel(act);
+  }
+
   /* 1.3.6（§16/§17）：最新请求首 Token 耗时——从 request_lifecycle 取最近
      准入请求的 first_engine_token_s（服务器侧口径，非客户端端到端 TTFT）。
      无跟踪请求/无值 -> --（不伪造 0）。 */
@@ -2846,18 +2882,30 @@
       // phase 为引擎上报原始字符串时优先显示
       // 1.3.7 S3：非活跃（idle/unknown/生命周期态）时不显示引擎原始
       // phase 字符串——空闲时残留的 "writing a tool ..." 会误导用户
-      _stText("stPhase", act.active
-        ? (act.phase || _strataStateLabel(act)) : _strataStateLabel(act));
+      // 1.6 阶段四：活跃时引擎原始 phase 中文化（thinking→思考中等）；
+      // 原始串进 title 供悬停核对
+      _stText("stPhase", act.active ? _phaseLabel(act) : _strataStateLabel(act));
+      var _phaseEl = $("stPhase");
+      if (_phaseEl) _phaseEl.title = (act.active && act.phase) ? String(act.phase) : "";
       // 1.3.5：当前 tok/s 按阶段取路由后的值（reading->prompt；generating->decode）
       // 1.3.6（§9-A）：current_*_tps 服务端已优先 Telemetry 引擎报告速率
       var curTps = (act.state === "reading" && th.current_prompt_tps != null)
         ? th.current_prompt_tps : th.current_decode_tps;
       _stText("stTokS", curTps != null ? F.formatTps(curTps) + " tok/s" : null);
       // 1.3.6（§9-A）：标记这是引擎报告的窗口速率（本次实测窗口 2s）
+      /* 1.6 阶段四·四时间口径：①采样时刻=页头新鲜度 badge；②最后推理
+         活动=/api/throughput last_activity_ts（本副标+进度副标+窗口平均行
+         同源）；③引擎运行时长=stUptime；④速率统计窗口=引擎 Ns 窗口提示。 */
+      var _lastActTs = (state.throughputData || {}).last_activity_ts;
+      var _idleAgo = (_lastActTs != null)
+        ? "最后推理 " + F.formatHM(Math.round(_lastActTs)) + "（"
+          + F.formatAgo(Math.max(0, Math.round(Date.now() / 1000 - _lastActTs))) + "）"
+        : "";
       var tokSHint = $("stTokSHint");
       if (tokSHint) {
         tokSHint.textContent = th.engine_decode_window_s != null
-          ? "引擎 " + th.engine_decode_window_s + "s 窗口" : "";
+          ? "引擎 " + th.engine_decode_window_s + "s 窗口"
+          : (!act.active ? _idleAgo : "");
       }
       _stText("stTokSMean", th.average_decode_tps != null ? F.formatTps(th.average_decode_tps) + " tok/s" : null);
       _stText("stPrefill", th.average_prompt_tps != null ? F.formatTps(th.average_prompt_tps) + " tok/s" : null);
@@ -2900,6 +2948,8 @@
         if (act.active && prog.elapsed_s != null) {
           parts.push("已持续 " + Math.round(prog.elapsed_s) + " 秒");
         }
+        // 1.6 阶段四：空闲时副标不留白——显示最后推理活动时刻（同速率行副标口径）
+        if (!parts.length && !act.active && _idleAgo) parts.push(_idleAgo);
         hint.textContent = parts.join(" · ");
       }
     }
@@ -4808,6 +4858,8 @@
     refreshMtpNow: function () { refreshMtp(); },
     refreshDataQualityNow: function () { refreshDataQuality(); },
     refreshEventsNow: function () { if (LM.nav.currentPage() === "history") return refreshHistoryNow(false); },
+    // 1.6 阶段四：phase 中文化纯函数导出仅供 check_frontend 单测
+    _phaseLabel: _phaseLabel,
     // 设置页"服务器"卡复用已有 /api/status 轮询状态
     // （不额外高频探测）。返回 {status:'unknown'|'online'|'offline', url}
     serverConnectionState: function () {

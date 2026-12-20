@@ -304,3 +304,36 @@ test('perf analytics: report renders real tables and collapsible sections',()=>{
     assert.equal(F.formatAgo(60),'1 分钟前');     // 边界：60s 进分钟档
   });
 }
+
+// 1.6 阶段四：引擎 phase 中文化（_phaseLabel 纯函数导出；app.js 在
+// document.readyState="loading" 下跳过 init，可安全挂载）
+{
+  const document = { readyState: 'loading', addEventListener() {},
+    getElementById: () => null, querySelectorAll: () => [], querySelector: () => null };
+  const LM = {};
+  vm.runInNewContext(fs.readFileSync('static/js/app.js','utf8'),
+    {LM, window:{LM}, document, console});
+  const p = LM.app._phaseLabel;
+  test('stage4 _phaseLabel maps engine phases to Chinese', () => {
+    assert.equal(p({ phase: 'thinking', active: true }), '思考中');
+    assert.equal(p({ phase: 'Generating', active: true }), '生成中');
+    assert.equal(p({ phase: 'writing a tool call', active: true }), '工具调用');
+    assert.equal(p({ phase: 'reading prompt', active: true }), '处理 Prompt');
+    assert.equal(p({ phase: '', active: true, state: 'queued' }), '排队中');
+  });
+  test('stage4 _phaseLabel unknown phase falls back to state label', () => {
+    assert.equal(p({ phase: 'weird-unknown-phase', active: true, state: 'generating' }), '生成中');
+    assert.equal(p({ phase: 'weird', active: true, state: 'draining' }), '收尾中');
+    assert.equal(p({ active: false, state: 'idle' }), '空闲');
+  });
+}
+
+// 1.6 阶段四：双图 grid 间距 + 局部空态（源码静态断言）
+test('stage4 dual chart spacing + local empty state', () => {
+  const src = fs.readFileSync('static/js/charts.js','utf8');
+  assert.ok(src.includes('height: "40%"'), 'grid0 height must be 40%');
+  assert.ok(src.includes('top: "58%"'), 'grid1 top must be 58%');
+  assert.ok(src.includes('graphic: _emptyTxt'), 'graphic must be wired');
+  assert.ok(src.includes('该窗口无 Prompt 采样'), 'prompt empty placeholder');
+  assert.ok(src.includes('该窗口无 Decode 采样'), 'decode empty placeholder');
+});

@@ -819,19 +819,35 @@
     xTop.axisLabel = Object.assign({}, xTop.axisLabel, { show: false });
     var xBottom = _gpuTimeAxis(p, id, pts);
     xBottom.gridIndex = 1;
+    /* 1.6 阶段四·局部空态：一侧在窗口内完全无采样时，在对应 grid 中心
+       放占位文字（旧行为：整图空白或仅另一侧有数据，无法区分「本侧无
+       采样」与「采集中断」——中断由 _gapBreaks 断线表达）。 */
+    var _pv = pts.filter(function (s) { return s.prompt_tps != null; }).length;
+    var _dv = pts.filter(function (s) { return s.decode_tps != null; }).length;
+    var _emptyTxt = [];
+    if (_pv === 0) _emptyTxt.push({ type: "text", left: "center", top: "26%", silent: true,
+      style: { text: "该窗口无 Prompt 采样", fill: p.axis, fontSize: 11 } });
+    if (_dv === 0) _emptyTxt.push({ type: "text", left: "center", top: "76%", silent: true,
+      style: { text: "该窗口无 Decode 采样", fill: p.axis, fontSize: 11 } });
     c.setOption({
       animation: false,
       axisPointer: { link: [{ xAxisIndex: "all" }] },
       tooltip: Object.assign(baseTooltip(), { trigger: "axis", formatter: dualTooltip }),
       legend: mobileLegend(p, ["Prompt TPS", "Decode TPS"]),
       grid: [
-        { left: 8, right: 8, top: 30, height: "42%", containLabel: true },
-        { left: 8, right: 8, top: "56%", bottom: 4, containLabel: true },
+        // 1.6 阶段四·双图间距：旧 42%/56% 仅 ~9px 间隙，下图「Decode
+        // tok/s」轴名与上图散点重叠；放宽到 40%/58%（~20px 间隙）
+        { left: 8, right: 8, top: 30, height: "40%", containLabel: true },
+        { left: 8, right: 8, top: "58%", bottom: 4, containLabel: true },
       ],
       xAxis: [xTop, xBottom],
+      graphic: _emptyTxt,
       yAxis: [
         Object.assign(dualY("Prompt tok/s"), { gridIndex: 0 }),
-        Object.assign(dualY("Decode tok/s"), { gridIndex: 1 }),
+        // 1.6 阶段四：下图轴名 nameGap 拉负 → 「Decode tok/s」沉入下图
+        // 绘图区顶部，不再浮在两图间隙与上图散点/底标同行（默认 15 时
+        // 轴名底距上图底边仅 ~6px，低值散点仍会压字）
+        Object.assign(dualY("Decode tok/s"), { gridIndex: 1, nameGap: -8 }),
       ],
       series: [
         mkSeries("Prompt TPS", "prompt_tps", col.tpsPrompt, 0, 0),
