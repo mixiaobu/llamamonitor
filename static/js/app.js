@@ -1003,42 +1003,96 @@
   }
 
   // ---- 采集缺口：拉取（Range + 来源 + 风险 + cursor 分页，§82-119/217-235） ----
-  /* 1.6.0 问题4：soft 刷新保留已加载范围——用户点过「显示更多」加载了 N 条后，
-     轮询 soft 刷新不得缩回第 1 页（gaps 40→20 / events 60→30 回缩）。
-     limit = min(服务端上限, max(页大小, 已加载数))；append（cursor 下一页）
-     保持页大小；超服务端上限（gaps le=200 / events le=100）截到上限。 */
+  /* 1.6.0 问题4 + 验收②：soft 刷新目标深度 = max(已加载数, 页大小)。
+     旧版再 Math.min(cap, n) 截到服务端单页上限（gaps le=200 / events
+     le=100）——用户 cursor 加载到 220 条后，轮询 soft 刷新只拉 200 条整体
+     替换，深分页回缩（220→200 / 120→100）。验收②：cap 由 _histFetchChunks
+     分块拉取承担，本函数不再截断（cap 参数保留兼容签名）。 */
   function _histSoftLimit(loaded, page, cap) {
     var n = loaded || 0;
     if (n < page) n = page;
-    return Math.min(cap, n);
+    return n;
+  }
+
+  /* 1.6.0 验收②：分块拉取——按 cursor 以 cap 页（服务端单页 le 上限）拉
+     取 want 条，全部拉完才 done({items, hasMore, cursor, ok})。中途
+     isCurrent() 变假（更新代次已启动）→ 整体放弃、不调 done；任一页失败
+     → ok=false（调用方保留旧列表，防闪烁）。apiGet 可注入（check_frontend
+     单测），缺省用本模块 api.get。want 拉满但服务端仍有更多时 hasMore
+     如实上报（「显示更多」按钮续链）。 */
+  function _histFetchChunks(isCurrent, want, cap, initialCursor, urlFor, extract, done, apiGet) {
+    var get = apiGet || api.get;
+    var items = [];
+    var cursor = initialCursor || null;
+    var dead = false;
+    var lastMore = false;
+    function step() {
+      if (dead) return;
+      var lim = Math.min(cap, want - items.length);
+      if (lim <= 0) { done({ items: items, hasMore: lastMore, cursor: cursor, ok: true }); return; }
+      get(urlFor(lim, cursor)).then(function (d) {
+        if (dead || !isCurrent()) { dead = true; return; }
+        var arr = extract(d) || [];
+        items = items.concat(arr);
+        cursor = d.next_cursor || null;
+        lastMore = !!d.has_more;
+        if (!lastMore || arr.length === 0) {
+          done({ items: items, hasMore: lastMore, cursor: cursor, ok: true });
+          return;
+        }
+        step();
+      }).catch(function () {
+        if (dead) return;
+        dead = true;
+        done({ items: items, hasMore: lastMore, cursor: cursor, ok: false });
+      });
+    }
+    step();
   }
   function refreshHistoryGaps(reset, append) {
     // reset=true 范围/筛选变化清空重拉；append=true 显示更多 cursor 追加；
-    // 否则 soft 刷新（轮询）保留已加载范围原子替换，不清屏（§303-304 避免闪烁；问题4）。
+    // 否则 soft 刷新（轮询）→ 分块重拉已加载范围（验收②：旧版单页上限截断
+    // 致 220→200 回缩），拉完原子替换，不清屏（§303-304 避免闪烁；问题4）。
     var gen = ++state.histGapsGen;
     if (reset) { state.histGaps = []; state.histGapsCursor = null; state.histGapsHasMore = false; state.histGapExpanded = {}; state.histGapsShowAll = false; }
     if (!append) state.histGapsCursor = null;
     state.histGapsLoading = true;
-    var fetchLimit = append ? 20 : _histSoftLimit(state.histGaps.length, 20, 200);
-    var params = historyRangeParams() + "&limit=" + fetchLimit;
-    if (state.histGapSource) params += "&source=" + state.histGapSource;
-    if (state.histGapRisk) params += "&risk=" + state.histGapRisk;
-    // 趋势点击 → 筛选到该桶（§81-83）
-    if (state.histGapBucket) {
-      params += "&sub_start_ts=" + state.histGapBucket.start + "&sub_end_ts=" + state.histGapBucket.end;
+    function isCurrent() { return gen === state.histGapsGen; }
+    function urlFor(lim, cursor) {
+      var params = historyRangeParams() + "&limit=" + lim;
+      if (state.histGapSource) params += "&source=" + state.histGapSource;
+      if (state.histGapRisk) params += "&risk=" + state.histGapRisk;
+      // 趋势点击 → 筛选到该桶（§81-83）
+      if (state.histGapBucket) {
+        params += "&sub_start_ts=" + state.histGapBucket.start + "&sub_end_ts=" + state.histGapBucket.end;
+      }
+      if (cursor) params += "&cursor=" + encodeURIComponent(cursor);
+      return "/api/history/gaps?" + params;
     }
-    if (append && state.histGapsCursor) params += "&cursor=" + encodeURIComponent(state.histGapsCursor);
-    api.get("/api/history/gaps?" + params).then(function (d) {
-      if (gen !== state.histGapsGen) return; // 过期响应丢弃（§302 range/filter race）
-      state.histGaps = append ? state.histGaps.concat(d.gaps || []) : (d.gaps || []);
-      state.histGapsCursor = d.next_cursor;
-      state.histGapsHasMore = !!d.has_more;
+    var extract = function (d) { return d.gaps; };
+    function finish(r) {
+      if (!isCurrent()) return; // 过期响应丢弃（§302 range/filter race）
+      if (!r.ok) {
+        state.histGapsLoading = false;
+        console.warn("history gaps refresh failed（保留已加载列表）");
+        return;
+      }
+      state.histGaps = append ? (state.histGaps || []).concat(r.items) : r.items;
+      state.histGapsCursor = r.cursor;
+      state.histGapsHasMore = !!r.hasMore;
       state.histGapsLoading = false;
-      // 拉完下一页后展开全部已加载项：desktop 单页量 == 首屏量，否则"显示更多"
-      // 首击无可见变化（§114-119）
+      // 拉完下一页后展开全部已加载项：desktop 单页量 == 首屏量（§114-119）
       if (append) state.histGapsShowAll = true;
       renderGapsTable();
-    }).catch(function (e) { if (gen === state.histGapsGen) state.histGapsLoading = false; console.warn("history gaps failed:", e.message || e); });
+    }
+    if (append) {
+      // cursor 下一页：单页（want=cap=20），从当前 cursor 续拉
+      _histFetchChunks(isCurrent, 20, 20, state.histGapsCursor, urlFor, extract, finish);
+    } else {
+      // reset=首页；soft=分块重拉已加载范围（验收②——深分页不再回缩单页上限）
+      var want = _histSoftLimit(state.histGaps.length, 20, 200);
+      _histFetchChunks(isCurrent, want, 200, null, urlFor, extract, finish);
+    }
   }
   function renderGapsTable() {
     var tbody = $("gapsTbody");
@@ -1127,33 +1181,51 @@
 
   // ---- 监控事件（Presentation Layer 后端已给 display_*；前端筛选/搜索/Timeline，§128-184） ----
   function refreshHistoryEvents(reset, append) {
-    // reset=true：范围/筛选变化 -> 清空重拉；append=true：显示更多 -> cursor 拉下一页
-    // reset=false && append=false：轮询 soft 刷新 -> 不清空，保留已加载范围原子替换（问题4；避免闪烁 §303-304）
+    // reset=true：范围/筛选变化 -> 清空重拉；append=true：显示更多 -> cursor 拉下一页；
+    // 否则 soft 刷新（轮询）→ 分块重拉已加载范围（验收②：旧版单页上限截断
+    // 致 120→100 回缩），拉完原子替换，不清屏（避免闪烁 §303-304；问题4）。
     var gen = ++state.histEventsGen;
     if (reset) { state.histEvents = []; state.histEventsCursor = null; state.histEventsHasMore = false; state._evExpanded = {}; }
     if (!append) state.histEventsCursor = null;
     state.histEventsLoading = true;
-    var fetchLimit = append ? 30 : _histSoftLimit(state.histEvents.length, 30, 100);
-    var params = historyRangeParams() + "&limit=" + fetchLimit;
-    if (state.histEventCategory) params += "&category=" + encodeURIComponent(state.histEventCategory);
-    if (state.histEventSeverity) params += "&min_severity=" + state.histEventSeverity;
-    if (state.histEventSearch) params += "&search=" + encodeURIComponent(state.histEventSearch);
-    if (append && state.histEventsCursor) params += "&cursor=" + encodeURIComponent(state.histEventsCursor);
-    api.get("/api/events?" + params).then(function (d) {
-      if (gen !== state.histEventsGen) return;
-      // append（显示更多）追加；reset / soft 刷新原子替换第 1 页（soft 不清屏，避免闪烁）
-      state.histEvents = append ? state.histEvents.concat(d.events || []) : (d.events || []);
-      state.histEventsCursor = d.next_cursor;
-      state.histEventsHasMore = !!d.has_more;
+    function isCurrent() { return gen === state.histEventsGen; }
+    function urlFor(lim, cursor) {
+      var params = historyRangeParams() + "&limit=" + lim;
+      if (state.histEventCategory) params += "&category=" + encodeURIComponent(state.histEventCategory);
+      if (state.histEventSeverity) params += "&min_severity=" + state.histEventSeverity;
+      if (state.histEventSearch) params += "&search=" + encodeURIComponent(state.histEventSearch);
+      if (cursor) params += "&cursor=" + encodeURIComponent(cursor);
+      return "/api/events?" + params;
+    }
+    var d0 = null;
+    var extract = function (d) { if (!d0) d0 = d; return d.events; };
+    function finish(r) {
+      if (!isCurrent()) return;
+      if (!r.ok) {
+        state.histEventsLoading = false;
+        console.warn("history events refresh failed（保留已加载列表）");
+        return;
+      }
+      state.histEvents = append ? (state.histEvents || []).concat(r.items) : r.items;
+      state.histEventsCursor = r.cursor;
+      state.histEventsHasMore = !!r.hasMore;
       state.histEventsLoading = false;
       // 分类 Filter 选项（后端给固定分类）
-      if (d.categories && !$("evCategoryFilter").dataset.seeded) {
+      if (d0 && d0.categories && !$("evCategoryFilter").dataset.seeded) {
         var sel = $("evCategoryFilter");
-        d.categories.forEach(function (c) { var o = document.createElement("option"); o.value = c; o.textContent = c; sel.appendChild(o); });
+        d0.categories.forEach(function (c) { var o = document.createElement("option"); o.value = c; o.textContent = c; sel.appendChild(o); });
         sel.dataset.seeded = "1";
       }
       renderEventsList();
-    }).catch(function (e) { if (gen === state.histEventsGen) state.histEventsLoading = false; console.warn("history events failed:", e.message || e); });
+    }
+    if (append) {
+      // cursor 下一页：单页（want=cap=30），从当前 cursor 续拉
+      _histFetchChunks(isCurrent, 30, 30, state.histEventsCursor, urlFor, extract, finish);
+    } else {
+      // reset=首页；soft=分块重拉已加载范围（验收②——深分页不再回缩）
+      var want = _histSoftLimit(state.histEvents.length, 30, 100);
+      _histFetchChunks(isCurrent, want, 100, null, urlFor, extract, finish);
+    }
   }
   function evSeverityIcon(sev) {
     var map = { info: "info", success: "success", warning: "warning", error: "error" };
@@ -4938,8 +5010,9 @@
     refreshEventsNow: function () { if (LM.nav.currentPage() === "history") return refreshHistoryNow(false); },
     // 1.6 阶段四：phase 中文化纯函数导出仅供 check_frontend 单测
     _phaseLabel: _phaseLabel,
-    // 1.6.0 问题4：soft 刷新保留范围纯函数导出仅供 check_frontend 单测
+    // 1.6.0 问题4 + 验收②：soft 保留范围/分块拉取纯函数导出仅供 check_frontend 单测
     _histSoftLimit: _histSoftLimit,
+    _histFetchChunks: _histFetchChunks,
     // 1.6.0 问题6：Strata 活跃 Slot 纯函数导出仅供 check_frontend 单测
     _strataActiveSlots: _strataActiveSlots,
     // 设置页"服务器"卡复用已有 /api/status 轮询状态

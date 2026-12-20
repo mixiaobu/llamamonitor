@@ -515,12 +515,12 @@ test('issue3: throughput refresh wiring carries generation guard', () => {
   vm.runInNewContext(fs.readFileSync('static/js/app.js','utf8'),
     {LM, window:{LM}, document, console});
   const softLimit = LM.app._histSoftLimit;
-  test('issue4: _histSoftLimit preserves loaded extent, clamps to server cap', () => {
+  test('issue4+acceptance2: _histSoftLimit preserves loaded extent (no cap clamp)', () => {
     assert.equal(typeof softLimit, 'function', '_histSoftLimit must be exported for tests');
     assert.equal(softLimit(40, 20, 200), 40, 'gaps 已加载 40 → 保留 40（不回缩 20）');
     assert.equal(softLimit(60, 30, 100), 60, 'events 已加载 60 → 保留 60');
     assert.equal(softLimit(0, 20, 200), 20, '未加载 → 页大小');
-    assert.equal(softLimit(250, 20, 200), 200, '超服务端上限（gaps le=200）→ 截到上限');
+    assert.equal(softLimit(250, 20, 200), 250, '已加载 250 → 保留 250（验收②：不再截到单页上限——分块拉取承担）');
     assert.equal(softLimit(5, 20, 200), 20, '低于页大小 → 页大小');
   });
 }
@@ -545,6 +545,87 @@ test('issue4: history polling wiring — preserve extent, gen guard, highlight c
   // custom 范围清除预设高亮残留（segmented .set 无匹配 → 全 aria-pressed=false）
   assert.ok(src.includes('rangeSeg.set("custom")'), 'custom apply 必须清除 seg 高亮');
 });
+
+// 验收②（1.6.0）：历史页深分页——soft 刷新分块重拉已加载范围
+// （修复：采集缺口展开 220→自动刷新回缩 200、事件展开 120→回缩 100）
+{
+  const document = { readyState: 'loading', addEventListener() {},
+    getElementById: () => null, querySelectorAll: () => [], querySelector: () => null };
+  const LM = {};
+  vm.runInNewContext(fs.readFileSync('static/js/app.js','utf8'),
+    {LM, window:{LM}, document, console});
+  const fetchChunks = LM.app._histFetchChunks;
+
+  // 1200 条合成 gaps：cursor="start_id" 分页链（模拟服务端 le=200）
+  const ALL = Array.from({ length: 1200 },
+    (_, i) => ({ id: i + 1, start: 1700000000 + (1200 - i) * 60 }));
+  function makeGet(failAt) {
+    const calls = [];
+    const get = (url) => {
+      calls.push(url);
+      const u = new URL("http://x" + url);
+      const lim = parseInt(u.searchParams.get("limit"), 10);
+      const cur = u.searchParams.get("cursor");
+      const from = cur ? ALL.findIndex((g) => g.start + "_" + g.id === cur) + 1 : 0;
+      const slice = ALL.slice(from, from + lim);
+      const hasMore = from + lim < ALL.length;
+      const next = slice.length
+        ? slice[slice.length - 1].start + "_" + slice[slice.length - 1].id : null;
+      const p = Promise.resolve(
+        { gaps: slice, next_cursor: hasMore ? next : null, has_more: hasMore });
+      return failAt && calls.length === failAt
+        ? Promise.reject(new Error("injected")) : p;
+    };
+    return { get, calls };
+  }
+  const urlFor = (lim, cursor) =>
+    "/api/history/gaps?limit=" + lim + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "");
+  const extract = (d) => d.gaps;
+  const tick = () => new Promise((r) => setTimeout(r, 30));
+
+  test('acceptance2: _histFetchChunks chains pages to full loaded depth (250=200+50)', async () => {
+    assert.equal(typeof fetchChunks, 'function', '_histFetchChunks must be exported for tests');
+    const { get, calls } = makeGet();
+    let result = null;
+    fetchChunks(() => true, 250, 200, null, urlFor, extract, (r) => { result = r; }, get);
+    await tick();
+    assert.ok(result && result.ok, 'done 必须以 ok 回调');
+    assert.equal(result.items.length, 250, '已加载 250 → 分块重拉 250（200+50），不回缩 200');
+    assert.equal(calls.length, 2, '恰两页（200+50）');
+    assert.equal(result.items[249].id, 250, '顺序保持');
+    assert.equal(result.hasMore, true, '服务端仍有更多 → hasMore 如实（显示更多续链）');
+  });
+
+  test('acceptance2: _histFetchChunks failure → ok=false（调用方保留旧列表）', async () => {
+    const { get } = makeGet(2);   // 第 2 页失败
+    let result = null;
+    fetchChunks(() => true, 250, 200, null, urlFor, extract, (r) => { result = r; }, get);
+    await tick();
+    assert.ok(result, 'done 必须被调用');
+    assert.equal(result.ok, false, '页失败 → ok=false');
+    assert.equal(result.items.length, 200, '首页结果保留');
+  });
+
+  test('acceptance2: _histFetchChunks stale generation → done never called', async () => {
+    const { get } = makeGet();
+    let called = 0;
+    fetchChunks(() => false, 250, 200, null, urlFor, extract, () => { called++; }, get);
+    await tick();
+    assert.equal(called, 0, '过期代次：不调 done（新代次接管 loading）');
+  });
+
+  test('acceptance2: wiring — soft refresh uses chunked refetch (gaps 200 / events 100)', () => {
+    const src = fs.readFileSync('static/js/app.js','utf8');
+    assert.ok(src.includes('_histFetchChunks(isCurrent, want, 200'), 'gaps soft 分块重拉接线');
+    assert.ok(src.includes('_histFetchChunks(isCurrent, want, 100'), 'events soft 分块重拉接线');
+    assert.ok(src.includes('_histFetchChunks(isCurrent, 20, 20, state.histGapsCursor'),
+      'gaps append cursor 接线');
+    assert.ok(src.includes('_histFetchChunks(isCurrent, 30, 30, state.histEventsCursor'),
+      'events append cursor 接线');
+    assert.ok(!src.includes('return Math.min(cap, n);'),
+      '_histSoftLimit 不再截断到 cap');
+  });
+}
 
 // 问题6（1.6.0）：Strata 活跃 Slot——perfActiveSlots 钉住 Slot 语义（/slots
 // is_processing 计数 / 总 Slot 数，与 llama.cpp activeSlotStats 同口径）；
