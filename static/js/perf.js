@@ -238,6 +238,13 @@
         ? (cap.reason || "当前后端不提供请求级数据")
         : null;
       markOk("configs");
+      /* 1.6.0 三节「详情面板默认选中」：首载/当前选中失效时回退首条档案——
+         原行为占位文案「点击左侧档案行查看…」，右侧面板长期空白。
+         用户点击行后 state.detailId 即用户选择，不再被覆盖。 */
+      if (state.configs.length) {
+        var selValid = state.configs.some(function (x) { return x.id === state.detailId; });
+        if (!selValid) state.detailId = state.configs[0].id;
+      }
     }).catch(function () {
       /* 1.6 风险2：失败保留上次成功列表（首载失败 = 初始空数组，行为不变） */
       markFailed("configs");

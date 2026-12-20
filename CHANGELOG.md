@@ -561,6 +561,34 @@ verify_intervals 5/5、node --check 0；ui_audit（8912）全 PASS
 820x1180 共 68 镜，page-fails 0、console-errors 0）；
 截图审计 audit_final_polish{,_fix,_fix2}.json + audit_mobile_recheck.json。
 
+### 发布前修复轮（1.6.0 发布前：问题 1–7 + 二节六页精修/三节三页收尾，2026-12-20）
+
+**问题 1–7（各自红→绿测试与提交：cb26519 / aaa6fe1 / bf6137b / 5eb3094 / e8d79dc / 192f427 / de79d97）：**
+
+1. **请求历史排序/分页/自动刷新一致性**（cb26519）：服务端排序白名单 6 列（`db.get_perf_requests` ORDER BY+分页）；前端请求代次计数防过期响应覆盖新选择；自动刷新保留用户筛选与排序。
+2. **吞吐图长窗降采样假断线**（bf6137b）：`_downsample_throughput` v2——原始层识别真实缺口（间隔 > 3×中位采样周期 + 节奏频次豁免 ≥max(3, 5%)），降采样只在缺口段内合并、短段（≤bucket）逐点保留；响应携带 `gaps`+`downsample` 元数据，前端 `_gapBreaks` 精确边界模式。10800→1800 不再产 1799 个假断点。
+3. **时间范围切换异步竞态**（aaa6fe1）：概览/分析窗口切换请求代次守卫（`createReqGuard`），逆序返回丢弃，最终画面与最后选择一致；5→15→60 快速切换+慢网络+逆序返回测试。
+4. **历史页轮询打断用户**（5eb3094）：soft 刷新保留已加载范围（`_histSoftLimit` 纯函数导出单测），聚合代次与范围代次分离，showAll 展开态不被收起。
+5. **available_minutes 语义错误**（e8d79dc）：六口径区分——range/span/coverage/gaps/last_sample/last_inference；空库=0（旧版 `max(1,0)` 假装 1 分钟）、59 分钟前单点=1（旧版按 oldest→now 跨度宣称 ~59/60，采集已停不知情）；`_throughput_coverage` 纯函数 + 8 用例钉扎。
+6. **Strata 活跃 Slot 口径**（192f427）：`perfActiveSlots` 钉住 Slot 语义（`/slots` is_processing 计数/总 Slot 数，`_strataActiveSlots` 纯函数）；活跃请求/排队由 perfProcessing/perfQueued（Telemetry work，含 Slot 外请求）、并发配置由 stConcurrency 承载——四口径各归其位；slots 空显式 `--`（旧 guard 保留上一轮旧值）。
+7. **SQLite 损坏恢复**（de79d97）：`db.recover_database(src, dst)` 抢救式重建——每表独立连接整表扫描；扫描 RAISED→完好索引 rowid 清单+逐行点查（单行失败跳过并计数，无静默丢失）；无可用索引→暴力 rowid 探测；显式事务；终态 VACUUM；绝不修改 src。真实验证：seed160_offline.db（非优雅退出遗留 WAL 未 checkpoint→btreeInitPage error 11/Rowid out of order；全表 COUNT 全绿是索引扫描假象）18 表 4 抢救（gpu_samples +40528/-320、system_samples +19908/-331、gpu_daily +6/-4、system_daily +2/-2），integrity bad=0。4 契约测试 + E2E 三轮（离线 :9/恢复 9091/断连 :9，全新隔离库）9/9 PASS。
+
+**二节 · 六页精修（本节提交）：**
+- 关于页：品牌统一 TokenMonitor（static/ 零 LlamaMonitor 残留）；双支持——tagline/隐私改「llama.cpp / Strata 本地只读监控工具（启动时自动识别后端）」。
+- 系统页：磁盘 I/O/网络吞吐断行修复——`.host-dual` 列规则原仅 `.host-grid` 作用域，系统概览条 6 格 inline span 中途断行（「↑」粘上一行、单位拆行）；补无作用域兜底规则（↓/↑ 各占一行 + tabular-nums）。实测 ↓71.3 KB/s / ↑1.6 MB/s 两行干净。
+- 显卡页：「三卡同排指标对齐」——meta 区条件 push（无值整行隐藏）改固定 5 槽位（风扇占空比/P-State/SM 时钟/显存时钟/PCIe），缺失值显 dim `--`（不显 0）；V100（无风扇）与 T400 同排行完全对齐。
+- 历史页：头部空圆角条——`.schema-banner{display:flex}` 盖过 UA `[hidden]{display:none}`，空 banner 仍占位；补 `.schema-banner[hidden]{display:none}` 守卫（`.ov-details`/`.attention-card` 同款坑唯一漏网）。
+- 用量页/设置页：审计达标零改动（用量四项：层级/口径/稀疏单条诚实/日均+峰值日；设置八组+生效徽标「4 即时 · 1 重启」）。
+
+**三节 · 三页收尾（本节提交）：**
+- 概览页：「Prompt/Decode 共轴压扁」——吞吐图单 Y 轴改双 Y 轴（左轴 Decode 主、右轴 Prompt，各自自动缩放 +15% headroom，网格线仅左轴绘制）；同窗双通道时 Decode 不再被压底。实测：左 0–180 绿带 / 右 0–2792 蓝散点各读各的。
+- 分析页：「1366 列宽」——统计条 `minmax(150px→140px)`，1366 下 7 格一行放下（原第 7 格孤行）；「详情面板默认选中」——loadConfigs 回退选中首条档案（原占位文案致右侧长期空白；用户点击行接管后不再覆盖）；「横向滚动」项核查 `.perf-config-table{overflow-x:auto}`（pages.css:664）已满足，零改动。
+- 性能页：审计达标零改动（缺失值 `--` 统一/窗口+当前语义/双轴图 14px 不缩字体/Strata 专属段标注）。
+
+**验证**：全量回归 1144/1144 OK（982.7s，基线 1116+本轮新增 28）；check_backend 8/8；check_frontend 38/38（+4 接线测试：CSS 守卫/GPU 固定槽位/双 Y 轴/默认选中）；verify_intervals 5/5；node --check ×3 exit 0；ui_audit(8912) exit 0、page-fails 0、console-errors 0（含 bp 1366/1367）；quick 截图 18/18 零溢出（9 页×深浅 @1366×768，artifacts/ui-160-issue7/quick/）——六项修复逐项目检通过（artifacts/ui-160-issue7/）。
+
+**未验证/未做**：acceptance_matrix 270 镜（9 页×5 分辨率×3 缩放×深浅）与 poll_audit 复测进行中；tag/发布仍未打（version.py 保持 1.5.0）。
+
 ## [1.5.1] - 2026-12-18（验收进行中，暂未打 tag/发布）
 
 **正确性修复（任务书第二步）**：9 项已复现缺陷 + 4 项源码风险复核。

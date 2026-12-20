@@ -1457,23 +1457,25 @@
     });
     card.appendChild(coreGrid);
 
-    // ---- 第二层：紧凑元信息（风扇/P-State/SM 时钟/显存时钟/PCIe；无值整行隐藏）----
+    // ---- 第二层：紧凑元信息（风扇/P-State/SM 时钟/显存时钟/PCIe）----
+    // 1.6.0 二节「三卡同排指标对齐」：固定槽位——原条件 push（无值整行隐藏）
+    // 使能力不同的卡同排时行错位（V100 无风扇行 vs T400 有）。现固定 5 行，
+    // 缺失值显 dim "--"（不显 0，与 coreGrid 行为一致）。
     var pcieCur = (g.pcie_generation == null || g.pcie_width == null) ? null : "Gen" + g.pcie_generation + " x" + g.pcie_width;
-    var metaRows = [];
     // 1.3.7 P3：fan_percent 是占空比（%）不是 RPM——标签与单位对齐
-    if (g.fan_percent != null) metaRows.push(["风扇占空比", F.formatPercent(g.fan_percent, 0)]);
-    if (g.performance_state != null) metaRows.push(["P-State", g.performance_state]);
-    if (g.sm_clock_mhz != null) metaRows.push(["SM 时钟", Math.round(g.sm_clock_mhz) + " MHz"]);
-    if (g.memory_clock_mhz != null) metaRows.push(["显存时钟", Math.round(g.memory_clock_mhz) + " MHz"]);
-    if (pcieCur) metaRows.push(["PCIe 链路", pcieCur]);
-    if (metaRows.length) {
-      var meta = document.createElement("div");
-      meta.className = "gd-meta";
-      metaRows.forEach(function (r) {
-        meta.appendChild(_gpuAdvRow(r[0], r[1]));
-      });
-      card.appendChild(meta);
-    }
+    var metaRows = [
+      ["风扇占空比", g.fan_percent != null ? F.formatPercent(g.fan_percent, 0) : null],
+      ["P-State", g.performance_state != null ? g.performance_state : null],
+      ["SM 时钟", g.sm_clock_mhz != null ? Math.round(g.sm_clock_mhz) + " MHz" : null],
+      ["显存时钟", g.memory_clock_mhz != null ? Math.round(g.memory_clock_mhz) + " MHz" : null],
+      ["PCIe 链路", pcieCur],
+    ];
+    var meta = document.createElement("div");
+    meta.className = "gd-meta";
+    metaRows.forEach(function (r) {
+      meta.appendChild(_gpuAdvRow(r[0], r[1] == null ? F.NA : r[1], "", r[1] == null));
+    });
+    card.appendChild(meta);
 
     // ---- 第三层：高级信息（details；桌面/手机都默认折叠，§32-34）----
     var adv = document.createElement("details");

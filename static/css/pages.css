@@ -764,7 +764,9 @@ tr[data-cfg-row].cfg-selected td { background: var(--accent-subtle); }
 /* 1.7 分析页：统计条 / 视图切换 / 表格基线 / 请求明细行 / 报告折叠 */
 .perf-stats-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  /* 1.6.0 三节「1366 列宽」：minmax 150→140——1366 下内容区 ~1100px，
+     7 格 (1100-6×12)/7≈147≥140 才能一行放下（原 150 致第 7 格孤行）。 */
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: var(--spacing-sm);
   margin-bottom: var(--spacing-md);
 }
@@ -1082,6 +1084,18 @@ tr[data-cfg-row].cfg-selected td { background: var(--accent-subtle); }
   line-height: 1.15;
 }
 /* 磁盘/网络双行：↓ / ↑ 各占一行 */
+/* 1.6.0 二节：规则原仅 .host-grid 作用域——系统概览条（6 格）的 .host-dual
+   不在 .host-grid 内，inline span 中途断行（「↑」粘上一行、单位拆行）。
+   无作用域同款规则兜底；.host-grid 作用域规则保留（同值，优先级更高）。 */
+.host-dual {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  white-space: nowrap;
+}
+.host-dual .hv {
+  font-variant-numeric: tabular-nums;
+}
 .host-grid .host-dual {
   display: flex;
   flex-direction: column;
@@ -2396,6 +2410,9 @@ details.core-heat[open] summary::before { content: "▾ "; }
   font-size: var(--font-size-body);
   line-height: 1.5;
 }
+/* 1.6.0 二节：display:flex 盖过 UA 的 [hidden]{display:none}——历史页空
+   banner 仍占位成空圆角条（.ov-details/.attention-card 同款坑，见 :2532） */
+.schema-banner[hidden] { display: none; }
 .schema-banner .sb-icon { flex: none; margin-top: 2px; }
 .schema-banner.amber { background: color-mix(in srgb, var(--warning) 14%, transparent); border-color: color-mix(in srgb, var(--warning) 45%, transparent); color: var(--text-primary); }
 .schema-banner.red { background: color-mix(in srgb, var(--error) 14%, transparent); border-color: color-mix(in srgb, var(--error) 45%, transparent); color: var(--text-primary); }

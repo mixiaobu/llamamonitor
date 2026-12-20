@@ -584,3 +584,47 @@ test('issue6: renderStrataLive wiring — slot semantics KPI, empty shows --', (
   assert.ok(!fn.includes('var slotsCount'),
     'slotsCount 中间变量必须随旧模式移除');
 });
+
+// 二节/三节（1.6.0 发布前修复轮）：六项 UI 修复接线断言——CSS 守卫×3、
+// GPU meta 固定槽位、吞吐图双 Y 轴、分析页详情默认选中。
+test('sec2-3: CSS guards — host-dual unscoped rule, schema-banner [hidden], strip 140', () => {
+  const css = fs.readFileSync('static/css/pages.css','utf8');
+  assert.ok(css.includes('\n.host-dual {'),
+    '系统概览条 .host-dual 必须有无作用域列规则（仅 .host-grid 作用域会漏 inline 断行）');
+  assert.ok(css.includes('.schema-banner[hidden] { display: none; }'),
+    'schema-banner display:flex 盖过 UA [hidden]——空 banner 守卫缺失（历史页空条）');
+  assert.ok(css.includes('minmax(140px, 1fr)'),
+    '统计条 minmax 必须 140px（1366 下 7 格一行，杜绝第 7 格孤行）');
+});
+
+test('sec2-3: GPU meta fixed slots — 5 rows always rendered, missing shows --', () => {
+  const src = fs.readFileSync('static/js/app.js','utf8');
+  assert.ok(!src.includes('if (metaRows.length) {'),
+    '旧模式必须消失：meta 行条件整块隐藏（多卡同排错位根因）');
+  assert.ok(src.includes('["风扇占空比", g.fan_percent != null'),
+    'metaRows 必须为固定槽位数组（风扇占空比恒在位，缺失显 --）');
+  assert.ok(src.includes('r[1] == null ? F.NA : r[1]'),
+    '缺失值显 F.NA（dim --，不显 0）');
+});
+
+test('sec2-3: throughput chart dual Y axis — Decode left / Prompt right', () => {
+  const src = fs.readFileSync('static/js/charts.js','utf8');
+  const fn = src.slice(src.indexOf('function renderTpsChart'),
+                       src.indexOf('function renderDualTpsChart'));
+  assert.ok(fn.includes('yAxisIndex: yIdx || 0'),
+    'series/scatter 工厂必须接受 yAxisIndex（双 Y 轴接线）');
+  assert.ok(fn.includes('series("Decode TPS", "decode_tps", col.tpsDecode, 0)'),
+    'Decode = 左轴（主通道）');
+  assert.ok(fn.includes('series("Prompt TPS", "prompt_tps", col.tpsPrompt, 1)'),
+    'Prompt = 右轴（数百~数千不再压扁 Decode）');
+  assert.ok(fn.includes('splitLine: { show: false }'),
+    '右轴不重复绘制网格线（仅左轴）');
+});
+
+test('sec2-3: analytics detail panel default selection — loadConfigs falls back', () => {
+  const src = fs.readFileSync('static/js/perf.js','utf8');
+  assert.ok(src.includes('state.detailId = state.configs[0].id'),
+    '首载后详情面板必须默认选中首条档案（占位文案不得是最终态）');
+  assert.ok(src.includes('x.id === state.detailId'),
+    '用户选择优先（detailId 有效时不覆盖）');
+});

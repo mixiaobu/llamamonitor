@@ -667,18 +667,19 @@
       }
       return data;
     }
-    function scatterSeries(name, field, color) {
+    function scatterSeries(name, field, color, yIdx) {
       var iso = _isolatedPoints(buildData(field));
       if (!iso.length) return null;
       return {
         name: name, type: "scatter",
+        yAxisIndex: yIdx || 0,
         symbol: "circle", symbolSize: 7,
         itemStyle: { color: color },
         z: 5,
         data: iso,
       };
     }
-    function series(name, field, color) {
+    function series(name, field, color, yIdx) {
       var data = buildData(field);
       // 单点（含 gap 拆分后的单点段）必须显示 symbol（§59）
       // 1.6 阶段一·修复4：按系列独立判断——共用 actPts（任一通道非 null）
@@ -686,6 +687,7 @@
       var fvals = data.filter(function (d) { return d[1] != null; }).length;
       return {
         name: name, type: "line",
+        yAxisIndex: yIdx || 0,
         symbol: "circle", symbolSize: 5,
         showSymbol: fvals <= 7,
         emphasis: { focus: "series" },
@@ -727,20 +729,31 @@
       legend: mobileLegend(p, ["Decode TPS", "Prompt TPS"]),
       grid: { left: 8, right: 8, top: 32, bottom: 4, containLabel: true },
       xAxis: _gpuTimeAxis(p, id, pts),  // TPS 60 分钟窗口：span 自适应抽稀（~4 标签）
-      // Y 轴自动缩放 + ~15% headroom（§53-§54），不固定 350/500 硬上限
-      yAxis: {
-        type: "value",
-        max: function (v) { return v && v.max ? Math.ceil(v.max * 1.15) : undefined; },
-        // 1.3.7 P3：轴刻度用整数千分位（3,000 而非 3000.0）；tooltip 保留 1 位小数
-        axisLabel: baseAxisLabel(p, { formatter: function (v) { return F.formatInt(v); } }),
-        splitLine: { lineStyle: { color: p.split } },
-      },
+      // 1.6.0 三节「共轴压扁」：Prompt（数百~数千）与 Decode（数十~数百）原
+      // 共享单 Y 轴，同窗双通道时 Decode 被压底无法读变化。现双 Y 轴：
+      // 左轴 Decode（主）、右轴 Prompt，各自自动缩放 +15% headroom（§53-§54
+      // 不固定硬上限不变）；网格线只由左轴绘制，右轴仅刻度。
+      yAxis: [
+        {
+          type: "value",
+          max: function (v) { return v && v.max ? Math.ceil(v.max * 1.15) : undefined; },
+          // 1.3.7 P3：轴刻度用整数千分位（3,000 而非 3000.0）；tooltip 保留 1 位小数
+          axisLabel: baseAxisLabel(p, { formatter: function (v) { return F.formatInt(v); } }),
+          splitLine: { lineStyle: { color: p.split } },
+        },
+        {
+          type: "value",
+          max: function (v) { return v && v.max ? Math.ceil(v.max * 1.15) : undefined; },
+          axisLabel: baseAxisLabel(p, { formatter: function (v) { return F.formatInt(v); } }),
+          splitLine: { show: false },
+        },
+      ],
       series: [
-        series("Decode TPS", "decode_tps", col.tpsDecode),
-        series("Prompt TPS", "prompt_tps", col.tpsPrompt),
+        series("Decode TPS", "decode_tps", col.tpsDecode, 0),
+        series("Prompt TPS", "prompt_tps", col.tpsPrompt, 1),
       ].concat([
-        scatterSeries("Decode TPS", "decode_tps", col.tpsDecode),
-        scatterSeries("Prompt TPS", "prompt_tps", col.tpsPrompt),
+        scatterSeries("Decode TPS", "decode_tps", col.tpsDecode, 0),
+        scatterSeries("Prompt TPS", "prompt_tps", col.tpsPrompt, 1),
       ].filter(Boolean)),
     }, true);
   }
