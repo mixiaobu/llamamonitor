@@ -697,6 +697,63 @@ class TestPerfDb(unittest.TestCase):
         self.assertEqual(seen[0], "r00000")   # output asc：输出最小在最前
         self.assertEqual(seen[-1], "r09999")
 
+    def test_same_request_id_across_instances_identity(self):
+        """RC二节：请求身份 = server_id+instance_id+request_id（DB 主键 id
+        稳定）。两实例各自记录同一 request_id → 独立行（UNIQUE 复合键），
+        主键 id 互不相同——前端去重/详情展开/滚动锚点不得只按 request_id
+        合并（旧 dedupeById 会丢一半）。"""
+        base = {"profile_id": None, "start_ts": T0, "end_ts": T0 + 1,
+                "duration_s": 1.0}
+        row_a = dict(base, server_id="srv-a", instance_id="inst-1",
+                     request_id="shared-rid")
+        row_b = dict(base, server_id="srv-b", instance_id="inst-2",
+                     request_id="shared-rid")
+        row_c = dict(base, server_id="srv-a", instance_id="inst-2",
+                     request_id="shared-rid")
+        self.assertTrue(self.db.record_perf_request(row_a))
+        self.assertTrue(self.db.record_perf_request(row_b))
+        self.assertTrue(self.db.record_perf_request(row_c))
+        # 同实例同 rid 再记 → 去重（不产生第 4 行）
+        self.assertFalse(self.db.record_perf_request(
+            dict(row_a, start_ts=T0 + 5)))
+        a_rows = self.db.get_perf_requests("srv-a", None, None)
+        b_rows = self.db.get_perf_requests("srv-b", None, None)
+        self.assertEqual(len(a_rows), 2)   # 同 server 两实例
+        self.assertEqual(len(b_rows), 1)   # 单 server 筛选不含 srv-a 的行
+        shared = a_rows + b_rows
+        self.assertEqual(len({r["id"] for r in shared}), 3,
+                         "三行独立主键 id 互不相同")
+        self.assertEqual(
+            len({(r["server_id"], r["instance_id"]) for r in shared}), 3)
+
+    def test_continuous_insert_during_pagination(self):
+        """RC二节：连续插入下的分页一致性——先取首页，再插 50 条更新行
+        （start_ts 更大 → desc 在前），旧行后移；首页+第二页窗口并集
+        覆盖全部 350 行不重不漏。客户端按主键去重后以长度重建 offset
+        （不变量 offset==requests.length）。"""
+        self._bulk_perf_rows(300)
+        sid = "127.0.0.1:9091"
+        page1 = self.db.get_perf_requests(sid, None, None, 200, 0)
+        self.assertEqual(len(page1), 200)
+        first_ids = {r["id"] for r in page1}
+        conn = self.db._connect()
+        conn.executemany(
+            "INSERT OR IGNORE INTO perf_requests(server_id, instance_id,"
+            " request_id, profile_id, start_ts, end_ts, duration_s,"
+            " output_tokens) VALUES(?,?,?,?,?,?,?,?)",
+            [("127.0.0.1:9091", "i1", f"new{i:04d}", None,
+              T0 + 100000 + i, T0 + 100000 + i + 1, 1.0, 20000 + i)
+             for i in range(50)])
+        conn.commit()
+        page1b = self.db.get_perf_requests(sid, None, None, 200, 0)
+        self.assertEqual(
+            len([r for r in page1b if r["id"] not in first_ids]), 50,
+            "50 条新行应全部位于新首页（最新在前）")
+        page2 = self.db.get_perf_requests(sid, None, None, 200, 200)
+        union_ids = {r["id"] for r in page1b} | {r["id"] for r in page2}
+        self.assertEqual(len(union_ids), 350,
+                         "首页+第二页并集：300 旧 + 50 新，不重不漏")
+
     def test_prune_perf_requests(self):
         self.db.record_perf_request(self._row("old", start=T0 - 400 * 86400))
         self.db.record_perf_request(self._row("new", start=T0))

@@ -628,3 +628,106 @@ test('sec2-3: analytics detail panel default selection — loadConfigs falls bac
   assert.ok(src.includes('x.id === state.detailId'),
     '用户选择优先（detailId 有效时不覆盖）');
 });
+
+// ---------- 1.6.0 RC 二节：请求身份统一 + 加载状态所有权 ----------
+
+test('RC2: reqIdentity prefers stable DB id and separates cross-instance same request_id', () => {
+  const a = mount('perf');
+  const ri = a.LM.perf._reqIdentity;
+  assert.equal(typeof ri, 'function', 'LM.perf._reqIdentity must be exported for RC2 tests');
+  const r1 = { id: 11, server_id: 's1', instance_id: 'i1', request_id: 'shared-req' };
+  const r2 = { id: 22, server_id: 's2', instance_id: 'i2', request_id: 'shared-req' };
+  assert.notEqual(ri(r1), ri(r2), '两实例同 request_id 必须身份不同');
+  assert.equal(ri(r1), ri({ id: 11, server_id: 'other', instance_id: 'x', request_id: 'zzz' }),
+    '稳定主键 id 优先于任何字段组合');
+  const f1 = { server_id: 's1', instance_id: 'i1', request_id: 'x' };
+  const f2 = { server_id: 's2', instance_id: 'i2', request_id: 'x' };
+  assert.notEqual(ri(f1), ri(f2), '无主键回退身份必须含 server+instance');
+  assert.equal(ri(f1), ri({ server_id: 's1', instance_id: 'i1', request_id: 'x', id: null }));
+  assert.equal(typeof ri({ start_ts: 5, profile_id: 6, output_tokens: 7 }), 'string',
+    '缺 request_id 回退旧组合');
+});
+
+test('RC2: dedupeById keeps 10k cross-instance rows and still merges true duplicates', () => {
+  const a = mount('perf');
+  const dd = a.LM.perf._dedupeById;
+  assert.equal(typeof dd, 'function', 'LM.perf._dedupeById must be exported for RC2 tests');
+  const rows = [];
+  for (const sid of ['s1', 's2']) {
+    for (let i = 0; i < 200; i++) {
+      rows.push({ id: rows.length + 1, server_id: sid, instance_id: 'i', request_id: 'dup' });
+    }
+  }
+  assert.equal(dd(rows).length, 400,
+    '跨实例同 request_id 不得被去重（旧实现按 request_id 丢一半）');
+  const big = [];
+  for (let i = 0; i < 10000; i++) {
+    big.push({ id: i + 1, server_id: 's' + (i % 2), instance_id: 'i', request_id: 'x' + (i % 5000) });
+  }
+  assert.equal(dd(big).length, 10000, '10000 条唯一主键行必须全部存活');
+  assert.equal(dd([rows[0], rows[0], rows[1]]).length, 2, '真重复（同 id）仍合并');
+});
+
+test('RC2: refreshAuto during load-more must not wedge moreLoading forever', async () => {
+  const a = mount('perf');
+  a.LM.perf.show();
+  await tick();
+  let releaseMore = null;
+  const realGet = a.LM.api.get.bind(a.LM.api);
+  a.LM.api.get = (path) => {
+    const u = new URL(path, 'http://localhost');
+    if (u.pathname === '/api/perf/requests' && Number(u.searchParams.get('offset') || 0) > 0 && !releaseMore) {
+      return new Promise((res) => { releaseMore = () => res(realGet(path)); });
+    }
+    return realGet(path);
+  };
+  const moreP = (async () => { await a.change('perfMoreBtn', '', 'click'); })();
+  await tick();
+  assert.equal(a.LM.perf._state.moreLoading, true, '加载更多应在途');
+  await a.LM.perf.refreshAuto();   // bump reqSeq；窗口重载完成
+  await tick();
+  releaseMore();                    // 迟到的 load-more 以过期 reqSeq 落地
+  await moreP;
+  await tick();
+  assert.equal(a.LM.perf._state.moreLoading, false,
+    'moreLoading 必须由自身代次复位——reqSeq 被 refreshAuto 抢跑不得卡死');
+  await a.change('perfMoreBtn', '', 'click');
+  await tick();
+  assert.ok(a.LM.perf._state.requests.length > 200,
+    'refreshAuto 交错后加载更多必须恢复工作');
+});
+
+test('RC2: user range switch during initial load is not swallowed', async () => {
+  const a = mount('perf');
+  const held = [];
+  const realGet = a.LM.api.get.bind(a.LM.api);
+  a.LM.api.get = (path) => {
+    const u = new URL(path, 'http://localhost');
+    if (u.pathname === '/api/perf/requests') {
+      return new Promise((res) => held.push(() => res(realGet(path))));
+    }
+    return realGet(path);
+  };
+  a.LM.perf.show();
+  await tick();
+  assert.equal(held.length, 1, '首次请求加载应在途');
+  a.range('30d');                    // 加载期间用户切范围
+  await tick();
+  assert.equal(held.length, 2,
+    '范围切换必须发出自己的请求，而不是被 state.loading 吞掉');
+  for (const release of held) release();   // 乱序落地：旧响应先到
+  await tick(); await tick();
+  assert.equal(a.LM.perf._state.range, '30d');
+  assert.equal(a.LM.perf._state.loading, 0, 'loading 计数必须归零');
+});
+
+test('RC2: wiring — moreSeq generation, counter loading, unified identity', () => {
+  const src = fs.readFileSync('static/js/perf.js','utf8');
+  assert.ok(/moreSeq:\s*0/.test(src), 'state 必须拥有 moreSeq 代次计数');
+  assert.ok(!/function refresh\(\) \{\s*\n\s*if \(state\.loading\) return/.test(src),
+    'refresh 不得在 state.loading 时直接 return（用户操作被吞）');
+  assert.ok(/function reqKey\(r\) \{[\s\S]{0,300}?reqIdentity/.test(src),
+    'reqKey 必须委托统一 reqIdentity');
+  assert.ok(/function dedupeById\(rows\) \{[\s\S]{0,400}?reqIdentity/.test(src),
+    'dedupeById 必须按 reqIdentity 去重');
+});

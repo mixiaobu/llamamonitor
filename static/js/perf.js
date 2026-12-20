@@ -88,6 +88,7 @@
     limit: 200,
     reqSeq: 0,          // 1.6 #8：请求序号——丢弃过期响应（如筛选重置后仍在途的旧页）
     moreLoading: false, // 1.6 #8：load-more 在途标志（防并发重复加载）
+    moreSeq: 0,         // 1.6.0 RC二节②：加载更多链代次——moreLoading 由自身代次复位，不受 reqSeq 被 refreshAuto/重置抢跑影响
     profileFilter: "",
     compare: [],
     view: "compare",    // 1.7：当前分析视图（compare/timeline/requests/report）
@@ -99,7 +100,7 @@
     filters: { finish: "", instance_id: "", reuse: "" }, // 1.4.2：请求级筛选
     events: [],        // 1.4.2：配置变更时间线（/api/perf/config-events）
     hardware: [],      // /api/strata/hardware-trend 近 24h 序列（非 Strata 时为空）
-    loading: false,
+    loading: 0,         // 1.6.0 RC二节③：刷新计数（用户操作可并发，不再互相吞掉）
     editing: null, // { id, field: "name"|"note" } 内联编辑态
     /* 1.6 风险2：失败保留与过期响应防护 */
     statsSeq: 0,          // stats 序号——筛选切换后丢弃在途旧参数响应
@@ -297,16 +298,36 @@
     return "/api/perf/requests?" + parts.join("&");
   }
 
-  /* 按 request_id 去重保序——连续插入下分页的兜底：新请求插入使旧页
+  /* 1.6.0 RC二节：统一请求身份——优先稳定数据库主键 id（perf_requests
+     INTEGER PRIMARY KEY；服务端分页已有 id 次级排序）；无主键时按
+     server_id+instance_id+request_id 复合身份（兼容回退）；缺 request_id
+     回退旧 reqKey 组合。两实例同 request_id 不再被合并——列表去重/详情
+     展开/滚动锚点/分页/自动刷新共用此身份。 */
+  function reqIdentity(r) {
+    if (!r) return "";
+    if (r.id !== null && r.id !== undefined) return "id:" + r.id;
+    if (r.request_id !== null && r.request_id !== undefined && r.request_id !== "") {
+      /* 旧数据（check_frontend stub / 旧快照）可能缺 server_id/instance_id——
+         缺失部分直接省略，不拼 "undefined"（保持旧 reqKey 语义兼容） */
+      var parts = [];
+      if (r.server_id !== null && r.server_id !== undefined) parts.push(String(r.server_id));
+      if (r.instance_id !== null && r.instance_id !== undefined) parts.push(String(r.instance_id));
+      parts.push(String(r.request_id));
+      return parts.join("\x1f");
+    }
+    return String(r.start_ts) + ":" + String(r.profile_id) + ":" + String(r.output_tokens);
+  }
+
+  /* 按统一身份去重保序——连续插入下分页的兜底：新请求插入使旧页
      后移，相邻页重叠在此去重；offset 以结果长度重建，维持
      offset==requests.length 不变量 */
   function dedupeById(rows) {
     var seen = Object.create(null), out = [];
     for (var i = 0; i < rows.length; i++) {
-      var id = rows[i] ? rows[i].request_id : null;
-      if (id != null) {
-        if (seen[id]) continue;
-        seen[id] = 1;
+      var key = reqIdentity(rows[i]);
+      if (key !== "") {
+        if (seen[key]) continue;
+        seen[key] = 1;
       }
       out.push(rows[i]);
     }
@@ -314,10 +335,15 @@
   }
 
   function loadRequests(reset) {
+    /* 1.6.0 RC二节②：moreLoading 所有权——加载更多链由自身 moreSeq 代次
+       复位。旧实现挂在 reqSeq 上：加载更多期间 refreshAuto/重置 bump
+       reqSeq，迟到响应 token!==reqSeq 跳过复位 → moreLoading 永久卡死
+       → 加载更多按钮失灵。代次只在通过护栏后占用（在途页双击不占代）。 */
     if (reset) { state.offset = 0; state.requests = []; state.moreLoading = false; }
     /* 1.6 #8：load-more 并发护栏——在途页重复点击直接忽略；reqSeq 丢弃
        过期响应（如筛选变化触发重置后仍在途的旧页） */
     if (!reset && state.moreLoading) return Promise.resolve();
+    var mtoken = ++state.moreSeq;
     var token = ++state.reqSeq;
     if (!reset) state.moreLoading = true;
     /* 1.6.0 问题1：URL 形态统一走 requestsQuery（与 loadRequestsLoaded /
@@ -346,7 +372,9 @@
       if (reset) { state.requests = []; state.total = 0; }
       markFailed("requests");
     }).then(function () {
-      if (token === state.reqSeq) state.moreLoading = false;
+      /* 1.6.0 RC二节②：moreLoading 按 moreSeq 代次复位——与 reqSeq（数据
+         新鲜度）解耦，refreshAuto/重置抢跑不再卡死加载更多 */
+      if (mtoken === state.moreSeq) state.moreLoading = false;
     });
   }
 
@@ -420,18 +448,21 @@
   }
 
   function refresh() {
-    if (state.loading) return Promise.resolve();
-    state.loading = true;
+    /* 1.6.0 RC二节③：用户操作不再被 state.loading 吞掉——复现「首次加载
+       7 天期间切 30 天，界面选中 30 天但数据仍是 7 天」：最新选择必须
+       最终生效。并发刷新安全性：reqSeq/statsSeq 代次守卫保证只有最新
+       响应落地；loading 改计数（指示与 refreshAuto 护栏用）。 */
+    state.loading = (state.loading || 0) + 1;
     state.cycleOk = 0; // 1.6 风险2：本轮成功域计数重置
     /* 1.6 #7：无能力时只探测 configs（自愈：切回 Strata 后能力恢复，
        全量刷新自动回来） */
     var jobs = state.unsupported ? [loadConfigs()]
       : [loadConfigs(), loadRequests(true), loadStats(), loadHardware(), loadEvents()];
     return Promise.all(jobs).then(function () {
-      state.loading = false;
+      state.loading = Math.max(0, state.loading - 1);
       renderCycle();
     }, function () {
-      state.loading = false;
+      state.loading = Math.max(0, state.loading - 1);
       renderCycle();
     });
   }
@@ -443,15 +474,15 @@
      未保存输入；单域失败保留旧数据（stale 优于空白）。 */
   function refreshAuto() {
     if (state.loading || state.editing) return Promise.resolve();
-    state.loading = true;
+    state.loading = (state.loading || 0) + 1;   // 1.6.0 RC二节③：计数制（与 refresh 并发兼容）
     state.cycleOk = 0; // 1.6 风险2
     var jobs = state.unsupported ? [loadConfigs()]  // 1.6 #7：无能力只探测
       : [loadConfigs(), loadRequestsLoaded(), loadStats(), loadHardware(), loadEvents()];
     return Promise.all(jobs).then(function () {
-      state.loading = false;
+      state.loading = Math.max(0, state.loading - 1);
       renderCycle();
     }, function () {
-      state.loading = false;
+      state.loading = Math.max(0, state.loading - 1);
       renderCycle();
     });
   }
@@ -954,8 +985,9 @@
   /* 1.7：请求行展开——默认 7 列（时间/配置/输入/输出/生成速度/首Token延迟/结束原因），
      点击时间列按钮展开明细行（新输入/缓存/排队/Draft/专家命中/推理恢复/时长） */
   function reqKey(r) {
-    if (r.request_id !== null && r.request_id !== undefined && r.request_id !== "") return String(r.request_id);
-    return String(r.start_ts) + ":" + String(r.profile_id) + ":" + String(r.output_tokens);
+    /* 1.6.0 RC二节：统一身份（DB 主键 id 优先）——旧实现只按 request_id，
+       两实例同 request_id 时键碰撞：明细行同时展开收起、滚动锚点落错行 */
+    return reqIdentity(r);
   }
   function toggleReq(key) {
     if (state.expandedReqs[key]) delete state.expandedReqs[key];
@@ -1927,6 +1959,8 @@
   // 1.6 风险1：_energyEstimate 导出仅供 check_frontend 单测（纯函数，无 DOM 依赖）
   // 1.6 风险2：_state 导出仅供 check_frontend 行为测试（failedDomains/statsSeq）
   // 1.7：_showView/_toggleReq/_reportHtml 导出仅供 check_frontend 行为测试
+  // 1.6.0 RC二节：_reqIdentity/_dedupeById 导出仅供 check_frontend 单测（纯函数）
   LM.perf = { show: show, refresh: refresh, refreshAuto: refreshAuto, _energyEstimate: energyEstimate, _state: state,
-    _showView: showView, _toggleReq: toggleReq, _reportHtml: reportHtml };
+    _showView: showView, _toggleReq: toggleReq, _reportHtml: reportHtml,
+    _reqIdentity: reqIdentity, _dedupeById: dedupeById };
 })();
