@@ -34,7 +34,7 @@ from fastapi.testclient import TestClient
 
 from collector import MetricsCollector
 from configutil import make_config
-from db import Database, recover_database
+from db import DB_HEALTH_INCOMPATIBLE, Database, recover_database
 from server import build_app
 
 LIVE_COLS = ("timestamp, prompt_tps, decode_tps,"
@@ -494,6 +494,343 @@ class TestRecoverClassification(unittest.TestCase):
         self.assertEqual(_sha(base), h_db, "恢复不得修改 src 主文件")
         self.assertEqual(_sha(base.with_name(base.name + "-wal")), h_wal,
                          "恢复不得修改 src WAL")
+
+
+class TestRecoverMetadata(unittest.TestCase):
+    """1.6.0 验收轮①：schema 版本/计数器/临时文件独占/不覆盖提交/注入测试。
+
+    全部使用隔离临时库（不触碰真实用户库与运行中服务）。
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _mk(self, n_live: int = 10) -> Path:
+        p = self.tmp / "src.db"
+        _build(p, n_live=n_live)
+        return p
+
+    # ---- schema 版本保留 ----
+
+    def test_user_version_preserved_no_remigration(self):
+        """v11 库恢复后仍为 v11；Database 重开不重跑迁移
+        （monitor_events 种子不翻倍——旧版复现：9 条变 18 条）。"""
+        p = self._mk()
+        c = sqlite3.connect(p)
+        c.execute("INSERT INTO monitor_events(timestamp, event_type, severity,"
+                  " source, details_json)"
+                  " VALUES(1700000000, 'marker_evt', 'info', 'test', '{}')")
+        c.commit()
+        c.close()
+        before = _count(p, "monitor_events")
+        out = self.tmp / "out.db"
+        stats = recover_database(str(p), str(out))
+        self.assertEqual(stats["status"], "ok")
+        self.assertEqual(stats.get("user_version"), 11)
+        c = sqlite3.connect(out)
+        try:
+            self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 11)
+        finally:
+            c.close()
+        db = Database(out)
+        try:
+            self.assertEqual(db.get_schema_version(), 11)
+        finally:
+            db.close()
+        self.assertEqual(_count(out, "monitor_events"), before,
+                         "迁移重跑会翻倍种子（旧版复现：9→18）")
+
+    def test_higher_version_triggers_downgrade_protection(self):
+        """user_version=13（>CURRENT=11）的库恢复后仍触发只读 incompatible
+        保护——不能降为 0 再自动迁移。"""
+        p = self._mk()
+        c = sqlite3.connect(p)
+        c.execute("PRAGMA user_version = 13")
+        c.commit()
+        c.close()
+        out = self.tmp / "out.db"
+        stats = recover_database(str(p), str(out))
+        self.assertEqual(stats.get("user_version"), 13)
+        db = Database(out)
+        try:
+            self.assertEqual(db.get_schema_version(), 13)
+            self.assertEqual(db._health, DB_HEALTH_INCOMPATIBLE)
+            with self.assertRaises(sqlite3.OperationalError):
+                db._connect().execute(
+                    "INSERT INTO monitor_events(timestamp, event_type,"
+                    " severity, source, details_json)"
+                    " VALUES(1, 'x', 'info', 't', '{}')")
+        finally:
+            db.close()
+
+    # ---- AUTOINCREMENT 计数器 / 历史 ID / 档案关联 ----
+
+    def test_sqlite_sequence_gap_not_reused(self):
+        """删除尾部行的 ID 间隙恢复后不被回用：sequence 显式保留 src 值。"""
+        p = self._mk(n_live=10)
+        c = sqlite3.connect(p)
+        c.execute(f"INSERT INTO live_samples({LIVE_COLS})"
+                  " VALUES(?,?,?,?,?,?,?)",
+                  (1700000100, 1.0, 2.0, 10, 20, 1, 1))       # id=11
+        c.commit()
+        seq0 = c.execute("SELECT seq FROM main.sqlite_sequence"
+                         " WHERE name='live_samples'").fetchone()[0]
+        self.assertEqual(seq0, 11)
+        c.execute("DELETE FROM live_samples WHERE timestamp=1700000100")
+        c.commit()   # 删 id=11：max rowid 回到 10，seq 仍 11（间隙）
+        seq = c.execute("SELECT seq FROM main.sqlite_sequence"
+                        " WHERE name='live_samples'").fetchone()[0]
+        c.close()
+        self.assertEqual(seq, 11)
+        out = self.tmp / "out.db"
+        recover_database(str(p), str(out))
+        db = Database(out)
+        conn = db._connect()
+        dst_seq = conn.execute("SELECT seq FROM main.sqlite_sequence"
+                               " WHERE name='live_samples'").fetchone()[0]
+        self.assertEqual(dst_seq, 11, "sequence 必须显式保留 src 值（间隙 ID 不回用）")
+        conn.execute(f"INSERT INTO live_samples({LIVE_COLS})"
+                     " VALUES(?,?,?,?,?,?,?)",
+                     (1700000200, 1.0, 2.0, 10, 20, 1, 1))
+        conn.commit()
+        new_id = conn.execute("SELECT MAX(id) FROM live_samples").fetchone()[0]
+        self.assertEqual(new_id, 12, "新 ID 续在计数器后，不落回间隙 ID 11")
+        db.close()
+
+    def test_profile_association_and_cumulative_intact(self):
+        """档案↔请求关联 + 累计数据（daily_usage）恢复后 ID 原样、无孤儿。"""
+        p = self._mk()
+        c = sqlite3.connect(p)
+        c.execute("INSERT INTO perf_config_profiles(id, server_id, engine_kind,"
+                  " fingerprint, config_json, first_seen, last_seen)"
+                  " VALUES(7, 'srv', 'strata', 'fp-x', '{}', 1.0, 2.0)")
+        c.execute("INSERT INTO perf_requests(id, server_id, instance_id,"
+                  " request_id, profile_id, start_ts, output_tokens)"
+                  " VALUES(42, 'srv', 'inst', 'req-1', 7, 1.5, 100)")
+        c.execute("INSERT INTO daily_usage(date, prompt_tokens, cached_tokens,"
+                  " output_tokens)"
+                  " VALUES('2026-12-01', 10, 5, 3)")
+        c.commit()
+        c.close()
+        out = self.tmp / "out.db"
+        stats = recover_database(str(p), str(out))
+        self.assertEqual(stats["status"], "ok")
+        self.assertEqual(stats["checks"].get("orphan_profile_requests", 0), 0)
+        db = Database(out)
+        conn = db._connect()
+        self.assertEqual(conn.execute(
+            "SELECT profile_id FROM perf_requests WHERE id=42").fetchone()[0], 7)
+        self.assertEqual(conn.execute(
+            "SELECT COUNT(*) FROM perf_config_profiles WHERE id=7").fetchone()[0], 1)
+        self.assertEqual(conn.execute(
+            "SELECT prompt_tokens FROM daily_usage WHERE date='2026-12-01'"
+        ).fetchone()[0], 10)
+        db.close()
+
+    # ---- 临时文件独占 / 不覆盖提交 ----
+
+    def test_preexisting_tmp_file_never_touched(self):
+        """预存旧命名同名文件（dst.recover-tmp<PID>）：成功/失败路径都绝不
+        覆盖、绝不误删——清理只删本次操作实际创建的文件。"""
+        p = self._mk()
+        out = self.tmp / "out.db"
+        stale = self.tmp / f"out.db.recover-tmp{os.getpid()}"
+        stale.write_bytes(b"STALE-PREEXISTING")
+        stats = recover_database(str(p), str(out))
+        self.assertEqual(stats["status"], "ok")
+        self.assertTrue(stale.exists(), "预存同名文件不得被清理删除")
+        self.assertEqual(stale.read_bytes(), b"STALE-PREEXISTING")
+        self.assertEqual(sorted(x.name for x in self.tmp.glob("out.db*")),
+                         sorted(["out.db", stale.name]))
+        # 失败路径：清理只删本次创建的
+        p2 = self.tmp / "src2.db"
+        _build(p2, n_live=5)
+        out2 = self.tmp / "out2.db"
+        stale2 = self.tmp / f"out2.db.recover-tmp{os.getpid()}"
+        stale2.write_bytes(b"STALE2")
+        real_connect = sqlite3.connect
+        calls = {"n": 0}
+
+        class FailConn:
+            def __init__(self, c):
+                object.__setattr__(self, "_c", c)
+                object.__setattr__(self, "_commits", 0)
+
+            def execute(self, sql, *a, **k):
+                r = self._c.execute(sql, *a, **k)
+                if str(sql).strip().upper() == "COMMIT":
+                    object.__setattr__(self, "_commits", self._commits + 1)
+                    if self._commits == 1:
+                        raise sqlite3.DatabaseError("injected")
+                return r
+
+            def __getattr__(self, name):
+                return getattr(self._c, name)
+
+            def __setattr__(self, name, value):
+                if name.startswith("_"):
+                    object.__setattr__(self, name, value)
+                else:
+                    setattr(self._c, name, value)
+
+        def flaky_connect(*a, **k):
+            calls["n"] += 1
+            c = real_connect(*a, **k)
+            if calls["n"] == 2:   # 第 2 次连接 = dst 临时文件
+                return FailConn(c)
+            return c
+
+        with mock.patch("sqlite3.connect", flaky_connect):
+            with self.assertRaises(sqlite3.DatabaseError):
+                recover_database(str(p2), str(out2))
+        self.assertFalse(out2.exists())
+        self.assertTrue(stale2.exists(), "失败清理不得删预存同名文件")
+        self.assertEqual(stale2.read_bytes(), b"STALE2")
+
+    def test_concurrent_dst_creation_refuses_overwrite(self):
+        """恢复期间他进程新建 dst → ValueError 拒绝覆盖；dst 保持入侵者内容。"""
+        p = self._mk()
+        out = self.tmp / "out.db"
+        real_connect = sqlite3.connect
+
+        class InterloperConn:
+            def __init__(self, c):
+                object.__setattr__(self, "_c", c)
+                object.__setattr__(self, "_commits", 0)
+
+            def execute(self, sql, *a, **k):
+                r = self._c.execute(sql, *a, **k)
+                if str(sql).strip().upper() == "COMMIT":
+                    object.__setattr__(self, "_commits", self._commits + 1)
+                    if self._commits == 2 and not out.exists():
+                        ic = real_connect(str(out))
+                        ic.execute("CREATE TABLE interloper_marker(x INTEGER)")
+                        ic.execute("INSERT INTO interloper_marker VALUES(1)")
+                        ic.commit()
+                        ic.close()
+                return r
+
+            def __getattr__(self, name):
+                return getattr(self._c, name)
+
+            def __setattr__(self, name, value):
+                if name.startswith("_"):
+                    object.__setattr__(self, name, value)
+                else:
+                    setattr(self._c, name, value)
+
+        def interloper_connect(*a, **k):
+            return InterloperConn(real_connect(*a, **k))
+
+        with mock.patch("sqlite3.connect", interloper_connect):
+            with self.assertRaises(ValueError):
+                recover_database(str(p), str(out))
+        c = sqlite3.connect(out)
+        try:
+            self.assertEqual(
+                c.execute("SELECT COUNT(*) FROM interloper_marker").fetchone()[0], 1,
+                "dst 必须保持并发创建版本（不被本次恢复覆盖）")
+        finally:
+            c.close()
+        self.assertEqual([x.name for x in self.tmp.glob("out.db*")], ["out.db"],
+                         "本次操作的临时文件应已清理")
+
+    def test_two_thread_race_exactly_one_wins(self):
+        """双线程同时恢复同一 src→dst：恰一个 ok、另一个 ValueError；dst 完好。"""
+        import threading
+        p = self._mk()
+        out = self.tmp / "out.db"
+        results = []
+        lock = threading.Lock()
+
+        def run():
+            try:
+                st = recover_database(str(p), str(out))["status"]
+            except ValueError:
+                st = "valueerror"
+            with lock:
+                results.append(st)
+
+        ts = [threading.Thread(target=run) for _ in range(2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(60)
+        self.assertEqual(len(results), 2, "两线程都应完成")
+        self.assertEqual(results.count("ok"), 1, f"恰一个必须成功：{results}")
+        self.assertTrue(all(r in ("ok", "valueerror") for r in results),
+                        f"意外结果：{results}")
+        self.assertEqual(_count(out, "live_samples"), 10)
+
+    # ---- 注入：磁盘满 / 只读源 ----
+
+    def _full_connect(self):
+        """连接代理：所有 INSERT 抛磁盘满（同 test_midway_abort_cleanup 模式）。"""
+        real_connect = sqlite3.connect
+
+        class FullConn:
+            def __init__(self, c):
+                object.__setattr__(self, "_c", c)
+
+            def _maybe_fail(self, sql):
+                if str(sql).lstrip().upper().startswith("INSERT"):
+                    raise sqlite3.OperationalError("database or disk is full")
+
+            def execute(self, sql, *a, **k):
+                self._maybe_fail(sql)
+                return self._c.execute(sql, *a, **k)
+
+            def executemany(self, sql, rows):
+                self._maybe_fail(sql)
+                return self._c.executemany(sql, rows)
+
+            def __getattr__(self, name):
+                return getattr(self._c, name)
+
+            def __setattr__(self, name, value):
+                if name.startswith("_"):
+                    object.__setattr__(self, name, value)
+                else:
+                    setattr(self._c, name, value)
+
+        def full_connect(*a, **k):
+            return FullConn(real_connect(*a, **k))
+
+        return full_connect
+
+    def test_disk_full_injection(self):
+        """磁盘满（INSERT 全抛）：回退逐行全跳过、status=partial、结构完好、
+        user_version 不受影响、sequence 同步失败非致命且显式记录。"""
+        p = self._mk()
+        out = self.tmp / "out.db"
+        with mock.patch("sqlite3.connect", self._full_connect()):
+            stats = recover_database(str(p), str(out))
+        self.assertEqual(stats["status"], "partial")
+        self.assertTrue(out.exists())
+        self.assertEqual(_count(out, "live_samples"), 0)
+        rec = stats["tables"]["live_samples"]
+        self.assertEqual(rec["mode"], "scan_rowwise")
+        self.assertEqual(rec["skipped"], 10)
+        self.assertEqual(rec["missing_rows"], 10)
+        self.assertEqual(stats.get("user_version"), 11, "PRAGMA 不受磁盘满影响")
+        self.assertIn("sequence_failures", stats,
+                      "sequence 同步失败必须显式记录（非致命）")
+
+    def test_source_readonly_ok(self):
+        """源库文件只读（0o444）：恢复照常成功（mode=ro 绝不回写）。"""
+        p = self._mk()
+        os.chmod(p, 0o444)
+        try:
+            out = self.tmp / "out.db"
+            stats = recover_database(str(p), str(out))
+            self.assertEqual(stats["status"], "ok")
+            self.assertEqual(_count(out, "live_samples"), 10)
+        finally:
+            os.chmod(p, 0o666)
 
 
 if __name__ == "__main__":

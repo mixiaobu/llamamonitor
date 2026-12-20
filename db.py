@@ -30,6 +30,7 @@ import json
 import logging
 import os
 import sqlite3
+import tempfile
 import threading
 import time
 from datetime import datetime, timedelta
@@ -3151,8 +3152,17 @@ def recover_database(src_path, dst_path, probe_cap: int = 200_000) -> dict:
        dst 主文件/-wal/-shm 任一已存在即拒绝——绝不覆盖用户数据。
     2. src 只读 URI（mode=ro）+ 单一读事务：运行中库未 checkpoint 的 WAL
        数据完整可见（快照一致），src 主文件与 -wal 字节绝不回写。
-    3. dst 在临时文件（.recover-tmp<pid>）构建后 os.replace 原子改名；
-       任何异常清理临时文件，dst 不创建。
+    3. dst 在独占创建的唯一临时文件（mkstemp：<dst 基名>.recover-tmp-<随机>
+        .db，同目录同卷；预存同名文件绝不被覆盖/删除）构建后硬链接就位
+        （os.link：dst 已存在=恢复期间并发创建 → ValueError 拒绝覆盖；成功
+        后才 unlink 临时文件；文件系统不支持硬链接 → 退回 os.replace 并记录
+        stats["commit"]="replace_fallback"）；任何异常只清理本次操作创建的
+        临时文件，dst 不创建。
+    3b. schema 版本与计数器：PRAGMA user_version 从 src 读入写回 dst（恢复
+        库不再重跑迁移——旧版 dst=0 → Database 重开触发 v1→v11 全链重跑，
+        9 个迁移步骤的 monitor_events 种子 INSERT 翻倍：实测 9→18 条；高于
+        CURRENT_SCHEMA_VERSION 的库恢复后仍触发降级保护）；sqlite_sequence
+        取 max(src, dst 自动推进)、仅 dst 存在的表、失败显式记录非致命。
     4. 每表拷贝：整表扫描 → RAISED 则抢救（完好索引 rowid 清单 + 逐行
        点查，单行失败跳过并计数）→ 无索引暴力 rowid 1..probe_cap 探测；
        批量插入失败回退逐行（scan_rowwise），失败不静默。
@@ -3188,7 +3198,14 @@ def recover_database(src_path, dst_path, probe_cap: int = 200_000) -> dict:
         if f.read(16) != b"SQLite format 3\x00":
             raise ValueError(f"不是 SQLite 数据库（文件头不符）: {src_s}")
 
-    tmp_s = f"{dst_s}.recover-tmp{os.getpid()}"
+    # 独占创建唯一临时文件（mkstemp=O_EXCL）：旧命名 dst.recover-tmp<PID>
+    # 会撞上预存同名文件（PID 复用/同进程并发/上次崩溃残留），异常清理会把它
+    # 一并删除。新命名 <dst basename>.recover-tmp-<随机>.db 与 dst 同目录
+    # （同卷可硬链接），清理只会删除本次操作实际创建的文件。
+    _tmp_fd, tmp_s = tempfile.mkstemp(
+        prefix=f"{os.path.basename(dst_s)}.recover-tmp-", suffix=".db",
+        dir=os.path.dirname(dst_s) or ".")
+    os.close(_tmp_fd)
     stats: dict = {"status": "failed",
                    "tables": {},
                    "totals": {"tables": 0, "salvaged": 0, "skipped_rows": 0},
@@ -3212,6 +3229,17 @@ def recover_database(src_path, dst_path, probe_cap: int = 200_000) -> dict:
         tables = [r[1] for r in schema if r[0] == "table"]
         stats["totals"]["tables"] = len(tables)
 
+        # schema 版本保留：旧版不读 user_version → dst 恒为 0 → Database 重开
+        # 时 v1→v11 全链重跑，9 个迁移步骤的 monitor_events 种子 INSERT 重复
+        # 执行（实测复现：9 条变 18 条）。保留后 v11 库恢复后仍为 v11；高于
+        # CURRENT_SCHEMA_VERSION 的库恢复后仍触发 _connect 的只读 incompatible
+        # 降级保护（不会降为 0 再自动迁移）。
+        try:
+            src_user_version = int(src.execute("PRAGMA user_version").fetchone()[0])
+        except (sqlite3.Error, TypeError, ValueError):
+            src_user_version = 0
+        stats["user_version"] = src_user_version
+
         # ---- 3. dst 临时文件构建（表先建；索引失败显式记录）----
         dst = sqlite3.connect(tmp_s)
         dst.isolation_level = None
@@ -3225,6 +3253,8 @@ def recover_database(src_path, dst_path, probe_cap: int = 200_000) -> dict:
                 except sqlite3.Error as e:
                     stats["index_failures"].append(
                         {"index": name, "error": str(e)})
+        # 写回 schema 版本（PRAGMA 不支持参数占位，int 插值安全）
+        dst.execute(f"PRAGMA user_version = {src_user_version}")
 
         # ---- 4. 每表拷贝（同一 src 事务快照）----
         for t in tables:
@@ -3322,6 +3352,43 @@ def recover_database(src_path, dst_path, probe_cap: int = 200_000) -> dict:
         except sqlite3.DatabaseError as e:
             stats["vacuum_error"] = str(e)
 
+        # ---- 5b. sqlite_sequence（AUTOINCREMENT 计数器）保留 ----
+        # 显式 rowid 插入已把 dst 自身 sequence 推进到 max(rowid)；src 的 seq
+        # 更高时（历史删除过尾部行/损坏）取较大值——否则新记录 ID 会回用旧值、
+        # 与历史引用冲突。仅处理 dst 存在的表；失败非致命（显式记录）。放在
+        # VACUUM 之后，以其结果为准。
+        seq_failures: list = []
+        try:
+            src_seq = src.execute(
+                "SELECT name, seq FROM main.sqlite_sequence").fetchall()
+        except sqlite3.Error:
+            src_seq = []
+        for _sname, _sseq in src_seq:
+            if _sname not in tables:
+                continue
+            try:
+                _cur = dst.execute(
+                    "SELECT seq FROM main.sqlite_sequence WHERE name=?",
+                    (_sname,)).fetchone()
+            except sqlite3.Error:
+                _cur = None  # dst 尚无 sqlite_sequence——INSERT 会创建它
+            try:
+                if _cur is None or _sseq > _cur[0]:
+                    # sqlite_sequence 无主键/唯一约束——INSERT OR REPLACE 不会
+                    # 冲突而是插出第二行（fetchone 取到旧值）。先 DELETE 再
+                    # INSERT 保证单行；dst 自动推进 ≤ src seq（dst 行 ⊆ src
+                    # 行），取 src 值安全。
+                    dst.execute(
+                        "DELETE FROM main.sqlite_sequence WHERE name=?",
+                        (_sname,))
+                    dst.execute(
+                        "INSERT INTO main.sqlite_sequence(name, seq)"
+                        " VALUES (?, ?)", (_sname, _sseq))
+            except sqlite3.Error as e:
+                seq_failures.append({"table": _sname, "error": str(e)})
+        if seq_failures:
+            stats["sequence_failures"] = seq_failures
+
         # ---- 6. 恢复后核对 ----
         try:
             integrity = [r[0] for r in dst.execute(
@@ -3407,10 +3474,27 @@ def recover_database(src_path, dst_path, probe_cap: int = 200_000) -> dict:
         else:
             stats["status"] = "ok"
 
-        # ---- 8. 原子改名就位 ----
+        # ---- 8. 最终提交——真正不覆盖 ----
+        # os.replace 无条件覆盖 dst：恢复期间由其他进程新建的目标文件会被静默
+        # 吞掉。硬链接就位：os.link 在 dst 已存在时抛 FileExistsError（原子；
+        # tmp 与 dst 同目录必同卷），成功后才 unlink 临时文件。文件系统不支持
+        # 硬链接（罕见）→ 退回 os.replace 并显式记录。
         dst.close()
         dst = None
-        os.replace(tmp_s, dst_s)
+        try:
+            os.link(tmp_s, dst_s)
+        except FileExistsError:
+            raise ValueError(
+                f"dst 已存在（恢复期间并发创建），拒绝覆盖: {dst_s}")
+        except OSError:
+            os.replace(tmp_s, dst_s)
+            stats["commit"] = "replace_fallback"
+        else:
+            stats["commit"] = "hardlink"
+            try:
+                os.unlink(tmp_s)
+            except OSError:
+                pass  # 孤儿临时文件无害（如杀软锁），dst 已就位
         finalized = True
         return stats
     finally:
