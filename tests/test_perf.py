@@ -650,6 +650,53 @@ class TestPerfDb(unittest.TestCase):
         self.assertEqual(seen[0], "r0749")                  # 倒序：最新在最前
         self.assertEqual(seen[-1], "r0000")
 
+    def _bulk_perf_rows(self, n):
+        """问题1（1.6.0 发布前修复轮）：批量灌 n 条请求——output_tokens=1..n
+        随 start_ts 递增（最新 = 输出最多）。绕过 record_perf_request 的
+        逐行锁/重试开销，让 700/10000 量级测试保持秒级。"""
+        conn = self.db._connect()
+        conn.executemany(
+            "INSERT OR IGNORE INTO perf_requests(server_id, instance_id,"
+            " request_id, profile_id, start_ts, end_ts, duration_s,"
+            " output_tokens) VALUES(?,?,?,?,?,?,?,?)",
+            [("127.0.0.1:9091", "i1", f"r{i:05d}", None,
+              T0 + i * 10, T0 + i * 10 + 1, 1.0, i + 1)
+             for i in range(n)])
+        conn.commit()
+
+    def test_700_sorted_output_pagination_tiles(self):
+        """问题1 复现：700 条输出令牌 1..700——按输出降序 200/页翻页恰好
+        平铺（首行 700、末行 1、不重不漏）；(start_ts,id) 双键排序保证
+        连续插入下分页确定性。"""
+        self._bulk_perf_rows(700)
+        sid = "127.0.0.1:9091"
+        seen = []
+        for off in (0, 200, 400, 600):
+            rows = self.db.get_perf_requests(sid, None, None, 200, off,
+                                             sort="output_tokens", order="desc")
+            seen.extend(r["output_tokens"] for r in rows)
+        self.assertEqual(seen, list(range(700, 0, -1)))
+        # 非法排序列静默回退默认 start_ts desc（最新 = 最大 id 在最前）
+        rows = self.db.get_perf_requests(sid, None, None, 3, 0,
+                                         sort="bogus_col", order="desc")
+        self.assertEqual([r["request_id"] for r in rows],
+                         ["r00699", "r00698", "r00697"])
+
+    def test_10000_sorted_pagination_tiles(self):
+        """问题1：10000 条量级——output asc × (start_ts,id) 双口径排序
+        按 1000 步长翻页平铺不重不漏（db 层不夹 limit，夹取在 API 层）。"""
+        self._bulk_perf_rows(10000)
+        sid = "127.0.0.1:9091"
+        seen = []
+        for off in range(0, 10000, 1000):
+            rows = self.db.get_perf_requests(sid, None, None, 1000, off,
+                                             sort="output_tokens", order="asc")
+            seen.extend(r["request_id"] for r in rows)
+        self.assertEqual(len(seen), 10000)
+        self.assertEqual(len(set(seen)), 10000)
+        self.assertEqual(seen[0], "r00000")   # output asc：输出最小在最前
+        self.assertEqual(seen[-1], "r09999")
+
     def test_prune_perf_requests(self):
         self.db.record_perf_request(self._row("old", start=T0 - 400 * 86400))
         self.db.record_perf_request(self._row("new", start=T0))
@@ -1560,6 +1607,59 @@ class TestPerfApi142(unittest.TestCase):
             del self.db.update_perf_config_meta
         self.assertEqual(r.status_code, 500)
         self.assertIn("disk I/O error", r.json()["detail"])
+
+    def _seed_bulk_5400(self):
+        """问题1：批量灌 5400 条（output_tokens=1..5400，start_ts 随输出
+        递增）——绕过 record_perf_request 逐行开销；sid 与 _perf_source()
+        解析一致（collector.server_id）。"""
+        conn = self.db._connect()
+        sid = self.collector.server_id
+        conn.executemany(
+            "INSERT OR IGNORE INTO perf_requests(server_id, instance_id,"
+            " request_id, profile_id, start_ts, end_ts, duration_s,"
+            " output_tokens) VALUES(?,?,?,?,?,?,?,?)",
+            [(sid, "i1", f"r{i:05d}", None,
+              T0 + i * 10, T0 + i * 10 + 1, 1.0, i + 1)
+             for i in range(5400)])
+        conn.commit()
+
+    def test_requests_limit_cap_echo_and_chunk_window(self):
+        """问题1 复现：API 层 limit 夹取回显夹后值——前端据此对超 5000
+        做分块窗口重载（旧行为：offset=5200 单请求 limit=5200 被夹 5000
+        → 只回 5000 条但 offset 仍 5200 → 下一页漏 200 条）。两段窗口
+        [0,5000)+[5000,5200) 拼接不重不漏。"""
+        client = self._client()
+        client.portal.call(self._seed_bulk_5400)
+        body = client.get("/api/perf/requests", params={"limit": 5200}).json()
+        self.assertEqual(body["limit"], 5000)             # 回显 = 夹取值
+        self.assertEqual(len(body["requests"]), 5000)
+        self.assertEqual(body["total"], 5400)
+        body2 = client.get("/api/perf/requests",
+                           params={"limit": 200, "offset": 5000}).json()
+        ids1 = [r["request_id"] for r in body["requests"]]
+        ids2 = [r["request_id"] for r in body2["requests"]]
+        self.assertEqual(len(ids2), 200)
+        self.assertEqual(set(ids1) & set(ids2), set())      # 不重
+        self.assertEqual(len(set(ids1) | set(ids2)), 5200)  # 不漏
+        # 排序 + 分页组合：output desc 首行 = 最大输出
+        body3 = client.get("/api/perf/requests",
+                           params={"limit": 10, "sort": "output_tokens",
+                                   "order": "desc"}).json()
+        self.assertEqual(body3["requests"][0]["output_tokens"], 5400)
+
+    def test_csv_export_honors_sort_params(self):
+        """问题1：CSV 导出遵循与 JSON 端点相同的排序白名单（旧实现恒
+        start_ts desc——导出按钮带排序但后端忽略）。asc 是真复现：
+        修复前 output asc 请求仍按 start_ts desc 导出（r05399 首行）。"""
+        client = self._client()
+        client.portal.call(self._seed_bulk_5400)
+        r = client.get("/api/perf/requests.csv",
+                       params={"sort": "output_tokens", "order": "desc"})
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("r05399", r.text.splitlines()[1])   # 首数据行 = 最大输出
+        r2 = client.get("/api/perf/requests.csv",
+                        params={"sort": "output_tokens", "order": "asc"})
+        self.assertIn("r00000", r2.text.splitlines()[1])  # asc：输出最小首行
 
 
 if __name__ == "__main__":

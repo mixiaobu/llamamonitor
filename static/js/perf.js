@@ -267,6 +267,45 @@
       state.filters.reuse].join("\u0001");
   }
 
+  /* 1.6.0 问题1：服务端 limit 夹取上限（server.py /api/perf/requests 夹
+     5000）——窗口重载超上限必须分块；实际 cap 以服务端回显 limit 为准
+     （自适应后端配置变化） */
+  var REQ_LIMIT_MAX = 5000;
+
+  /* 服务端排序参数（不带前导 "?"；未选排序时为空串——服务端默认
+     start_ts desc） */
+  function sortParams() {
+    return state.sortKey
+      ? "sort=" + encodeURIComponent(state.sortKey)
+        + "&order=" + encodeURIComponent(state.sortOrder)
+      : "";
+  }
+
+  /* 请求列表 URL 统一入口：limit/offset + 筛选 + 排序。loadRequests /
+     loadRequestsLoaded / CSV 导出同走此处，杜绝"某条路径丢排序参数" */
+  function requestsQuery(offset, limit) {
+    var parts = ["limit=" + limit, "offset=" + offset];
+    var qs = filterQuery(sortParams());
+    if (qs) parts.push(qs);
+    return "/api/perf/requests?" + parts.join("&");
+  }
+
+  /* 按 request_id 去重保序——连续插入下分页的兜底：新请求插入使旧页
+     后移，相邻页重叠在此去重；offset 以结果长度重建，维持
+     offset==requests.length 不变量 */
+  function dedupeById(rows) {
+    var seen = Object.create(null), out = [];
+    for (var i = 0; i < rows.length; i++) {
+      var id = rows[i] ? rows[i].request_id : null;
+      if (id != null) {
+        if (seen[id]) continue;
+        seen[id] = 1;
+      }
+      out.push(rows[i]);
+    }
+    return out;
+  }
+
   function loadRequests(reset) {
     if (reset) { state.offset = 0; state.requests = []; state.moreLoading = false; }
     /* 1.6 #8：load-more 并发护栏——在途页重复点击直接忽略；reqSeq 丢弃
@@ -274,27 +313,25 @@
     if (!reset && state.moreLoading) return Promise.resolve();
     var token = ++state.reqSeq;
     if (!reset) state.moreLoading = true;
-    var qs = filterQuery();
-    /* 1.6 阶段二：服务端排序参数（完整筛选集口径；db 层 id 次级排序保证分页稳定） */
-    var sortQs = state.sortKey
-      ? "&sort=" + encodeURIComponent(state.sortKey)
-        + "&order=" + encodeURIComponent(state.sortOrder)
-      : "";
-    var url = "/api/perf/requests?limit=" + state.limit + "&offset=" + state.offset
-      + (qs ? "&" + qs : "") + sortQs;
+    /* 1.6.0 问题1：URL 形态统一走 requestsQuery（与 loadRequestsLoaded /
+       CSV 导出同入口）；1.6 阶段二服务端排序口径不变（db 层 id 次级
+       排序保证分页稳定） */
+    var url = requestsQuery(state.offset, state.limit);
     return LM.api.get(url).then(function (data) {
       if (token !== state.reqSeq) return;
       state.total = (data && data.total) || 0;
       var rows = (data && data.requests) || [];
-      if (reset) state.requests = rows;
-      else state.requests = state.requests.concat(rows);
-      /* 1.6 #8：offset 按"本页"行数推进——旧版累加 requests.length，
-         序列变 0,200,600,1100（跳页又重复）；失败不推进，下次点击
-         重试同一页。reset 分支同样推进（check_frontend #8 回归修复）：
-         首屏 200 行后 offset 必须=200，否则首次「加载更多」重复请求
-         offset=0（序列变 0,0,200,400）；且 loadRequestsLoaded 的
-         已加载窗口 [0,offset) 依赖 offset==requests.length 不变量 */
-      state.offset += rows.length;
+      /* 1.6.0 问题1：合并前按 request_id 去重——新请求在相邻页之间插入
+         使旧页后移产生重叠，旧实现直接 concat 会留重复行 */
+      if (reset) state.requests = dedupeById(rows);
+      else state.requests = dedupeById(state.requests.concat(rows));
+      /* 1.6.0 问题1：offset 以"已加载行数"重建（不变量
+         offset==requests.length）。1.6 #8 历史：旧版累加 requests.length
+         → 序列 0,200,600,1100 跳页又重复；改按本页行数推进（reset 分支
+         同样推进，否则首次「加载更多」重复 offset=0）。插入漂移下
+         去重后净增行数 < 本页行数，+= 会多计 → 以 length 重建自愈
+         （失败不推进，下次点击重试同一页） */
+      state.offset = state.requests.length;
       markOk("requests");
     }).catch(function () {
       if (token !== state.reqSeq) return;
@@ -425,16 +462,48 @@
 
   /* 已加载窗口原位重载：1.6 #8 后 offset 即"已加载行数"（不变量
      offset == requests.length），重载窗口 = [0, offset)；offset=0（首屏
-     未成功）时退化为拉一页。失败保留旧数据。 */
+     未成功）时退化为拉一页。失败保留旧数据。
+     1.6.0 问题1 三处修复：①超服务端上限分块请求——旧实现单请求
+     limit=5200 被夹 5000 → 只回 5000 条但 offset 仍 5200 → 下一页漏
+     200 条；现按 cap 分块（实际 cap 以服务端回显 limit 为准），块间
+     合并去重后 offset 以结果长度重建。②reqSeq 代次守卫——旧实现无
+     守卫，迟到的窗口重载可覆盖更新的用户排序/筛选结果。③携带
+     sortParams——旧实现丢排序 → 窗口重载把用户的服务端排序冲掉。 */
   function loadRequestsLoaded() {
-    var lim = state.offset || state.limit;
-    var qs = filterQuery();
-    var url = "/api/perf/requests?limit=" + lim + "&offset=0" + (qs ? "&" + qs : "");
-    return LM.api.get(url).then(function (data) {
-      state.total = (data && data.total) || 0;
-      state.requests = (data && data.requests) || [];
+    var want = state.offset || state.limit;
+    var token = ++state.reqSeq;
+    var chunks = [];
+    var cap = REQ_LIMIT_MAX;
+    function step(off) {
+      if (token !== state.reqSeq) return Promise.resolve(undefined);
+      var lim = Math.min(cap, want - off);
+      return LM.api.get(requestsQuery(off, lim)).then(function (data) {
+        if (token !== state.reqSeq) return undefined;
+        if (data && data.limit && data.limit < lim) cap = Math.min(cap, data.limit);
+        var rows = (data && data.requests) || [];
+        state.total = (data && data.total) || 0;
+        chunks.push(rows);
+        return rows.length >= lim ? off + rows.length : -1;  // -1 = 数据耗尽
+      });
+    }
+    function loop(off) {
+      return step(off).then(function (next) {
+        if (token !== state.reqSeq || next === undefined || next < 0
+            || next >= want) return;
+        return loop(next);
+      });
+    }
+    return loop(0).then(function () {
+      if (token !== state.reqSeq) return;
+      var merged = [];
+      for (var i = 0; i < chunks.length; i++) {
+        merged = merged.concat(chunks[i]);
+      }
+      state.requests = dedupeById(merged);
+      state.offset = state.requests.length;
       markOk("requests");
     }).catch(function () {
+      if (token !== state.reqSeq) return;
       /* 保留旧数据（1.6 风险2：同时标记失败域供提示条） */
       markFailed("requests");
     });
@@ -1773,8 +1842,10 @@
     if (eb) eb.addEventListener("click", exportReport);
     var cb = $("perfCsvBtn");
     if (cb) cb.addEventListener("click", function () {
-      // 遵守当前时间范围 + 档案筛选（与请求历史一致）；后端 UTF-8 BOM，Excel 直开
-      var qs = filterQuery();
+      // 遵守当前时间范围 + 档案筛选（与请求历史一致）+ 用户排序
+      //（1.6.0 问题1：旧实现丢排序 → 导出顺序与屏幕不一致）；
+      // 后端 UTF-8 BOM，Excel 直开
+      var qs = filterQuery(sortParams());
       window.location.href = "/api/perf/requests.csv" + (qs ? "?" + qs : "");
       LM.ui.toast("CSV 导出已开始", "success");
     });

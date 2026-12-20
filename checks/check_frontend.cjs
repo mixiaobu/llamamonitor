@@ -29,8 +29,18 @@ function mount(file) {
       const q = u.searchParams;
       calls.push(u);
       if (u.pathname === '/api/perf/requests') {
-        const from = Number(q.get('offset')), n = Number(q.get('limit'));
-        return {total:items.length,requests:items.slice(from,from+n)};
+        // 1.6.0 问题1：stub 镜像服务端语义——排序白名单（测试只需
+        // output_tokens）+ order + limit 夹取 5000 + 回显夹后 limit
+        //（前端分块窗口重载依赖回显值自适应）
+        const cap = 5000;
+        const from = Math.max(0, Number(q.get('offset')) || 0);
+        const n = Math.max(1, Math.min(Number(q.get('limit')) || 500, cap));
+        let list = items;
+        if (q.get('sort') === 'output_tokens') {
+          const asc = q.get('order') === 'asc';
+          list = items.slice().sort((x, y) => asc ? x.output_tokens - y.output_tokens : y.output_tokens - x.output_tokens);
+        }
+        return {total:items.length,limit:n,offset:from,requests:list.slice(from,from+n)};
       }
       if (u.pathname === '/api/perf/configs') return {configs:[
         {id:1,name:'A',config:{spec:2}},{id:2,name:'B',config:{spec:4}}
@@ -46,7 +56,7 @@ function mount(file) {
     for (const fn of target.handlers[type]||[]) await fn({target});
     await tick();
   }
-  return {LM,calls,element,range:v=>segCbs['perfRange'](v),seg:(id,v)=>segCbs[id](v),change};
+  return {LM,calls,element,range:v=>segCbs['perfRange'](v),seg:(id,v)=>segCbs[id](v),change,items};
 }
 
 for (const [id,value] of Object.entries({
@@ -69,6 +79,90 @@ test('four pages of 700 records request consecutive offsets',async()=>{
   const offsets=a.calls.filter(u=>u.pathname==='/api/perf/requests').map(u=>Number(u.searchParams.get('offset')));
   assert.deepEqual(offsets,[0,200,400,600]);
   assert.equal(a.element('perfMoreBtn').hidden,true);
+});
+
+test('issue1: auto refresh must preserve the user-selected server-side sort',async()=>{
+  const a=mount('perf');
+  a.LM.perf.show();
+  await tick();
+  // 模拟列头点击（事件委托）：ev.target.closest('.perf-sort-th') → data-sort
+  const th={getAttribute:k=>k==='data-sort'?'output_tokens':null};
+  const ev={target:{closest:sel=>sel==='.perf-sort-th'?th:null}};
+  for(const fn of a.element('perfRequestsWrap').handlers.click||[]) await fn(ev);
+  await tick();
+  const reqUrls=()=>a.calls.filter(u=>u.pathname==='/api/perf/requests');
+  let q=reqUrls().at(-1).searchParams;
+  assert.equal(q.get('sort'),'output_tokens');
+  assert.equal(q.get('order'),'desc');
+  assert.equal(a.LM.perf._state.requests[0].output_tokens,700,'排序点击后首行应为最大输出');
+  // 自动刷新（loadRequestsLoaded 原位窗口重载）必须携带排序——旧实现丢
+  // sort/order → 窗口重载把用户排序冲掉（回到 start_ts desc）
+  await a.LM.perf.refreshAuto();
+  await tick();
+  q=reqUrls().at(-1).searchParams;
+  assert.equal(q.get('sort'),'output_tokens','窗口重载必须携带用户排序');
+  assert.equal(q.get('order'),'desc');
+  assert.equal(a.LM.perf._state.requests[0].output_tokens,700,'自动刷新不得冲掉用户排序');
+  assert.equal(a.LM.perf._state.requests.length,200,'首屏窗口仍为一页 limit');
+});
+
+test('issue1: window reload beyond the server cap must chunk, not silently drop rows',async()=>{
+  const a=mount('perf');
+  // 5400 条数据集（覆写 stub：cap 5000 + 回显 limit）
+  const big=Array.from({length:5400},(_,i)=>({request_id:'b'+i,start_ts:1700000000-i*60,finish:'stop',output_tokens:i+1,profile_id:1,duration_s:2}));
+  const realGet=a.LM.api.get.bind(a.LM.api);
+  a.LM.api.get=async(path)=>{
+    const u=new URL(path,'http://localhost');
+    if(u.pathname==='/api/perf/requests'){
+      a.calls.push(u);
+      const from=Math.max(0,Number(u.searchParams.get('offset'))||0);
+      const n=Math.max(1,Math.min(Number(u.searchParams.get('limit'))||500,5000));
+      return {total:big.length,limit:n,offset:from,requests:big.slice(from,from+n)};
+    }
+    return realGet(path);
+  };
+  a.LM.perf.show();
+  await tick();
+  const st=a.LM.perf._state;
+  // 模拟已加载 5200 条（26 页 × 200），聚焦窗口重载行为
+  st.requests=big.slice(0,5200); st.offset=5200; st.total=5400;
+  await a.LM.perf.refreshAuto();
+  await tick();
+  assert.equal(st.requests.length,5200,'窗口重载必须拿回全部已加载 5200 行（超 cap 5000 分块）');
+  assert.equal(st.offset,5200,'offset==requests.length 不变量在重载后必须成立');
+  assert.equal(new Set(st.requests.map(r=>r.request_id)).size,5200,'分块之间不得重复');
+  assert.equal(st.requests[0].request_id,'b0');
+  assert.equal(st.requests[5199].request_id,'b5199','旧 bug：b5000..b5199 被夹掉（单请求 limit=5200→5000）而 offset 仍 5200 → 下一页跳过 200 条');
+  // 加载更多必须从 b5200 继续而不是跳过
+  await a.change('perfMoreBtn','','click');
+  await tick();
+  assert.equal(st.requests.length,5400,'加载更多从 offset 5200 继续');
+  assert.equal(new Set(st.requests.map(r=>r.request_id)).size,5400,'全量平铺：不重不漏');
+});
+
+test('issue1: continuous insertion must not duplicate or skip rows across pages',async()=>{
+  const a=mount('perf');
+  a.LM.perf.show();
+  await tick();
+  const st=a.LM.perf._state;
+  assert.equal(st.requests.length,200,'首屏 = 一页');
+  // 50 条新请求头部插入（start_ts 更新 → 默认排序下全体后移 50 位）
+  for(let i=0;i<50;i++) a.items.unshift({request_id:'n'+i,start_ts:1700000100+i*60,finish:'stop',output_tokens:900+i,profile_id:1,duration_s:2});
+  await a.change('perfMoreBtn','','click');
+  await tick();
+  const ids=st.requests.map(r=>r.request_id);
+  assert.equal(new Set(ids).size,ids.length,'插入漂移不得产生重复行（追加时按 request_id 去重）');
+  assert.equal(st.offset,ids.length,'offset==requests.length 不变量在漂移后保持');
+  assert.equal(ids[0],'r0','第 1 页头部不变');
+  assert.equal(ids[ids.length-1],'r349','第 2 页 = 服务端 slice(200,400) = r150..r349；重叠 r150..r199 去重后净增 150');
+  // 下一轮自动刷新窗口重载必须把 50 条新行纳入窗口
+  await a.LM.perf.refreshAuto();
+  await tick();
+  const ids2=st.requests.map(r=>r.request_id);
+  assert.equal(ids2[0],'n49','窗口重载必须露出最新插入行');
+  for(let i=0;i<50;i++) assert.ok(ids2.includes('n'+i),'新行 n'+i+' 必须进入窗口');
+  assert.equal(new Set(ids2).size,ids2.length,'窗口重载同样去重');
+  assert.equal(st.offset,ids2.length,'窗口重载后 offset 重建为已加载行数');
 });
 
 test('reversed date range starts at midnight on the earlier day',async()=>{

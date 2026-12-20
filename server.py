@@ -2479,6 +2479,8 @@ def build_app(
         finish: str | None = None,
         instance_id: str | None = None,
         reuse: str | None = None,
+        sort: str | None = None,
+        order: str | None = None,
     ) -> Response:
         """
         1.4.0 §5：请求级性能历史 CSV 导出（UTF-8 with BOM，Excel 直接打开）。
@@ -2502,10 +2504,16 @@ def build_app(
         if server_id is None:
             rows, names = [], {}
         else:
+            # 1.6.0 问题1：CSV 导出遵循与 JSON 端点相同的排序白名单（非法
+            # 值静默回退 start_ts desc）——前端导出按钮携带用户当前排序
+            _sort_cols = {"start_ts", "prompt_tokens", "output_tokens",
+                          "decode_tok_s", "first_token_s", "finish"}
+            sort_col = sort if sort in _sort_cols else "start_ts"
+            sort_order = "asc" if order == "asc" else "desc"
             rows = db.get_perf_requests(
                 server_id, start, end, 50000, 0, pid,
                 finish=finish or None, instance_id=instance_id or None,
-                reuse=reuse or None)
+                reuse=reuse or None, sort=sort_col, order=sort_order)
             # 配置档案 id -> 名称（导出里带上人类可读名，未知档案留空）
             names = {}
             try:
