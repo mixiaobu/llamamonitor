@@ -630,7 +630,7 @@
         if (s.is_processing) {
           var seq = 0;
           if (s.n_prompt_tokens != null) seq += s.n_prompt_tokens;
-          if (s.next_token && s.next_token.n_decoded != null) seq += s.next_token.n_decoded;
+          if (s.n_decoded != null) seq += s.n_decoded; // §12-⑤：后端规范化顶层字段（顶层/next_token 对象/数组统一解析）
           if (maxSeq == null || seq > maxSeq) maxSeq = seq;
         }
       }

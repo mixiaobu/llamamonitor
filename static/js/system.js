@@ -684,7 +684,7 @@
     if (!s.is_processing) return '<td class="slot-ctx na" data-label="上下文">--</td>';
     var seq = 0;
     if (s.n_prompt_tokens != null) seq += s.n_prompt_tokens;
-    if (s.next_token && s.next_token.n_decoded != null) seq += s.next_token.n_decoded;
+    if (s.n_decoded != null) seq += s.n_decoded; // §12-⑤：后端规范化顶层字段
     var ctx = s.n_ctx;
     if (ctx == null) return '<td class="slot-ctx" data-label="上下文">' + F.formatTokenCount(seq) + '</td>';
     var pct = Math.min(100, seq / ctx * 100);
@@ -750,8 +750,8 @@
         cell("Prompt 总量", active && s.n_prompt_tokens != null ? F.formatTokenCount(s.n_prompt_tokens) : F.NA) +
         cell("新处理 Prompt", active && s.n_prompt_tokens_processed != null ? F.formatTokenCount(s.n_prompt_tokens_processed) : F.NA) +
         cell("缓存复用 Prompt", active && s.n_prompt_tokens_cache != null ? F.formatTokenCount(s.n_prompt_tokens_cache) : F.NA) +
-        cell("已生成 Token", active && s.next_token && s.next_token.n_decoded != null ? F.formatTokenCount(s.next_token.n_decoded) : F.NA) +
-        cell("剩余生成预算", active && s.next_token && s.next_token.n_remain != null && s.next_token.n_remain >= 0 ? F.formatTokenCount(s.next_token.n_remain) : F.NA) +
+        cell("已生成 Token", active && s.n_decoded != null ? F.formatTokenCount(s.n_decoded) : F.NA) + // §12-⑤：规范化顶层字段
+        cell("剩余生成预算", active && s.n_remain != null && s.n_remain >= 0 ? F.formatTokenCount(s.n_remain) : F.NA) +
         '<td data-label="MTP">' + (mtpOn ? "已启用" : "未启用") + '</td>' +
         '<td class="num" data-label="详情">' + detailBtn + '</td></tr>';
       if (active) {

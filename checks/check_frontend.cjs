@@ -896,3 +896,24 @@ test('acceptance3: wiring — eventsSeq guard + range-independent loaders unchan
   assert.ok(src.includes('"/api/perf/configs"'), 'loadConfigs 无范围参数');
   assert.ok(src.includes('/api/strata/hardware-trend?minutes=1440'), 'loadHardware 固定 24h 无范围参数');
 });
+
+test('acceptance12-5: Slot 字段规范化接线——前端统一读顶层字段', () => {
+  const app = fs.readFileSync('static/js/app.js', 'utf8');
+  const sys = fs.readFileSync('static/js/system.js', 'utf8');
+  assert.ok(!app.includes('s.next_token.n_decoded'),
+    'app.js 不得再读嵌套 next_token.n_decoded（§12-⑤ 统一顶层）');
+  assert.ok(!sys.includes('s.next_token.n_decoded'),
+    'system.js 不得再读嵌套 next_token.n_decoded');
+  assert.ok(app.includes('if (s.n_decoded != null) seq += s.n_decoded;'),
+    'app.js renderCurrentSequence 必须读规范化顶层 n_decoded');
+  assert.ok(sys.includes('if (s.n_decoded != null) seq += s.n_decoded;'),
+    'system.js _slotContextCell 必须读规范化顶层 n_decoded');
+  assert.ok(sys.includes('active && s.n_decoded != null ? F.formatTokenCount(s.n_decoded)'),
+    'system.js 已生成 Token 单元格必须读规范化顶层字段');
+  assert.ok(sys.includes('active && s.n_remain != null && s.n_remain >= 0'),
+    'system.js 剩余生成预算单元格必须读规范化顶层 n_remain');
+  const srv = fs.readFileSync('server.py', 'utf8');
+  assert.ok(srv.includes('def _slot_field('), 'server.py 必须导出 _slot_field 纯函数');
+  assert.ok(srv.includes('entry["n_decoded"] = _slot_field(s, "n_decoded")'),
+    '/api/llama/slots 载荷必须保证顶层规范化字段');
+});

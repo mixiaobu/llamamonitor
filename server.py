@@ -310,6 +310,32 @@ def _model_summary_public(runtime, request: Request) -> dict | None:
     }
 
 
+def _slot_next_token_objs(s: dict) -> list:
+    """next_token 兼容形态 → 候选对象列表（§12-⑤）：对象=[obj]；
+    数组=全部 dict 元素（部分构建为数组）；其余=[]。"""
+    nt = s.get("next_token")
+    if isinstance(nt, dict):
+        return [nt]
+    if isinstance(nt, list):
+        return [i for i in nt if isinstance(i, dict)]
+    return []
+
+
+def _slot_field(s: dict, name: str):
+    """Slot 数值字段规范化（§12-⑤）：顶层优先（=0 是合法值——decode 未
+    开始，与 collector._update_slot_tps 顶层优先语义一致）；缺失/null/
+    非数字（bool/str）回退 next_token 候选对象（数组形态扫描到带该字段
+    的首个 dict 元素）；全都缺失 → None（前端 --，不伪造 0）。"""
+    v = s.get(name)
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return v
+    for obj in _slot_next_token_objs(s):
+        v = obj.get(name)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return v
+    return None
+
+
 def _slots_public(runtime) -> list[dict]:
     """Slot 摘要（/api/status 用；完整白名单字段见 /api/llama/slots）。"""
     out = []
@@ -321,6 +347,8 @@ def _slots_public(runtime) -> list[dict]:
             "n_prompt_tokens": s.get("n_prompt_tokens"),
             "n_prompt_tokens_cache": s.get("n_prompt_tokens_cache"),
             "n_prompt_tokens_processed": s.get("n_prompt_tokens_processed"),
+            # §12-⑤：规范化顶层 n_decoded（顶层/next_token 对象/数组统一解析）
+            "n_decoded": _slot_field(s, "n_decoded"),
             "next_token": s.get("next_token"),
         })
     return out
@@ -2139,6 +2167,11 @@ def build_app(
         slots = []
         for s in runtime.slots:
             entry = dict(s)
+            # §12-⑤：载荷保证顶层规范化字段——前端统一读 s.n_decoded/
+            # s.n_remain，不再关心构建差异（顶层/next_token 对象/数组）。
+            # 缺失 → None（前端 --，不伪造 0）。
+            entry["n_decoded"] = _slot_field(s, "n_decoded")
+            entry["n_remain"] = _slot_field(s, "n_remain")
             n_prompt = s.get("n_prompt_tokens")
             n_cache = s.get("n_prompt_tokens_cache")
             entry["cache_reuse_percent"] = (
@@ -3746,9 +3779,11 @@ def build_app(
             total_slots = (model_info or {}).get("total_slots")
             if len(active) == 1:
                 s = active[0]
-                np_ = s.get("n_prompt_tokens")
-                nd = s.get("n_decoded")
-                limit = s.get("n_ctx")
+                # §12-⑤：统一规范化解析（顶层/next_token 对象/数组）——
+                # 嵌套构建不再因 n_decoded 缺失而落入仅 busy
+                np_ = _slot_field(s, "n_prompt_tokens")
+                nd = _slot_field(s, "n_decoded")
+                limit = _slot_field(s, "n_ctx")
                 if np_ is not None and nd is not None and limit:
                     current_context = {
                         "display": "usage", "used": np_ + nd, "limit": limit,
