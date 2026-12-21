@@ -677,3 +677,106 @@ Python 3.13.14（.venv-final）**，2026-12-18；原审计环境为 Linux。
   Linux 侧失败主张在本机无法复现（无 Linux 环境），标记「待 Linux CI
   复核」。
 
+---
+
+## 最终工程验收轮（2026-12-21 · 任务书十一节 · 基线 c218448）
+
+### 正确性修复（①–④，全部红→绿闭环）
+
+- **① SQLite 恢复**（9cf3ddb）：recover_database 保留 PRAGMA user_version
+  （旧版 dst 恒 0 → Database 重开重跑 v1→v11 全链，monitor_events 种子
+  9→18 翻倍已复现修复）；sqlite_sequence 取 max(src,dst) + DELETE-then-INSERT
+  单行保证（OR REPLACE 在无主键表插出第二行的坑已钉扎）；mkstemp 独占临时
+  文件；os.link 硬链接不覆盖提交（replace_fallback 兜底）。测试 21→30
+  （RED 6F+1E → GREEN 30 OK）。真实损坏库 repaired.db：18 表 4 抢救
+  （gpu_samples +40528/-320 等），integrity bad=0；E2E 离线→恢复→断连 9/9。
+- **② 历史页深分页**（3dfc6d3）：_histSoftLimit 不再 Math.min(cap,n) 截断
+  （220→200/120→100 回缩根因）；_histFetchChunks 分块 cursor 重拉（代次
+  失效/失败 ok=false/hasMore 如实）；soft=分块重拉、append=单页续拉、
+  reset=首页。check_frontend +4（RED 5F → 50/50）；新
+  tests/test_history_pagination.py 3 用例（1200 行 gaps 6 页/连续插入
+  50 行/350 行 events 4 页；半开区间边界竞态已规避）3/3×2 稳定。
+- **③ 分析页竞态**（2017af2）：loadEvents 补 eventsSeq 代次守卫（then/catch
+  双路）——7d→30d 逆序响应不再覆盖配置时间线/基线。loadConfigs/
+  loadHardware 与范围无关（接线测试钉住）。+3 用例（RED 3F → 53/53）。
+- **④ 吞吐缺口抖动**（0435bb1）：_cadence_analysis 双信号 OR（run≥3 相同
+  + 局部周期容差 |delta−居中±5 中位| ≤ max(1s,25%)）——5000×2s+25×
+  [9,10,11,10] 假缺口 100→0；data_gaps 已知中断记录优先（known_gaps
+  overlay，llama/application 源，双路径 _spans_known_gap）；coverage 钳
+  min(桶数, 所选窗口)。RED gaps 2F+2E / minutes 1F（6≠5）→ GREEN 20+10 OK。
+
+### 性能专项（⑤ · poll_audit2.py + 诊断端点 dfa2f2d）
+
+- 新增 /api/_diag/dbprobe（六查询计时+PRAGMA）与 /api/_diag/looplag
+  （事件循环滞后监视环）。
+- 4 轮（round1/2/3@8917 固定副本 + real8912）verdict 全 PASS：
+  heap_delta 1.347/1.367/1.339/1.331 MB（预热后 100 次切页零泄漏；
+  rc_final 的 11.1MB = 首访初始化效应，无预热实测 15.4MB）；
+  canvas/dom/wired/jsListeners/netIv Δ≈0；cpu_avg 11.3–14.2%；
+  sql_probe 全亚毫秒~低毫秒；minimize probe p50 7–9ms 无尖峰。
+- **P95 94→1621ms 之谜**：~1.7s 偶发 loop 阻塞三类触发源——启动首轮
+  （strata-telemetry 1.791s/strata-hot 1.750s，一次性）、5 分钟 COLD
+  回填（requests=all 拉取 500 条，1.33s，设计内）、Strata 状态翻转
+  （1.6–1.8s，环境抖动）；real8912 复现 1703ms ≈ rc_final 1621ms →
+  非 RC 回归，是阻塞恰落 30s 窗口。稳态 35s 实验 over200 +0 → 稳态无
+  可重复退化。PASS 阈值未动。
+
+### 桌面实机（⑥ · pywebview/WebView2 真实桌面应用）
+
+- A 窗口/托盘/菜单/退出：全 PASS（截图 acceptance\step01-09*.png）；
+  B/B2 单实例：Mutex 唤醒+自退 ✓；C 断网恢复：离线→缺口→恢复 ✓；
+  D 睡眠模拟：NtSuspendProcess 15s → monotonic 16s>6s 记录 → 恢复 ✓
+  （真实系统休眠未实机——进程级挂起等效，标注）；E DPI：100/125/150%
+  文字清晰无拉伸（PMv2 重光栅化，1:1 裁片验证）、布局自适应、还原
+  DPI/页面/质量干净（怪癖：窗口几何不回基线——WM_DPICHANGED 建议矩形
+  直接应用）；F 端口冲突：1.5s 预检 + 明确报错 + _fatal_dialog ✓；
+  G 开机启动：Run 键写入/删除/还原 ✓（EXE frozen 模式）；多显示器：
+  4 屏实测，竖屏副屏自动移动单列布局、1000×650 最小窗三列完整
+  （mm_*.png PrintWindow 捕获）；退出后端口释放/托盘移除/线程退出/
+  DB 关闭 ✓（shutdown 日志链）。
+
+### 升级兼容 + 打包（⑦⑧ · 隔离用户目录 + worktree）
+
+- 升级矩阵（LOCALAPPDATA 覆盖隔离，全部不触碰真实用户数据）：
+  1.5.0→1.6.0 覆盖升级数据无损（12 项 diff 全可解释：48h 保留清理
+  −57/−37/−38、今日 token +494K、seq 单调无回绕、uv 11→11 无迁移重跑）；
+  重复升级 ✓；中断安装（3s kill→重跑 exit 0→healthy）✓；恢复备份
+  （文件替换：80539→80004 回滚备份点）✓；降级保护（user_version=12 →
+  db=incompatible/schema=readonly_compat/只读）✓；写锁（EXCLUSIVE 8s →
+  poll 周期 8.08s 等待 → 恢复 healthy）✓；中文+空格路径 ✓；卸载保留
+  用户数据（install_150 清零、upgrade_user 5 项全存活）✓；便携版
+  1.5.0→1.6.0 覆盖（数据延续 344064B、schema 11）✓；更新检查
+  UP_TO_DATE 优雅（GitHub 可达、1.6.0>线上 1.5.0）✓。
+- 构建（worktree wt_160 @ dfa2f2d，version.py 临时 1.6.0 不提交；
+  无签名私钥隔离子进程环境；--unsigned-development-build
+  --require-installer --skip-tests；3 分钟）：
+  - release\LlamaMonitor-1.6.0-win-x64.zip 30,866,123 B
+    sha256=bf4af3d6c1cd1f0d1f4c5dbad2eef1c28098be44361d563e8c3ca096fadb9726
+  - release\LlamaMonitor-Setup-1.6.0-win-x64.exe 24,564,936 B
+    sha256=05a024736d9d9a5c76d9ba812d9ce3b989d76c7111a7ae5b96a82f0d65620eeb
+  - validate_release：唯一缺项 release-manifest.sig（无签名开发构建预期；
+    正式签名验证另行记录，不降低正式更新器要求）。
+  - 静态完整性：zip 318 条目、19 static、index.html+6 CSS+双 exe ✓。
+- GitHub Actions：62 runs，最近 #62（v1.5.0 Release）success；main
+  推送不触发（release.yml 按发布分支/tag 触发，与既往一致）。
+- GitHub 无 v1.5.1 tag（核实）→ [1.5.1] 变更并入 [1.6.0]。
+
+### 最终回归（⑩ · 最终代码树 f916fb0）
+
+- unittest discover -v：**Ran 1185 tests, OK (skipped=1), 938.570s**
+  （= 基线 1168 + ①9 + ②3 + ④5；reg_final.log 全量逐条）。
+- check_backend 8/8 OK；check_frontend 53/53；verify_intervals PASS
+  （N=1/N=3）；ui_audit（8912）page-fails 0 / console-errors 0；
+  node --check ×5 = 0。
+
+### 九页 UI（⑨）
+
+- shot_final_ui.py（CDP Edge + setDeviceMetricsOverride）：
+  artifacts\ui-160-final-ui\ 36 镜（9 页 × 1366×768/1920×1080 ×
+  深/浅）横向溢出 0、body 字号 14px 统一 + 2 张概览吞吐 5/60 分钟
+  动态镜；WebView2 真实渲染证据 = §⑥ dpi_test\*.png。
+
+### 提交链
+
+c218448（基线）→ 9cf3ddb（①）→ 3dfc6d3（②）→ 2017af2（③）→
+0435bb1（④）→ dfa2f2d（⑤诊断）→ f916fb0（⑩文档，HEAD，已推送）
