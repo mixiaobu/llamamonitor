@@ -901,3 +901,127 @@ METRICS §13 + CHANGELOG 用户节）
   （_live_test/reg_sec12_final.log）。
 - 提交链：c218448（基线）→ 291a971（①②）→ f7e41f9（③④⑤⑥）→
   45168d1（测试同步）→（本提交：docs）。
+
+## 独立复核第二轮（2026-12-21 · 任务书 goal-432c488d · 七节 · 基线 2168d86）
+
+第二次外部独立复核，七节（①②③④⑤⑥⑦），冻结其他功能/页面布局、不扩大
+需求。
+
+### ① P0 账本匹配与结算重设计（请求级入账）
+
+全历史 FIFO debit 把今天的缓存修正错扣到昨天的请求（复现场景 B：第一天
++4096 被错改为 1024、第二天新计算 4096/逻辑 7680/复用率 42.86%）。重设计：
+
+- Strata /metrics requests[] 提供可靠请求证据（id/time/finish/prompt_total/
+  reused/output_tokens/prompt_read）。requests 键存在=能力开：daily 输入/缓存
+  复用/输出改按请求入账（strata_booked_requests v13 去重表，request_key=
+  {epoch}:{id|time hash}，INSERT OR IGNORE 幂等），按 local_date(request.time)
+  日/时桶（跨午夜归开始日）。
+- delta 路径仅留 drafts/seconds（能力开）；能力关（旧 Strata/llama/无 requests
+  键）→ 完全走 delta 路径（向后兼容）。
+- 账本职责收窄为 live 行修正：正增量仍登记借方（携带原始时间桶 + live_row_id），
+  迟到修正 FIFO 消费借方并落回原始桶；超额挂贷方；300s 结算窗口
+  （SETTLE_WINDOW），过期借/贷方退出（贷方入 unattributed——它们从未进入任何
+  日期桶，恰是 unattr 语义；借方已入账勿补）。
+- epoch 切换静默结算（unattributed 不再 += Σ|amount|——正常完成输入不再当
+  无法归属）；_recon_seen（内存有界 dict）进程内去重，重置不清。
+- 新测试 test_strata_request_booking（10 用例：场景 A/B/72h 隔离/开始时间归桶/
+  幂等/缺字段/cancel+disconnect/重置水位/epoch 静默/借方过期/按来源）验证每一
+  天/每小时/每个来源/总区间。
+
+### ② P0 reset_statistics 旧账本污染
+
+reset_statistics 未清 strata_recon_pending（复现：重置后再采集概览 prompt=
+-2048/复用率 300%）。修复：同事务清 pending + booked + state LIKE
+'strata:recon:%'，写 strata:recon:reset_at 水位线；保留原始 Counter baseline
+（历史累计不重计）。_apply_recon 不再为原始日行不存在创建负数行（corrections_
+daily 开关）。test_reset_statistics_r2（真实 ASGI 复现）+ test_data_management
+（reset_at 水位断言）。
+
+### ③ P1 账本无限增长 + 每轮全量扫描
+
+get_recon_pending 每轮全量 SELECT（复现中位：1000 行 1.4ms/10000 行 14ms/
+50000 行 137.7ms）。修复：每轮惰性清理过期条目（expires_at<=now）+ booked
+记录 48h 保留（_prune_booked）。实测：50000 pending（49000 过期）全扫 44.7ms
+→ get_recon_pending 首 call（清理+查询）141.6ms 返回 1000、稳态单轮 3.5ms——
+pending 受结算窗口界定，不随历史请求数线性增长。test_strata_ledger_perf_r2
+（1 万/5 万/10 万有界 + 过期清理 + 保留期，P95<50ms）。schema v12→v13 迁移
+（v12 测试库兼容：expires_at 回填=created_at+300，禁静默改同版本结构）。
+
+### ④ P1 对账后实时缓存/吞吐不同步
+
+复现：输入 4096/prompt_tps=4096 → 缓存修正 3072 → live 行 prompt_delta=1024
+但 prompt_tps 仍 4096；get_live_samples(hours=None) 修正前建缓存 → 修正后
+DB=1024 缓存=4096。修复：
+
+- _apply_recon 收集 cache_updates（修正行 id）→ 事务提交后
+  _sync_live_cache_after_recon 就地更新（_live_all_cache 定向，回滚不执行——
+  不提前污染）。
+- live_samples 新增 prompt_tps_source 列（engine/delta）：引擎实时上报 TPS 不
+  被修正误改，修正轮仅重算 delta 行（(4096−3072)/1.0s=1024）。
+- _throughput_window_avg 只计「增量>0 且秒数>0」匹配样本（复现：seconds=0 仍
+  进分子致 Prompt 5120/Decode 532 应 1024/32 → 正确）。
+
+test_strata_recon_r2（correction 只改 live/engine 行不动/缓存同步/回滚不污染/
+窗口平均 guard）。
+
+### ⑤ P1 上下文显示剩余问题
+
+复现：1048575/1048576 文本 99.99% ✓ 但概览 barWidth=100.0%、性能页 --ctx-pct=
+100.00%（文本 floor vs 进度条 toFixed 不一致）。修复：
+
+- formatters.js 新增 ctxPctFloor（数值 floor 到 2 位，仅 used>=limit 返回 100）；
+  formatCtxPct/barWidth/--ctx-pct 共用此截断（根因：1048575/1048576=99.9999% →
+  floor 99.99，toFixed(1)=100.0/toFixed(2)=100.00）。
+- _slotMaxSeq：Prompt/Decoded 同缺→跳过（禁 0/1M·0%）；缺其一→已知部分求和
+  （partial 标注）；活跃但全缺→unknown（区别于空闲）；保留同 Slot 分母 +
+  85/95 阈值。
+- renderCurrentSequence 六态：空闲/未知/真实 0/部分/正常/满载；有效→上限缺失/
+  无效（n_ctx<=0）清除上轮进度条/Tooltip/颜色/剩余。
+- _ovContextView barWidth=pctText（floor 统一）；_slotContextCell 同缺→NA、
+  n_ctx<=0→仅 seq；Slot 表 formatCtxPct + n_ctx>0（禁 0/0）。
+
+check_frontend 新增 4 测试（ctxPctFloor 边界/_slotMaxSeq 六态/renderCurrentSequence
+连续渲染验证 textContent/title/style.width/--ctx-pct/hidden/颜色 class/
+_ovContextView barWidth）→ 66/66。
+
+### ⑥ 发布目录事故
+
+根 release/ 被误构建覆盖（1.5.0 产物写根目录而非 worktree），1.1.2 两元数据
+字段为近似重建（published_at/application_schema）。GitHub v1.1.2 Release（id
+397545812，tag v1.1.2，5 资产）仍在。处理：
+
+- 本地 manifest（512B）为重建产物（sig 4f1f6253 孤儿化——manifest 被覆盖但
+  sig 未随之，InvalidSignature）；候选重建（GH meta+本地 sha / 无 signing_key_id）
+  验签均失败 → 原始本地 manifest 不可恢复。
+- 决定 → Option C：从 GitHub 全量恢复 1.1.2 全部 5 文件（唯一自洽态：sig 有效
+  key-2026-09 + 校验和匹配 + manifest==files）。下载核对（manifest cb7cda5/542B、
+  sig 772af0f、SHA256SUMS 065b49b、ZIP e731c6e5/31402806、EXE 8b2ac8cc/24700809）。
+- 旧本地 hash 存档：ZIP 8db343cd…、Setup EXE c794bd42…。
+- validate_release.py 1.1.2：§1-§5 全过；仅 §6/§7 报 Setup EXE PE ProductVersion
+  1.5.0（期望 1.1.2）——定位：version.py@v1.1.2 tag="1.1.2" 正确、portable EXE
+  （ZIP 内）PE=1.1.2 正确、唯 Setup EXE（Inno Setup installer）PE=1.5.0——GitHub
+  release installer 盖章异常，恢复继承而非引入。
+- 教训：内部构建显式确认 worktree/版本/cwd/产物目录（禁再写根目录）。
+
+### ⑦ 最终验收
+
+- 全量回归（pwsh-169f4facc3744b80，_live_test\reg_round2b.log）：Ran 1274 tests
+  exit=0 全过（基线 1248+26 新）。
+- 前端检查：node --test 66/66；node --check formatters/app/system OK。
+- 独立验收（测试全覆盖）：72h 隔离（test_strata_request_booking）/重置
+  （test_reset_statistics_r2+test_data_management）/回滚（test_strata_recon_r2+
+  ledger write_failure）/缓存一致（test_strata_recon_r2 cache_sync）/10 万模拟
+  （test_strata_ledger_perf_r2）/上下文连续渲染（check_frontend §5）/v11→当前
+  升级+重复升级+旧版只读（test_schema_v13+test_db_recovery）。
+- 9 回归失败修复：版本类（test_database_health:223 元组/test_migration:63+:238
+  计数/test_db_recovery×4 → v13/v14）+ reset 类（test_data_management:394
+  reset_at）+ 入账类（test_fake_servers:100/test_provider_switch:147 → 能力关
+  strip requests 钉 delta 口径）+ node:922（保留 _slotMaxSeq n_decoded 惯用法）。
+- 约束：不打 tag/不发布/version.py 1.5.0/无正式私钥/不改正式用户库/不干预
+  9091/不清理无关文件/不改远程 Release；提交推送 origin/main。
+
+### 提交链
+
+（基线 2168d86）→ 3f81db3（①②③④⑦ 后端+测试）→ 11c7353（⑤ 前端）→
+（本提交：docs）。
