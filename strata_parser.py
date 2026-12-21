@@ -418,8 +418,9 @@ def normalize_totals_sample(
     new_prompt_d = None
     if prompt_total_d is not None and reused_d is not None:
         # 约束保证 reused <= prompt_tokens（累计），delta 层面 new_prompt 可能为
-        # 极小负值（同一轮内 reused 增量略大于 prompt 增量——统计延迟），
-        # 允许保留负值进 live 展示，但**每日累加**时按 max(0, ...) 由调用方处理
+        # 负值（字段分批更新——输入先/缓存先——统计延迟）。§12-③：live 展示与
+        # 每日累加均保留原始负值（负值=正当的跨轮会计修正；旧版每日累加的
+        # max(0,·) 丢弃修正导致重复累计，见 test_strata_token_reconciliation.py）
         new_prompt_d = prompt_total_d - reused_d
 
     logical_d = None

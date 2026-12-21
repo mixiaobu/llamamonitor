@@ -2395,8 +2395,15 @@ class StrataCollector:
         }
 
         daily_increments = {
-            # 每日累加：new_prompt 允许轮内小负值（统计延迟），按 0 下限保护
-            "prompt_tokens": int(max(0, new_prompt or 0)),
+            # 每日累加：new_prompt 原始累加（含负修正）——§12-③ 跨轮计数对账：
+            # 字段分批更新（输入先/缓存先）时 Δprompt−Δreused 出现负值，旧版
+            # max(0,·) 丢弃修正 → 重复累计（场景 B：prompt 4096+cached 3072+
+            # output 512 → 逻辑 7680，应 4608）。原始累加后 telescoping 成立：
+            # Σ(Δprompt−Δreused)=Δprompt_total−Δreused_total，同起点终点在
+            # 上报顺序/采集频率不同下终态一致（1024/3072/512，
+            # tests/test_strata_token_reconciliation.py 钉扎）。cached/output
+            # 保留 0 下限（epoch 内计数器单调，仅安全网）。
+            "prompt_tokens": int(new_prompt or 0),
             "cached_tokens": int(max(0, reused or 0)),
             "output_tokens": int(max(0, output or 0)),
             "draft_tokens": int(max(0, drafts or 0)),
