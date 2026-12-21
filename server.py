@@ -1137,6 +1137,31 @@ def build_app(
         scheduler_registry.register_oneshot(
             "collector-supervisor", "collector", app.state.collector_task)
 
+        # 1.6.0 验收⑤：事件循环滞后监视——每轮 sleep(0.1) 实测流逝时间，
+        # 差值 = 该窗口内 loop 被阻塞的毫秒数（同步计算/GC/子进程都会现形）；
+        # 环形缓冲保留最近 600 样本（≈60s），经 /api/_diag/looplag 暴露。
+        app.state.looplag = {"max_ms": 0.0, "over_50ms": 0, "over_200ms": 0,
+                             "samples": 0, "last": []}
+
+        async def _looplag_monitor() -> None:
+            st = app.state.looplag
+            while True:
+                t0 = time.perf_counter()
+                await asyncio.sleep(0.1)
+                lag = (time.perf_counter() - t0 - 0.1) * 1000
+                st["samples"] += 1
+                if lag > st["max_ms"]:
+                    st["max_ms"] = round(lag, 1)
+                if lag > 50:
+                    st["over_50ms"] += 1
+                if lag > 200:
+                    st["over_200ms"] += 1
+                st["last"].append((round(time.time(), 2), round(lag, 1)))
+                if len(st["last"]) > 600:
+                    del st["last"][:len(st["last"]) - 600]
+
+        app.state.looplag_task = asyncio.create_task(_looplag_monitor())
+
         # 1.1：System 采集任务（独立循环，每 poll_interval_seconds 一轮；故障隔离）
         # 1.5.0 阶段三：裸 while+sleep 转 DeadlineScheduler + 注册表
         # （deadline 锚定/single-flight/overrun 诊断；异常由注册表双保险
@@ -1337,6 +1362,12 @@ def build_app(
             await app.state.collector_task
         except asyncio.CancelledError:
             pass
+        if getattr(app.state, "looplag_task", None) is not None:
+            app.state.looplag_task.cancel()
+            try:
+                await app.state.looplag_task
+            except asyncio.CancelledError:
+                pass
         if gpu_task is not None:
             gpu_task.cancel()
             try:
@@ -3421,6 +3452,56 @@ def build_app(
             "corrupt": "abnormal",
             "unavailable": "abnormal",
         }.get(db.health, "normal")
+
+    @app.get("/api/_diag/looplag")
+    async def api_looplag() -> dict:
+        """1.6.0 验收⑤：事件循环滞后诊断——监视窗口内最大滞后/超阈计数/
+        最近 600 样本环（timestamp, lag_ms）。内部端点，前端不消费。"""
+        return getattr(app.state, "looplag",
+                       {"error": "monitor not started", "last": []})
+
+    @app.get("/api/_diag/dbprobe")
+    async def api_dbprobe() -> dict:
+        """1.6.0 验收⑤：按需 SQLite 诊断探针——代表查询计时 + PRAGMA 快照。
+
+        内部诊断端点（下划线前缀）：前端不消费，供性能复测使用。
+        查询同步执行于事件循环（正是要测的口径：同步计算阻塞 loop），
+        计时含 Python→SQLite 完整往返；锁等待见 PRAGMA busy_timeout 与
+        服务端日志「database is locked」。
+        """
+        from time import perf_counter
+        conn = db._connect()
+        now = time.time()
+
+        def _q(sql, params=()):
+            t0 = perf_counter()
+            rows = conn.execute(sql, params).fetchall()
+            return {"ms": round((perf_counter() - t0) * 1000, 3),
+                    "rows": len(rows)}
+
+        queries = {
+            "count_live": _q("SELECT COUNT(*) FROM live_samples"),
+            "live_window_1h": _q(
+                "SELECT timestamp FROM live_samples WHERE timestamp >= ? "
+                "ORDER BY timestamp", (now - 3600,)),
+            "perf_page100": _q(
+                "SELECT * FROM perf_requests ORDER BY id DESC LIMIT 100"),
+            "events_page100": _q(
+                "SELECT * FROM monitor_events ORDER BY timestamp DESC, id DESC LIMIT 100"),
+            "gaps_recent100": _q(
+                "SELECT * FROM data_gaps ORDER BY start_timestamp DESC LIMIT 100"),
+            "daily_recent30": _q(
+                "SELECT * FROM daily_usage ORDER BY date DESC LIMIT 30"),
+        }
+        pragma = {}
+        for p in ("page_size", "page_count", "freelist_count",
+                  "journal_mode", "busy_timeout"):
+            try:
+                pragma[p] = conn.execute("PRAGMA " + p).fetchone()[0]
+            except Exception:
+                pragma[p] = None
+        return {"queries": queries, "pragma": pragma,
+                "note": "synchronous query timing includes Python round-trip"}
 
     @app.get("/api/health")
     async def api_health() -> dict:
