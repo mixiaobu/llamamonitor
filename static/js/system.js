@@ -687,8 +687,10 @@
     if (s.n_decoded != null) seq += s.n_decoded; // §12-⑤：后端规范化顶层字段
     var ctx = s.n_ctx;
     if (ctx == null) return '<td class="slot-ctx" data-label="上下文">' + F.formatTokenCount(seq) + '</td>';
-    var pct = Math.min(100, seq / ctx * 100);
-    var cls = "slot-ctx" + (pct >= 95 ? " crit" : (pct >= 85 ? " warn" : ""));
+    // §12-⑥：pct/warn/crit 统一 formatters 纯函数（单一阈值来源）
+    var pct = F.ctxPercent(seq, ctx);
+    var lvl = F.ctxLevel(pct);
+    var cls = "slot-ctx" + (lvl === "crit" ? " crit" : (lvl === "warn" ? " warn" : ""));
     return '<td class="' + cls + '" data-label="上下文">' +
       F.formatTokenCount(seq) + ' / ' + F.formatTokenCount(ctx) +
       '<span class="slot-ctx-pct"> · ' + F.formatPercent(pct) + '</span></td>';

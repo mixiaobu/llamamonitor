@@ -940,3 +940,36 @@ test('acceptance12-1: Token 单位统一 1024 进位——formatTokenCount 对�
   assert.equal(fmt.formatTokenCount(-1536), '-1.5K');
   assert.equal(fmt.formatTokenCountFull(8324129), '8,324,129');
 });
+
+test('acceptance12-6: 上下文百分比与预警级别统一纯函数', () => {
+  const vm = require('node:vm');
+  const win = {};
+  win.window = win;
+  vm.runInNewContext(fs.readFileSync('static/js/formatters.js', 'utf8'), win);
+  const fmt = win.LM.fmt;
+  // 百分比：全整数除法、上限 100、非法 → NA
+  assert.equal(fmt.ctxPercent(32768, 1048576), 3.125);
+  assert.equal(fmt.ctxPercent(0, 1048576), 0, '真实 0 → 0（不是 --）');
+  assert.equal(fmt.ctxPercent(1048576, 1048576), 100);
+  assert.equal(fmt.ctxPercent(2000000, 1048576), 100, '超上限钳 100');
+  assert.equal(fmt.ctxPercent(100, 0), '--');
+  assert.equal(fmt.ctxPercent(100, null), '--');
+  assert.equal(fmt.ctxPercent(null, 100), '--');
+  // 级别：≥95 crit / ≥85 warn / 其余 ok——阈值边界钉扎
+  assert.equal(fmt.ctxLevel(84.99), 'ok');
+  assert.equal(fmt.ctxLevel(85), 'warn');
+  assert.equal(fmt.ctxLevel(94.99), 'warn');
+  assert.equal(fmt.ctxLevel(95), 'crit');
+  assert.equal(fmt.ctxLevel('--'), 'ok', 'NA 不标色');
+  // 接线：概览与 Slot 表都用统一纯函数，无内联残留
+  const app = fs.readFileSync('static/js/app.js', 'utf8');
+  const sys = fs.readFileSync('static/js/system.js', 'utf8');
+  assert.ok(app.includes('F.ctxPercent(maxSeq, ctxMax)'),
+    'app.js 概览必须用 ctxPercent');
+  assert.ok(sys.includes('F.ctxPercent(seq, ctx)'),
+    'system.js Slot 表必须用 ctxPercent');
+  assert.ok(!app.includes('Math.min(100, maxSeq / ctxMax'),
+    'app.js 不得保留内联 pct 计算');
+  assert.ok(!sys.includes('Math.min(100, seq / ctx'),
+    'system.js 不得保留内联 pct 计算');
+});

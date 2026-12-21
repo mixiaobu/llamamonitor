@@ -49,6 +49,24 @@
     return Math.round(Number(v)).toLocaleString("en-US");
   }
 
+  /** 上下文占用百分比（§12-⑥ 统一计算源）：used/limit×100，上限 100；
+   *  limit 缺失/≤0 或 used 缺失 → NA。全整数除法——32768/1048576 =
+   *  3.125；显示位数由调用方决定（formatPercent）。 */
+  function ctxPercent(used, limit) {
+    if (isBad(used) || isBad(limit)) return NA;
+    var l = Number(limit);
+    if (l <= 0) return NA;
+    return Math.min(100, (Number(used) / l) * 100);
+  }
+
+  /** 上下文预警级别（§12-⑥ 统一阈值）：≥95 crit / ≥85 warn / 其余 ok；
+   *  NA → ok（不标色）。概览进度条与性能页 Slot 表共用。 */
+  function ctxLevel(pct) {
+    if (isBad(pct)) return "ok";
+    var p = Number(pct);
+    return p >= 95 ? "crit" : (p >= 85 ? "warn" : "ok");
+  }
+
   /** 字节：B / KB / MB / GB（1024） */
   function formatBytes(n) {
     if (isBad(n)) return NA;
@@ -198,6 +216,8 @@
     isBad: isBad,
     formatTokenCount: formatTokenCount,
     formatTokenCountFull: formatTokenCountFull,
+    ctxPercent: ctxPercent,
+    ctxLevel: ctxLevel,
     formatBytes: formatBytes,
     formatMemory: formatMemory,
     formatVramMb: formatVramMb,

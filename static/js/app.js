@@ -644,11 +644,13 @@
     }
     el.textContent = F.formatTokenCount(maxSeq);
     if (bar && ctxMax) {
-      var pct = Math.min(100, maxSeq / ctxMax * 100);
+      // §12-⑥：pct/warn/crit 统一 formatters 纯函数（单一阈值来源）
+      var pct = F.ctxPercent(maxSeq, ctxMax);
+      var lvl = F.ctxLevel(pct);
       bar.hidden = false;
       bar.style.setProperty("--ctx-pct", pct.toFixed(2) + "%");
-      bar.classList.toggle("warn", pct >= 85);
-      bar.classList.toggle("crit", pct >= 95);
+      bar.classList.toggle("warn", lvl === "warn");
+      bar.classList.toggle("crit", lvl === "crit");
       if (hint) hint.textContent = F.formatTokenCount(maxSeq) + " / " + F.formatTokenCount(ctxMax) +
         " · " + F.formatPercent(pct);
     } else if (hint) {
