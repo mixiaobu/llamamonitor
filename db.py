@@ -1640,6 +1640,25 @@ class Database:
             "SELECT value FROM state WHERE metric_name = 'strata:recon:reset_at'"
         ).fetchone()
         reset_at = float(_rr[0]) if _rr is not None else None
+        # §12-R3 节七：持久化覆盖水位（按服务）——水位之前开始的请求已覆盖；
+        # booked 行会被 48h 保留清理，水位持久防旧请求重启后再现重入账
+        # （节七 49h 重放）。reset 清 state LIKE 'strata:recon:%' 同步清水位。
+        _wmk = f"strata:recon:coverage_watermark:{provider}:{server_id}"
+        _wr = conn.execute(
+            "SELECT value FROM state WHERE metric_name = ?", (_wmk,)).fetchone()
+        _wm = float(_wr[0]) if _wr is not None else None
+        # §12-R3 节二：升级惰性播种——旧版已按 delta 入账历史请求（perf_requests
+        # 有记录）而覆盖水位未建；播 _wm=MAX(start_ts) 防升级后首次采集把旧请求
+        # 重新归属（4608→9216 双记）。_persist_valid_sample 先于 _persist_perf——
+        # 此刻本轮请求尚未进 perf_requests，MAX 不会被本轮抬高；仅在水位未建且
+        # 未重置时触发（新装 perf_requests 空 → MAX=NULL 不播种）。
+        if _wm is None and reset_at is None:
+            _pr = conn.execute(
+                "SELECT MAX(start_ts) FROM perf_requests WHERE server_id = ?",
+                (server_id,)).fetchone()
+            if _pr is not None and _pr[0] is not None:
+                _wm = float(_pr[0])
+        _max_start: float | None = None
         unbookable = 0
         sum_pr = sum_rc = sum_ot = 0
         # §12-R3 修正上限基准：在请求归属入账**之前**读 daily_date 行——此时它
@@ -1691,6 +1710,9 @@ class Database:
             # §12-R3 节三：重置前开始的请求不重入账（持久化水位，跨进程恢复）
             if reset_at is not None and float(start_ts) < reset_at:
                 continue
+            # §12-R3 节七：已被覆盖水位（booked 行可能被保留期清理，防重入账）
+            if _wm is not None and float(start_ts) <= _wm:
+                continue
             cur = conn.execute(
                 "INSERT OR IGNORE INTO strata_booked_requests"
                 "(request_key, provider, server_id, start_ts, prompt_total,"
@@ -1719,7 +1741,17 @@ class Database:
                 " output_tokens = output_tokens + excluded.output_tokens",
                 (bdate, provider, server_id, pr, rc, ot))
             sum_pr += pr; sum_rc += rc; sum_ot += ot
+            _st = float(start_ts)
+            if _max_start is None or _st > _max_start:
+                _max_start = _st
             newly_booked_keys.append(key)           # §12-R3 节六：提交后才标 seen
+        # §12-R3 节七：推进覆盖水位（newly 入账的最大 start_ts，持久化——booked
+        # 行被 48h 保留清理后，水位防旧请求重启后再现重入账）。
+        if _max_start is not None and (_wm is None or _max_start > _wm):
+            conn.execute(
+                "INSERT INTO state(metric_name, value) VALUES(?, ?)"
+                " ON CONFLICT(metric_name) DO UPDATE SET value = excluded.value",
+                (_wmk, float(_max_start)))
         # §12-R3 节五：delta 余额修正——delta 已由 daily_increments 全额入
         # daily_date；把 newly 归属请求的 Σ 从 daily_date 回拨（净：daily_date
         # += D−ΣR 未归属、开始日 += ΣR 已归属，总量恒 = D——迟到请求只调整
