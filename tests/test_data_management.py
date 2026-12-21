@@ -391,6 +391,10 @@ class DataManagementTests(unittest.TestCase):
             self.assertEqual(self._read_db("SELECT COUNT(*) FROM daily_usage")[0][0], 0)
             self.assertEqual(self._read_db("SELECT COUNT(*) FROM live_samples")[0][0], 0)
             state_after = client.portal.call(db.get_state)
+            # §12-R2 ②：reset 额外写入 strata:recon:reset_at 水位线（新增键，
+            # 非 baseline 改动）——baseline 键须原样保留
+            reset_at = state_after.pop("strata:recon:reset_at", None)
+            self.assertIsNotNone(reset_at, "reset 须写入 reset_at 水位线")
             self.assertEqual(state_before, state_after)
         finally:
             client.__exit__(None, None, None)

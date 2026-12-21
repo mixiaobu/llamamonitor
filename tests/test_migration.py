@@ -60,7 +60,7 @@ class FreshDatabaseTests(unittest.TestCase):
             d = Database(Path(td) / "fresh.db", wal=False)
             try:
                 self.assertEqual(d.get_schema_version(), CURRENT_SCHEMA_VERSION)
-                self.assertEqual(d.get_schema_version(), 12)  # §12 复核轮：v12（strata_recon_pending 对账账本）
+                self.assertEqual(d.get_schema_version(), 13)  # §12-R2：v13（strata_booked_requests 请求级入账）
                 tables = {
                     r[0]
                     for r in d._connect().execute(
@@ -84,6 +84,10 @@ class FreshDatabaseTests(unittest.TestCase):
                     "perf_config_profiles", "perf_requests",
                     # v11（1.4.2）配置事件时间线
                     "perf_config_events",
+                    # v12（§12 复核轮一）Strata 跨轮对账账本
+                    "strata_recon_pending",
+                    # v13（§12-R2）请求级入账去重表
+                    "strata_booked_requests",
                 ):
                     self.assertIn(expected, tables)
                 # v7 来源表关键列
@@ -230,11 +234,11 @@ class LegacyMigrationTests(unittest.TestCase):
             try:
                 self.assertEqual(d2.get_schema_version(), CURRENT_SCHEMA_VERSION)
                 # no-op：不再插入额外 migration 事件
-                # （v0 -> 当前：2->3/3->4/4->5/5->6/6->7/7->8/8->9/9->10/10->11 共 9 条；1->2 不记事件）
+                # （v2 -> v13：2->3/3->4/…/11->12/12->13 共 11 条；1->2 不记事件）
                 self.assertEqual(
                     d2._connect().execute(
                         "SELECT COUNT(*) FROM monitor_events WHERE event_type='migration'"
-                    ).fetchone()[0], 10,
+                    ).fetchone()[0], 11,
                 )
                 self.assertEqual(_snapshot(p), before)
             finally:

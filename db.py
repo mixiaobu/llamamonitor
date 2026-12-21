@@ -100,7 +100,7 @@ DB_HEALTH_PROTECTIVE = (DB_HEALTH_CORRUPT, DB_HEALTH_UNAVAILABLE, DB_HEALTH_INCO
 # v9 = 1.3.7（data_gaps 完全重复行清理）
 # v10 = 1.4.0（perf_config_profiles 配置指纹档案 + perf_requests 请求级长期历史）
 # 版本机制见 _connect/_migrate
-CURRENT_SCHEMA_VERSION = 12
+CURRENT_SCHEMA_VERSION = 13
 
 # live_samples 默认保留时长：48 小时（实际值来自配置 collector.live_retention_hours）
 LIVE_SAMPLE_RETENTION_SECONDS = 48 * 3600
@@ -129,11 +129,21 @@ LIVE_SAMPLE_COLUMNS = (
     "requests_deferred",
     "context_max",
     "mtp_accept_rate",
+    "prompt_tps_source",      # §12-R2 ④：engine/delta（TEXT——_live_col_value 直通；缺失 NULL）
     "kv_cache_usage_ratio",   # v2 新增（gauge 0~1；服务器无该指标时 NULL）
     "busy_slots",             # v2 新增（gauge；服务器无该指标时 NULL）
     "prompt_seconds",         # v6 新增（本轮 prompt_seconds delta；窗口加权平均用）
     "predicted_seconds",      # v6 新增（本轮 predicted_seconds delta；窗口加权平均用）
 )
+
+
+def _live_col_value(col: str, value):
+    """live_samples 列值转换：prompt_tps_source 为 TEXT（原样直通/NULL），
+    其余数值列经 _num。§12-R2 ④。"""
+    if col == "prompt_tps_source":
+        return value if (value is None or isinstance(value, str)) else _num(value)
+    return _num(value)
+
 
 # daily_usage 的可累加列（date 为主键）
 _DAILY_COLUMNS = (
@@ -710,6 +720,62 @@ def _migrate_v11_to_v12(conn: sqlite3.Connection) -> None:
         logger.warning("写入 migration 事件失败（不影响迁移本身）", exc_info=True)
 
 
+# §12-R2 ③：账本结算窗口（秒）——借方/贷方挂起超过此窗口未被匹配即过期退出
+# （get_recon_pending 惰性清理）。修正只在此窗口内冲减 live 行。
+_SETTLE_WINDOW_SECONDS = 300.0
+# §12-R2 ③：strata_booked_requests 保留期（秒）——超出即由 _prune_booked 清理
+# （有界账本；与 live_samples 保留期一致）。
+_BOOKED_RETENTION_SECONDS = 48 * 3600.0
+
+
+def _migrate_v12_to_v13(conn: sqlite3.Connection) -> None:
+    """
+    v12 -> v13（§12 复核轮二）：Strata 请求级入账 + 有界账本。
+    - strata_booked_requests：完成请求入账表（request_key 去重 + 来源 + 开始
+      时间 + 终值），按请求开始时间归桶入账 daily_usage/by_source。
+    - strata_recon_pending 增列 expires_at（结算窗口；旧行回填 created_at+300）。
+    - live_samples 增列 prompt_tps_source（engine/delta；修正只重算 delta 派生）。
+    不删除、不重建任何既有表/数据。
+    """
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS strata_booked_requests (
+            request_key TEXT PRIMARY KEY,
+            provider TEXT NOT NULL,
+            server_id TEXT NOT NULL,
+            start_ts REAL NOT NULL,
+            prompt_total INTEGER,
+            reused INTEGER,
+            output INTEGER,
+            finish TEXT,
+            booked_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_strata_booked_src
+            ON strata_booked_requests (provider, server_id, booked_at);
+        """
+    )
+    cols = {r[1] for r in conn.execute(
+        "PRAGMA table_info(strata_recon_pending)").fetchall()}
+    if "expires_at" not in cols:
+        conn.execute("ALTER TABLE strata_recon_pending ADD COLUMN expires_at REAL")
+    # 回填（独立于加列——旧 SQLite 无法 DROP 列时已存在列亦覆盖 NULL 行）
+    conn.execute(
+        "UPDATE strata_recon_pending SET expires_at = created_at + ?"
+        " WHERE expires_at IS NULL", (_SETTLE_WINDOW_SECONDS,))
+    lcols = {r[1] for r in conn.execute(
+        "PRAGMA table_info(live_samples)").fetchall()}
+    if "prompt_tps_source" not in lcols:
+        conn.execute("ALTER TABLE live_samples ADD COLUMN prompt_tps_source TEXT")
+    try:
+        conn.execute(
+            "INSERT INTO monitor_events(timestamp, event_type, severity, source, details_json) "
+            "VALUES(?, 'migration', 'info', 'database', ?)",
+            (int(time.time()), _json_dumps({"from": 12, "to": 13})),
+        )
+    except Exception:
+        logger.warning("写入 migration 事件失败（不影响迁移本身）", exc_info=True)
+
+
 def _migrate_v8_to_v9(conn: sqlite3.Connection) -> None:
     """
     v8 -> v9（1.3.7 S6）：清理 data_gaps 历史重复行。
@@ -756,6 +822,7 @@ _MIGRATIONS: dict[int, object] = {
     9: _migrate_v9_to_v10,
     10: _migrate_v10_to_v11,
     11: _migrate_v11_to_v12,
+    12: _migrate_v12_to_v13,
 }
 
 
@@ -872,7 +939,12 @@ class Database:
                 self._pre_existing_bytes = os.path.getsize(self.path)
             except OSError:
                 self._pre_existing_bytes = 0
-            conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_MS / 1000.0)
+            # §12-R2：check_same_thread=False——生产单事件循环线程（见上方写锁
+            # 注释，写由 _write_lock 串行化），但 TestClient 的 ASGI 跑在独立
+            # 线程，会复用主线程创建的缓存连接（如 reset_statistics），需放开
+            # 线程亲和；sqlite 序列化模式 + WAL 下并发读安全。
+            conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_MS / 1000.0,
+                                   check_same_thread=False)
             conn.row_factory = sqlite3.Row
             # Phase 11：busy_timeout 显式设置（connect 的 timeout 参数已覆盖，
             # 这里再设一次 PRAGMA 使意图明确；短暂锁等待 5s 而非立即失败，但不无限重试）
@@ -896,7 +968,8 @@ class Database:
                 # 可含空格/中文/特殊字符，裸 file:C:/... 遇到空格/引号等会解析失败
                 # 或被误解，导致降级保护路径本身打不开库）。
                 uri = _readonly_file_uri(self.path)
-                conn = sqlite3.connect(uri, uri=True, timeout=BUSY_TIMEOUT_MS / 1000.0)
+                conn = sqlite3.connect(uri, uri=True, timeout=BUSY_TIMEOUT_MS / 1000.0,
+                                       check_same_thread=False)
                 conn.row_factory = sqlite3.Row
                 conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS};")
                 self._health = DB_HEALTH_INCOMPATIBLE
@@ -1418,25 +1491,66 @@ class Database:
 
     # ---------- 写入（单事务） ----------
 
-    def get_recon_pending(self, provider: str, server_id: str) -> list[dict]:
-        """§12 复核轮一：该来源的待对账账本条目（按 id FIFO）。"""
+    def get_recon_pending(self, provider: str, server_id: str,
+                          now: float | None = None) -> list[dict]:
+        """§12-R2 ③：该来源的待对账账本条目（按 id FIFO）。
+
+        now 非 None → 先惰性清理过期条目（expires_at <= now）再查询——账本
+        有界，过期借/贷方退出不再参与匹配（不得被数天后的无关修正冲减）。
+        """
         conn = self._connect()
+        if now is not None:
+            expired = conn.execute(
+                "SELECT amount FROM strata_recon_pending"
+                " WHERE provider = ? AND server_id = ?"
+                " AND expires_at IS NOT NULL AND expires_at <= ?",
+                (provider, server_id, float(now))).fetchall()
+            if expired:
+                conn.execute(
+                    "DELETE FROM strata_recon_pending"
+                    " WHERE provider = ? AND server_id = ?"
+                    " AND expires_at IS NOT NULL AND expires_at <= ?",
+                    (provider, server_id, float(now)))
+                # §12-R2 守恒：被清退的贷方（从未匹配到借方的负额）没有进入
+                # 任何日期桶——恰是 unattributed 的语义；被清退的借方已入账
+                # daily（勿补）。缺了这一步，Σdaily=ΣS+Σunattr−Σcredits 会被
+                # Σ|被清退贷方| 撕开缺口（随机化守恒测试 seed_7/42 实证）。
+                purged_credit = sum(abs(float(r["amount"])) for r in expired
+                                    if float(r["amount"]) < 0)
+                if purged_credit > 0:
+                    ukey = f"strata:recon:unattributed:{server_id}"
+                    conn.execute(
+                        "INSERT INTO state(metric_name, value) VALUES(?, ?)"
+                        " ON CONFLICT(metric_name) DO UPDATE"
+                        " SET value = value + excluded.value",
+                        (ukey, purged_credit))
         rows = conn.execute(
             "SELECT id, side, bucket_date, bucket_hour, live_row_id, amount"
             " FROM strata_recon_pending WHERE provider = ? AND server_id = ?"
             " ORDER BY id", (provider, server_id)).fetchall()
         return [dict(r) for r in rows]
 
-    def _apply_recon(self, conn, recon: dict, live_row_id, now: float) -> None:
-        """§12 复核轮一：在 apply_sample 事务内执行账本操作（同成败——回滚安全）。
+    def _apply_recon(self, conn, recon: dict, live_row_id, now: float,
+                     cache_updates: list | None = None) -> None:
+        """§12-R2：在 apply_sample 事务内执行账本操作（同成败——回滚安全）。
 
         recon = {"consume": [(pending_id, new_amount)],
                  "corrections": [(bucket_date, live_row_id, provider,
                                   server_id, take)],
-                 "append": [{"amount", "bucket_date", "bucket_hour",
-                             "provider", "server_id"}],
-                 "flush_source": (provider, server_id)}
+                 "append": [{"side", "amount", "bucket_date", "bucket_hour",
+                             "live_row_id", "provider", "server_id",
+                             "expires_at"}],
+                 "flush_source": (provider, server_id),
+                 "corrections_daily": bool}
+        - corrections_daily=True（能力关，delta 路径）：修正同改 daily/by_source
+          （轮一行为）；False（能力开，请求级入账）：修正只改 live 行——日期行
+          由请求入账覆盖，不再被修正重建（§12-R2 ①）。
+        - 修正重算 live 行 prompt_tps：仅 prompt_tps_source='delta' 且
+          prompt_seconds>0 的行按净额重算（engine 行不动，§12-R2 ④）。
+        - append.expires_at：结算窗口（默认 now+_SETTLE_WINDOW_SECONDS）。
+        - cache_updates：收集 (live_row_id, neg) 供提交后缓存同步（回滚不执行）。
         """
+        corrections_daily = bool(recon.get("corrections_daily", True))
         for pid, new_amount in recon.get("consume") or []:
             if abs(float(new_amount)) < 1e-9:
                 conn.execute(
@@ -1448,45 +1562,177 @@ class Database:
         for (bucket_date, orig_row_id, provider, server_id,
              take) in recon.get("corrections") or []:
             neg = -abs(float(take))
+            # live 行：prompt_delta += neg；delta 派生 tps 按净额重算（engine 行
+            # 与无秒数行不动——§12-R2 ④）
             conn.execute(
-                "UPDATE live_samples SET prompt_delta = COALESCE(prompt_delta, 0) + ?"
-                " WHERE id = ?", (neg, orig_row_id))
-            cur = conn.execute(
-                "UPDATE daily_usage SET prompt_tokens = prompt_tokens + ?"
-                " WHERE date = ?", (neg, bucket_date))
-            if cur.rowcount == 0:
-                # 病态：原始日行已被清理——补一行只含本修正（Σ 不变量保持；
-                # 其余列 DEFAULT 0）
-                conn.execute(
-                    "INSERT INTO daily_usage(date, prompt_tokens) VALUES(?, ?)"
-                    " ON CONFLICT(date) DO UPDATE SET"
-                    " prompt_tokens = prompt_tokens + excluded.prompt_tokens",
-                    (bucket_date, neg))
-            cur_src = conn.execute(
-                "UPDATE daily_usage_by_source SET prompt_tokens = prompt_tokens + ?"
-                " WHERE date = ? AND provider = ? AND server_id = ?",
-                (neg, bucket_date, provider, server_id))
-            if cur_src.rowcount == 0:
-                conn.execute(
-                    "INSERT INTO daily_usage_by_source"
-                    "(date, provider, server_id, prompt_tokens) VALUES(?, ?, ?, ?)"
-                    " ON CONFLICT(date, provider, server_id) DO UPDATE SET"
-                    " prompt_tokens = prompt_tokens + excluded.prompt_tokens",
-                    (bucket_date, provider, server_id, neg))
+                "UPDATE live_samples SET prompt_delta = COALESCE(prompt_delta, 0) + ?,"
+                " prompt_tps = CASE"
+                " WHEN prompt_tps_source = 'delta' AND prompt_seconds IS NOT NULL"
+                "      AND prompt_seconds > 0"
+                " THEN (COALESCE(prompt_delta, 0) + ?) / prompt_seconds"
+                " ELSE prompt_tps END"
+                " WHERE id = ?", (neg, neg, orig_row_id))
+            if cache_updates is not None:
+                cache_updates.append((orig_row_id, neg))
+            if corrections_daily:
+                cur = conn.execute(
+                    "UPDATE daily_usage SET prompt_tokens = prompt_tokens + ?"
+                    " WHERE date = ?", (neg, bucket_date))
+                if cur.rowcount == 0:
+                    # 病态：原始日行已被清理——补一行只含本修正（Σ 不变量保持；
+                    # 其余列 DEFAULT 0）
+                    conn.execute(
+                        "INSERT INTO daily_usage(date, prompt_tokens) VALUES(?, ?)"
+                        " ON CONFLICT(date) DO UPDATE SET"
+                        " prompt_tokens = prompt_tokens + excluded.prompt_tokens",
+                        (bucket_date, neg))
+                cur_src = conn.execute(
+                    "UPDATE daily_usage_by_source SET prompt_tokens = prompt_tokens + ?"
+                    " WHERE date = ? AND provider = ? AND server_id = ?",
+                    (neg, bucket_date, provider, server_id))
+                if cur_src.rowcount == 0:
+                    conn.execute(
+                        "INSERT INTO daily_usage_by_source"
+                        "(date, provider, server_id, prompt_tokens) VALUES(?, ?, ?, ?)"
+                        " ON CONFLICT(date, provider, server_id) DO UPDATE SET"
+                        " prompt_tokens = prompt_tokens + excluded.prompt_tokens",
+                        (bucket_date, provider, server_id, neg))
         for a in recon.get("append") or []:
+            expires = a.get("expires_at")
             conn.execute(
                 "INSERT INTO strata_recon_pending(side, bucket_date, bucket_hour,"
-                " live_row_id, provider, server_id, amount, created_at)"
-                " VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                " live_row_id, provider, server_id, amount, created_at, expires_at)"
+                " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (a.get("side", "debit"), a.get("bucket_date"),
                  a.get("bucket_hour"), a.get("live_row_id", live_row_id),
                  a["provider"], a["server_id"], float(a["amount"]),
-                 float(now)))
+                 float(now),
+                 float(expires) if expires is not None
+                 else now + _SETTLE_WINDOW_SECONDS))
         flush = recon.get("flush_source")
         if flush:
             conn.execute(
                 "DELETE FROM strata_recon_pending WHERE provider = ? AND server_id = ?",
                 (flush[0], flush[1]))
+
+    def _book_requests(self, conn, request_records: list, epoch,
+                       source, now: float) -> None:
+        """§12-R2 ①：请求级入账（在 apply_sample 事务内，回滚安全）。
+
+        每个完成请求按**请求开始时间**归桶入账 daily_usage/by_source；
+        strata_booked_requests 去重（request_key={epoch}:{id}）+ 进程内
+        _recon_seen（reset_statistics 不清——重置前开始的请求不重入账）。
+        缺关键字段的请求不入账，计入 unbookable 状态计数。
+        """
+        if source is not None:
+            provider, server_id = source[0], str(source[1])
+        else:
+            provider, server_id = "strata", "unknown"
+        seen = getattr(self, "_recon_seen", None)
+        if seen is None:
+            seen = self._recon_seen = {}
+        unbookable = 0
+        for rec in request_records:
+            if not isinstance(rec, dict):
+                continue
+            rid = rec.get("id")
+            if rid is None:
+                # §12-R2：无 id → 请求开始时间作身份（旧捕获格式；同一请求
+                # time 稳定，键仍唯一——任务书 "id|time hash"）
+                _t = rec.get("time")
+                if _t is not None:
+                    rid = f"t:{float(_t)!r}"
+            if rid is None:
+                unbookable += 1
+                continue
+            key = f"{epoch}:{rid}"
+            if key in seen:
+                continue
+            if len(seen) >= 500:                    # 有界（FIFO 淘汰最旧）
+                for _old in list(seen)[:50]:
+                    seen.pop(_old, None)
+            seen[key] = True
+            prompt_total = rec.get("prompt_total")
+            if prompt_total is None:
+                prompt_total = rec.get("prompt_tokens")
+            reused = rec.get("reused")
+            output = rec.get("output_tokens")
+            start_ts = rec.get("time")
+            finish = rec.get("finish")
+            prompt_read = rec.get("prompt_read")
+            if prompt_read is None and prompt_total is not None \
+                    and reused is not None:
+                prompt_read = prompt_total - reused
+            if (prompt_total is None or reused is None or output is None
+                    or start_ts is None):
+                unbookable += 1                     # 缺字段不可入账（计数不猜值）
+                continue
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO strata_booked_requests"
+                "(request_key, provider, server_id, start_ts, prompt_total,"
+                " reused, output, finish, booked_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (key, provider, server_id, float(start_ts),
+                 int(prompt_total), int(reused), int(output),
+                 finish if isinstance(finish, str) else None, float(now)))
+            if cur.rowcount == 0:
+                continue                            # 跨进程重启已入账——不重复累加
+            bdate = local_date(float(start_ts))
+            pr, rc, ot = int(prompt_read), int(reused), int(output)
+            conn.execute(
+                "INSERT INTO daily_usage(date, prompt_tokens, cached_tokens,"
+                " output_tokens) VALUES(?, ?, ?, ?)"
+                " ON CONFLICT(date) DO UPDATE SET"
+                " prompt_tokens = prompt_tokens + excluded.prompt_tokens,"
+                " cached_tokens = cached_tokens + excluded.cached_tokens,"
+                " output_tokens = output_tokens + excluded.output_tokens",
+                (bdate, pr, rc, ot))
+            conn.execute(
+                "INSERT INTO daily_usage_by_source(date, provider, server_id,"
+                " prompt_tokens, cached_tokens, output_tokens) VALUES(?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(date, provider, server_id) DO UPDATE SET"
+                " prompt_tokens = prompt_tokens + excluded.prompt_tokens,"
+                " cached_tokens = cached_tokens + excluded.cached_tokens,"
+                " output_tokens = output_tokens + excluded.output_tokens",
+                (bdate, provider, server_id, pr, rc, ot))
+        if unbookable:
+            ukey = f"strata:recon:unbookable_requests:{provider}:{server_id}"
+            conn.execute(
+                "INSERT INTO state(metric_name, value) VALUES(?, ?)"
+                " ON CONFLICT(metric_name) DO UPDATE SET value = value + excluded.value",
+                (ukey, float(unbookable)))
+
+    def _prune_booked(self, now: float, conn=None) -> None:
+        """§12-R2 ③：清理超出保留期的已入账请求（有界账本）。"""
+        if conn is None:
+            conn = self._connect()
+            conn.execute(
+                "DELETE FROM strata_booked_requests WHERE booked_at < ?",
+                (now - _BOOKED_RETENTION_SECONDS,))
+            conn.commit()
+            return
+        conn.execute(
+            "DELETE FROM strata_booked_requests WHERE booked_at < ?",
+            (now - _BOOKED_RETENTION_SECONDS,))
+
+    def _sync_live_cache_after_recon(self, cache_updates: list) -> None:
+        """§12-R2 ④：对账修正提交后原地更新 live 缓存行（回滚不执行——缓存不污染）。
+        缓存行即 get_live_samples(hours=None) 返回的同一 dict 对象（SELECT * 物化）。"""
+        if not cache_updates or self._live_all_cache is None:
+            return
+        by_id = {r["id"]: r for r in self._live_all_cache
+                 if r.get("id") is not None}
+        for (row_id, neg) in cache_updates:
+            row = by_id.get(row_id)
+            if row is None:
+                continue
+            new_delta = (row.get("prompt_delta") or 0) + neg
+            row["prompt_delta"] = new_delta
+            if row.get("prompt_tps_source") == "delta":
+                psec = row.get("prompt_seconds")
+                if psec is not None and psec > 0:
+                    row["prompt_tps"] = new_delta / psec
+                else:
+                    row["prompt_tps"] = None
 
     def apply_sample(
         self,
@@ -1498,6 +1744,8 @@ class Database:
         position_increments: dict | None = None,
         source: tuple | None = None,
         recon: dict | None = None,
+        request_records: list | None = None,
+        epoch: float | None = None,
     ) -> None:
         """
         持久化一次成功采集。整个方法在一个事务内完成，异常时整体回滚。
@@ -1514,6 +1762,10 @@ class Database:
           要么都写要么都不写）。
         - recon: §12 复核轮一——对账账本操作（consume/corrections/append/
           flush_source），与本事务同执行（回滚安全）；见 _apply_recon。
+        - request_records: §12-R2 ①——完成请求列表（None=能力关，走 delta 路径；
+          []/非空=请求级入账）。按请求开始时间归桶入 daily/by_source，
+          strata_booked_requests 去重 + _recon_seen 进程内去重。
+        - epoch: totals.since（request_key 成分，按累计周期去重）。
         """
         conn = self._connect()
         now = time.time() if now is None else now
@@ -1521,9 +1773,13 @@ class Database:
         # D7：本轮是否执行了保留清理（_do 内记录，事务成功后生效门控/裁剪缓存）
         live_prune_deleted = 0
         live_pruned_at: float | None = None
+        # §12-R2 ④：对账修正产生的缓存更新（_do 内收集，提交后原地应用——回滚
+        # 不污染缓存）；重试重跑 _do 时先 clear 防重复收集
+        recon_cache_updates: list = []
 
         def _do() -> None:
             nonlocal live_prune_deleted, live_pruned_at
+            recon_cache_updates.clear()  # 重试重跑 _do——防重复收集（§12-R2）
             with conn:  # 事务上下文：全部成功才提交，任一异常整体回滚
                 # 1) 更新 state（最后一次 Counter）
                 for name, value in state_values.items():
@@ -1577,11 +1833,19 @@ class Database:
                     + ") VALUES("
                     + ", ".join(["?"] * (len(LIVE_SAMPLE_COLUMNS) + 1))
                     + ")",
-                    [live_row["timestamp"]] + [_num(live_row.get(col)) for col in LIVE_SAMPLE_COLUMNS],
+                    [live_row["timestamp"]] + [_live_col_value(col, live_row.get(col)) for col in LIVE_SAMPLE_COLUMNS],
                 )
                 # 3b) §12 复核轮一：对账账本（与本事务同成败——回滚安全）
                 if recon:
-                    self._apply_recon(conn, recon, _cur_live.lastrowid, now)
+                    self._apply_recon(conn, recon, _cur_live.lastrowid, now,
+                                      recon_cache_updates)
+                # 3c) §12-R2 ①：请求级入账（请求证据优先；去重 + 按开始时间归桶）
+                if request_records is not None:
+                    self._book_requests(conn, request_records, epoch, source, now)
+                # 3d) §12-R2 ③：有界账本——清理过期已入账请求（时间门控）
+                if now >= getattr(self, "_book_prune_at", 0.0):
+                    self._prune_booked(now, conn)
+                    self._book_prune_at = now + _PRUNE_MIN_INTERVAL_SECONDS
                 # 4) 清理超过保留时长的 live_samples（时长来自配置；1.5.0 D7：
                 #    时间门控——至多每 _PRUNE_MIN_INTERVAL_SECONDS 一遍范围 DELETE，
                 #    旧实现每 2s 写入都跑）
@@ -1609,6 +1873,10 @@ class Database:
         # 下一轮从旧 baseline 重新计算完整 delta（不会丢、不会双计）
         with self._write_lock:
             self._tx_with_retry(_do, what="apply_sample")
+        # §12-R2 ④：对账修正已提交 → 原地更新 live 缓存行（回滚路径不达此处——
+        # 缓存不污染）
+        if recon_cache_updates:
+            self._sync_live_cache_after_recon(recon_cache_updates)
         # 1.5.0 D5：不再整体失效缓存——新行由下一次 hours=None 读取按 rowid 水位
         # 增量追加（见 get_live_samples）
         if live_pruned_at is not None:
@@ -2263,9 +2531,14 @@ class Database:
         daily_usage + live_samples + gpu_samples + gpu_daily + mtp_position_daily
         + data_gaps（已知监控缺口——历史页"最近缺口"的数据源，用户重置后
         期望历史页干净；0.16.12 起随重置一并清除）。
+        §12-R2 ②：同事务清 Strata 对账账本（strata_recon_pending +
+        strata_booked_requests）+ strata:recon:% 状态键（孤儿修正/不可入账
+        计数/旧水位线），并写重置水位线 'strata:recon:reset_at'——重置前开始
+        的请求不再入账（_recon_seen 进程内去重保留，不随重置清空）。
 
-        **保留 state 表（当前 Counter baseline 不动，含 per-position MTP baseline）**：
-        重置后 Collector 继续从上次保存的 Counter 值计算增量，旧 Token 不会被重新计入。
+        **保留 state 表中的 Counter baseline（strata:<sid>:totals.* 等不动，
+        含 per-position MTP baseline）**：重置后 Collector 继续从上次保存的
+        Counter 值计算增量，旧 Token 不会被重新计入。
         **保留 monitor_events（应用/数据库生命周期审计日志，非用量历史）**。
         GPU 数据不是累计 Counter，重置后直接从 0 开始新的 GPU daily。
         返回各表删除行数字典。
@@ -2286,6 +2559,17 @@ class Database:
                     if table == "daily_usage_by_source" and not _table_columns(conn, table):
                         continue  # 旧库（v<7）无此表
                     out[key] = conn.execute(f"DELETE FROM {table}").rowcount
+                # §12-R2 ②：Strata 对账账本 + recon 状态键（保留 Counter baseline）
+                out["recon_pending_deleted"] = conn.execute(
+                    "DELETE FROM strata_recon_pending").rowcount
+                out["booked_requests_deleted"] = conn.execute(
+                    "DELETE FROM strata_booked_requests").rowcount
+                conn.execute(
+                    "DELETE FROM state WHERE metric_name LIKE 'strata:recon:%'")
+                conn.execute(
+                    "INSERT INTO state(metric_name, value) VALUES(?, ?)"
+                    " ON CONFLICT(metric_name) DO UPDATE SET value = excluded.value",
+                    ("strata:recon:reset_at", time.time()))
         self._invalidate_live_cache()
         return out
 

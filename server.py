@@ -540,13 +540,15 @@ def _throughput_window_avg(samples: list[dict]) -> dict:
     for s in samples or []:
         dt = s.get("prompt_delta")
         ds = s.get("prompt_seconds")
-        if dt is not None and dt > 0 and ds is not None:
+        # §12 复核轮二④：seconds>0 才计入（seconds=0 的修正轮不得污染分子；
+        # 否则 4096/0 与 1024/1 混算 → 5120/1 而非 1024/1）
+        if dt is not None and dt > 0 and ds is not None and ds > 0:
             prompt_tok += dt
             prompt_sec += ds
             has_prompt_tok = True
         ot = s.get("output_delta")
         os_ = s.get("predicted_seconds")
-        if ot is not None and ot > 0 and os_ is not None:
+        if ot is not None and ot > 0 and os_ is not None and os_ > 0:
             decode_tok += ot
             decode_sec += os_
             has_decode_tok = True

@@ -2273,7 +2273,8 @@ class StrataCollector:
                 self._protective_logged = False
                 logger.info("数据库恢复健康，写入继续")
             try:
-                self.persist_sample(normalized, now=now, server_id=sid)
+                self.persist_sample(normalized, now=now, server_id=sid,
+                                    requests=metrics.get("requests"))
                 # 1.6 项4：落库成功才推进"最近落库时刻"（写失败不推进）
                 self.last_persisted_at = now
                 # 1.3.6 §28：落库成功才推进 HOT 路径的 Baseline 状态缓存
@@ -2328,7 +2329,8 @@ class StrataCollector:
         return None, None
 
     def persist_sample(self, normalized: dict, now: float | None = None,
-                       server_id: str | None = None) -> dict:
+                       server_id: str | None = None,
+                       requests: list | None = None) -> dict:
         """
         单事务落库（db.apply_sample + 来源级 daily_usage_by_source）：
         state（namespaced baseline）+ daily（统一口径）+ live + by_source。
@@ -2340,6 +2342,9 @@ class StrataCollector:
         sid = server_id or self.server_id
         daily = local_date(now)
         deltas = normalized["deltas"]
+        # §12-R2 ①：请求级入账能力开关——requests 键存在（list，含 []）即开启；
+        # None（llama/旧 fixture 无 requests 键）→ delta 路径（向后兼容）。
+        _capability = requests is not None
 
         # state：int 存 token 计数，float 存秒/epoch
         state_values: dict[str, float | int] = {}
@@ -2370,15 +2375,17 @@ class StrataCollector:
         _recon: dict | None = None
         if self.db is not None:
             _provider = "strata"
-            _pending = self.db.get_recon_pending(_provider, sid)
+            _pending = self.db.get_recon_pending(_provider, sid, now=now)
             _consume: list = []
             _corrections: list = []
             _append: list = []
             _unattr_delta = 0.0
             _epoch_flush = bool(normalized.get("epoch_changed"))
             if _epoch_flush:
-                # 新累计周期：旧挂起永不再匹配 → 冲入 unattributed（潜在偏差上界）
-                _unattr_delta = sum(abs(float(r["amount"])) for r in _pending)
+                # §12-R2 ①：新累计周期 → 静默结算：旧挂起由 flush_source 清空
+                # （不再冲入 unattributed——请求级入账下日期行由请求承接，
+                # epoch 边界不产生孤儿偏差）
+                pass
             elif new_prompt is not None and new_prompt > 0:
                 _remaining = float(new_prompt)
                 for _r in _pending:              # FIFO 消费贷方（缓存修正先到）
@@ -2422,6 +2429,9 @@ class StrataCollector:
                     })
             if _consume or _corrections or _append or _epoch_flush:
                 _recon = {}
+                # §12-R2 ①：能力开 → 修正只改 live（日期行由请求入账承接）；
+                # 能力关 → 修正同改 daily/by_source（轮一行为）。
+                _recon["corrections_daily"] = not _capability
                 if _consume:
                     _recon["consume"] = _consume
                 if _corrections:
@@ -2447,6 +2457,15 @@ class StrataCollector:
         # /api/runtime、/api/overview 与性能页 KPI 在生成期间读到过期的 0）。
         _processing, _deferred = self._request_counts()
 
+        # §12-R2 ④：prompt_tps 来源标记（engine=引擎实时速率 / delta=窗口 delta
+        # 派生）——会计修正只重算 delta 派生行（db._apply_recon）。
+        _prompt_tps_val = (_rt_prompt if _rt_prompt is not None
+                           else (tps(_net_prompt, prompt_seconds)
+                                 if _net_prompt > 0 else None))
+        _prompt_tps_source = ("engine" if _rt_prompt is not None
+                              else ("delta" if _prompt_tps_val is not None
+                                    else None))
+
         live_row = {
             "timestamp": int(now),
             "prompt_delta": _net_prompt if new_prompt is not None else None,
@@ -2455,9 +2474,8 @@ class StrataCollector:
             # 1.3.6：实时速率优先（引擎报告口径）；回退窗口 delta
             #（服务端计时口径，与 llama.cpp 的 prompt_tps/decode_tps 同义）
             # §12 复核轮二：会计修正（净额<=0）不是本轮速度 → None（图表按缺口）
-            "prompt_tps": (_rt_prompt if _rt_prompt is not None
-                           else (tps(_net_prompt, prompt_seconds)
-                                 if _net_prompt > 0 else None)),
+            "prompt_tps": _prompt_tps_val,
+            "prompt_tps_source": _prompt_tps_source,
             "decode_tps": (_rt_decode if _rt_decode is not None
                            else tps(output, decode_seconds)),
             "requests_processing": _processing,
@@ -2484,9 +2502,11 @@ class StrataCollector:
             # 上报顺序/采集频率不同下终态一致（1024/3072/512，
             # tests/test_strata_token_reconciliation.py 钉扎）。cached/output
             # 保留 0 下限（epoch 内计数器单调，仅安全网）。
-            "prompt_tokens": _net_prompt,  # §12 复核轮一：账本结算后净额入账
-            "cached_tokens": int(max(0, reused or 0)),
-            "output_tokens": int(max(0, output or 0)),
+            # §12-R2 ①：请求级入账开启（能力开）→ 日期行由请求承接（delta 只
+            # 补 drafts/seconds）；能力关 → 净额 delta 入账（轮一行为）。
+            "prompt_tokens": 0 if _capability else _net_prompt,
+            "cached_tokens": 0 if _capability else int(max(0, reused or 0)),
+            "output_tokens": 0 if _capability else int(max(0, output or 0)),
             "draft_tokens": int(max(0, drafts or 0)),
             "accepted_tokens": int(max(0, accepted or 0)),
             "prompt_seconds": prompt_seconds or 0.0,
@@ -2502,6 +2522,9 @@ class StrataCollector:
             now=now,
             source=("strata", sid),
             recon=_recon,
+            # §12-R2 ①：请求级入账（requests=None → 能力关，走 delta 路径）
+            request_records=requests,
+            epoch=normalized["counters"].get("totals.since"),
         )
         return {"deltas": deltas, "daily_date": daily}
 

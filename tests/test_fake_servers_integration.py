@@ -79,6 +79,25 @@ class _StrataBase(unittest.TestCase):
                      "llamamonitor.runtime"):
             logging.getLogger(name).removeHandler(self._log_handler)
 
+    def _strip_metrics_requests(self):
+        """§12-R2：剥离 /metrics JSON 的 requests 键 → 能力关（delta 路径）。
+        钉扎 delta 口径的测试用：fake server 的 advance() 只推进 totals 不加
+        请求，入账路径无法捕获第二轮 delta，须回到 delta 路径。"""
+        import json as _json
+        orig = self.collector._fetch_text
+        async def _ft(*a, **kw):
+            text, ok, err = await orig(*a, **kw)
+            if ok and isinstance(text, str) and '"requests"' in text:
+                try:
+                    d = _json.loads(text)
+                except Exception:
+                    return text, ok, err
+                if isinstance(d, dict) and isinstance(d.get("requests"), list):
+                    d = {k: v for k, v in d.items() if k != "requests"}
+                    text = _json.dumps(d)
+            return text, ok, err
+        self.collector._fetch_text = _ft
+
     def round(self, advance_s: float = 2.0) -> dict:
         self.clock.advance(advance_s)
         return _run(self.collector.collect_once())
@@ -92,6 +111,7 @@ class _StrataBase(unittest.TestCase):
 class StrataAcceptanceTests(_StrataBase):
     def test_fixed_counters_normalized_values(self):
         """spec §36：固定计数器的规范化口径（baseline 轮 delta=0，累计值正确）。"""
+        self._strip_metrics_requests()  # §12-R2：delta 口径钉扎（能力关）
         sid = self.collector.server_id
         snap = self.round()
         self.assertTrue(snap["online"])

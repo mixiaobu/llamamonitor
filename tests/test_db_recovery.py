@@ -517,7 +517,7 @@ class TestRecoverMetadata(unittest.TestCase):
     # ---- schema 版本保留 ----
 
     def test_user_version_preserved_no_remigration(self):
-        """当前版本库（v12）恢复后版本不变；Database 重开不重跑迁移
+        """当前版本库（v13）恢复后版本不变；Database 重开不重跑迁移
         （monitor_events 种子不翻倍——旧版复现：9 条变 18 条）。"""
         p = self._mk()
         c = sqlite3.connect(p)
@@ -530,34 +530,34 @@ class TestRecoverMetadata(unittest.TestCase):
         out = self.tmp / "out.db"
         stats = recover_database(str(p), str(out))
         self.assertEqual(stats["status"], "ok")
-        self.assertEqual(stats.get("user_version"), 12)
+        self.assertEqual(stats.get("user_version"), 13)
         c = sqlite3.connect(out)
         try:
-            self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 13)
         finally:
             c.close()
         db = Database(out)
         try:
-            self.assertEqual(db.get_schema_version(), 12)
+            self.assertEqual(db.get_schema_version(), 13)
         finally:
             db.close()
         self.assertEqual(_count(out, "monitor_events"), before,
                          "迁移重跑会翻倍种子（旧版复现：9→18）")
 
     def test_higher_version_triggers_downgrade_protection(self):
-        """user_version=13（>CURRENT=11）的库恢复后仍触发只读 incompatible
+        """user_version=14（>CURRENT=13）的库恢复后仍触发只读 incompatible
         保护——不能降为 0 再自动迁移。"""
         p = self._mk()
         c = sqlite3.connect(p)
-        c.execute("PRAGMA user_version = 13")
+        c.execute("PRAGMA user_version = 14")
         c.commit()
         c.close()
         out = self.tmp / "out.db"
         stats = recover_database(str(p), str(out))
-        self.assertEqual(stats.get("user_version"), 13)
+        self.assertEqual(stats.get("user_version"), 14)
         db = Database(out)
         try:
-            self.assertEqual(db.get_schema_version(), 13)
+            self.assertEqual(db.get_schema_version(), 14)
             self.assertEqual(db._health, DB_HEALTH_INCOMPATIBLE)
             with self.assertRaises(sqlite3.OperationalError):
                 db._connect().execute(
@@ -816,7 +816,7 @@ class TestRecoverMetadata(unittest.TestCase):
         self.assertEqual(rec["mode"], "scan_rowwise")
         self.assertEqual(rec["skipped"], 10)
         self.assertEqual(rec["missing_rows"], 10)
-        self.assertEqual(stats.get("user_version"), 12, "PRAGMA 不受磁盘满影响")
+        self.assertEqual(stats.get("user_version"), 13, "PRAGMA 不受磁盘满影响")
         self.assertIn("sequence_failures", stats,
                       "sequence 同步失败必须显式记录（非致命）")
 

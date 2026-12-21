@@ -812,7 +812,10 @@ class DecodeSequenceTests(TelemetryCollectorBase):
             self.round()
         daily = self.db.get_daily_usage(days=7)
         out_total = sum(r["output_tokens"] for r in daily)
-        self.assertEqual(out_total, 0, "实时 Counter 增量不得计入 daily_usage")
+        # §12-R2 ①：请求级入账——Decode 包内 1 个已完成请求（output=1427）
+        # 入账一次；实时 Counter 增量（5 轮回放）仍不入 daily。
+        self.assertEqual(out_total, 1427,
+                         "已完成请求入账一次；实时 Counter 增量不得计入 daily_usage")
         # §10：实时曲线数据源（live_samples）Decode 期间有 decode_tps
         latest = self.db.get_latest_live_sample()
         self.assertIsNotNone(latest)

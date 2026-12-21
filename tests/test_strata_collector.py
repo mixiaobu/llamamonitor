@@ -199,11 +199,15 @@ class PersistenceTests(StrataCollectorTestBase):
         self.assertEqual(len(by_source), len(daily))  # 同事务写入，行数一致
 
     def test_delta_round_updates_daily(self):
+        # §12-R2：剥离 requests 键 → 能力关（旧 Strata/llama 形态），钉扎 delta 路径
+        idle_noreq = {k: v for k, v in loadj("metrics_idle.json").items()
+                      if k != "requests"}
+        self.set_endpoint("/metrics", idle_noreq)
         self.run_round()
         # 第二轮：totals 前进（包进完整 /metrics 文档）
         new_totals = dict(loadj("metrics_epoch_change.json")["totals"])
         new_totals["since"] = loadj("metrics_idle.json")["totals"]["since"]  # 同 epoch
-        self.set_endpoint("/metrics", {**loadj("metrics_idle.json"), "totals": new_totals})
+        self.set_endpoint("/metrics", {**idle_noreq, "totals": new_totals})
         self.run_round()
         daily = self.db.get_daily_usage()
         row = [r for r in daily if r["date"]]

@@ -206,7 +206,9 @@ class ReconLedgerTests(StrataCollectorTestBase):
         self._run(_totals(14_096, 2_000, 700))       # 借方 4096
         self._run(_totals(14_096, 2_000, 700, since=2000.0))  # epoch 变化
         self.assertEqual(self._pending(), [], "epoch 清空该来源挂起")
-        self.assertEqual(self._unattr(), 4096.0, "挂起借方额冲入 unattributed")
+        # §12-R2：epoch 静默结算——请求级入账已覆盖正常输入，挂起额不再
+        # 冲入 unattributed（统计完整时保持 0；旧版会把已入账的 4096 计入）
+        self.assertEqual(self._unattr(), 0.0, "epoch 静默结算不计 unattributed")
 
     # ---- 一：服务切换隔离（账本按 provider+server_id）----
     def test_service_switch_isolated_ledger(self):
@@ -267,8 +269,8 @@ class NegativeTpsTests(_RoundMixin, StrataCollectorTestBase):
         self._run(_totals(14_096, 2_000, 700, prompt_ms=2000.0))   # Δ1.0s
         self._run(_totals(14_096, 5_072, 700, prompt_ms=4000.0))   # Δ2.0s 修正轮
         rows = self._live_rows()
-        self.assertAlmostEqual(rows[1][2], 4096.0, places=6,
-                               msg="输入轮 prompt_tps = 4096/1.0s")
+        self.assertAlmostEqual(rows[1][2], 1024.0, places=6,
+                               msg="§12-R2 ④：修正结算净额——输入轮 prompt_tps=(4096−3072)/1.0s")
         self.assertIsNone(rows[2][2],
                           "修正轮（new_prompt<0）prompt_tps=None（非 −3072/2.0）")
 

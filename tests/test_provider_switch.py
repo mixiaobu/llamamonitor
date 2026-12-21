@@ -28,6 +28,17 @@ def _strata_doc(name: str) -> str:
     return (STRATA_FIX / name).read_text(encoding="utf-8")
 
 
+def _strata_doc_noreq(name: str) -> str:
+    """§12-R2：剥离 requests 键 → 能力关（delta 路径钉扎）。供应商切换首测
+    delta=0：入账路径会把 metrics_idle 的 12 条无 id 请求按 time-hash 入账到
+    2026-10-14（最新日期），令 strata_rows[-1] 非 0，掩盖"首轮 delta=0"语义。"""
+    import json
+    d = json.loads(_strata_doc(name))
+    if isinstance(d, dict):
+        d.pop("requests", None)
+    return json.dumps(d)
+
+
 class ProviderSwitchTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -55,12 +66,13 @@ class ProviderSwitchTests(unittest.TestCase):
         c._fetch_slots = _slots
         return c
 
-    def _strata_collector(self) -> StrataCollector:
+    def _strata_collector(self, strip_requests: bool = False) -> StrataCollector:
         cfg = make_config(url="http://127.0.0.1:9091", poll_interval=2.0)
         cfg.llama_server.provider = "strata"
         c = StrataCollector(cfg, self.db, clock=self.clock)
+        _mdoc = (_strata_doc_noreq if strip_requests else _strata_doc)("metrics_idle.json")
         eps = {
-            "/metrics": (lambda: (_strata_doc("metrics_idle.json"), True)),
+            "/metrics": (lambda: (_mdoc, True)),
             "/status": (lambda: (_strata_doc("status_idle.json"), True)),
             "/slots": (lambda: (_strata_doc("slots.json"), True)),
             "/health": (lambda: (_strata_doc("health_ok.json"), True)),
@@ -134,7 +146,7 @@ class ProviderSwitchTests(unittest.TestCase):
         self.assertIn("llama:127.0.0.1:9090:llamacpp:prompt_tokens_total", state)
 
         # 阶段 2：切换到 Strata（同一 DB）——首轮必须 delta=0（只建自己的 baseline）
-        strata = self._strata_collector()
+        strata = self._strata_collector(strip_requests=True)
         self._advance()
         s3 = asyncio.run(strata.collect_once())
         self.assertTrue(s3["online"])
