@@ -54,6 +54,7 @@ import asyncio
 import json
 import logging
 import sys
+import time
 
 import strata_perf
 
@@ -2356,6 +2357,84 @@ class StrataCollector:
         drafts = deltas.get("drafts_offered")
         accepted = deltas.get("drafts_accepted")
 
+        # §12 复核轮一：双向待匹配账本（strata_recon_pending，v12 迁移）。
+        # 正 new_prompt=借方（登记原始输入时间桶+live 行 id，净额入账）；负
+        # new_prompt=FIFO 消费借方→修正落回原始桶（daily/by_source/live 原行），
+        # 无借方可配→贷方挂起等输入；超额→unattributed state（统计不完整标记）。
+        # 本轮入账=净额（负轮恒 0）——visible 桶恒 >=0；epoch 变化→该来源挂起额
+        # 冲入 unattributed 并清空；随 apply_sample 单事务（回滚安全）；服务
+        # 切换按 (provider, server_id) 隔离。守恒：Σdaily.prompt == Σ原始
+        # new_prompt + Σunattributed − Σ挂起贷方
+        # （tests/test_strata_recon_ledger.py 钉扎）。
+        _net_prompt = int(new_prompt) if new_prompt is not None else 0
+        _recon: dict | None = None
+        if self.db is not None:
+            _provider = "strata"
+            _pending = self.db.get_recon_pending(_provider, sid)
+            _consume: list = []
+            _corrections: list = []
+            _append: list = []
+            _unattr_delta = 0.0
+            _epoch_flush = bool(normalized.get("epoch_changed"))
+            if _epoch_flush:
+                # 新累计周期：旧挂起永不再匹配 → 冲入 unattributed（潜在偏差上界）
+                _unattr_delta = sum(abs(float(r["amount"])) for r in _pending)
+            elif new_prompt is not None and new_prompt > 0:
+                _remaining = float(new_prompt)
+                for _r in _pending:              # FIFO 消费贷方（缓存修正先到）
+                    if _remaining <= 1e-9 or _r["amount"] >= 0:
+                        continue
+                    _take = min(-float(_r["amount"]), _remaining)
+                    _consume.append((_r["id"], float(_r["amount"]) + _take))
+                    _remaining -= _take
+                _net_prompt = int(_remaining)
+                if _net_prompt > 0:
+                    _append.append({
+                        "amount": float(_net_prompt),
+                        "bucket_date": daily,
+                        "bucket_hour": time.localtime(now).tm_hour,
+                        "provider": _provider,
+                        "server_id": sid,
+                    })
+            elif new_prompt is not None and new_prompt < 0:
+                _remaining = -float(new_prompt)
+                for _r in _pending:              # FIFO 消费借方（修正落原始桶）
+                    if _remaining <= 1e-9 or _r["amount"] <= 0:
+                        continue
+                    _take = min(float(_r["amount"]), _remaining)
+                    _corrections.append((
+                        _r["bucket_date"], _r["live_row_id"],
+                        _provider, sid, _take))  # pending 已按来源过滤
+                    _consume.append((_r["id"], float(_r["amount"]) - _take))
+                    _remaining -= _take
+                _net_prompt = 0                  # 负轮本轮入账恒 0
+                if _remaining > 1e-9:
+                    # 超额修正（无借方可配/借方耗尽）→ 贷方挂起，等待未来输入
+                    # 到达时匹配（守恒：Σdaily = ΣS + Σunattr − Σ挂起贷方）
+                    _append.append({
+                        "side": "credit",
+                        "amount": -_remaining,
+                        "bucket_date": None,
+                        "bucket_hour": None,
+                        "live_row_id": None,
+                        "provider": _provider,
+                        "server_id": sid,
+                    })
+            if _consume or _corrections or _append or _epoch_flush:
+                _recon = {}
+                if _consume:
+                    _recon["consume"] = _consume
+                if _corrections:
+                    _recon["corrections"] = _corrections
+                if _append:
+                    _recon["append"] = _append
+                if _epoch_flush:
+                    _recon["flush_source"] = (_provider, sid)
+            if _unattr_delta > 0:
+                _ukey = f"strata:recon:unattributed:{sid}"
+                _cur_u = self.db.get_state().get(_ukey, 0.0)
+                state_values[_ukey] = float(_cur_u) + _unattr_delta
+
         # 1.3.6（§10）：TPS 曲线数据源——有活动请求时用引擎实时速率
         #（completed totals 窗口 delta 在 Decode 期间恒 0）；无实时速率
         # 回退窗口 delta 口径。仅影响 live_samples；daily_usage 不变。
@@ -2370,13 +2449,15 @@ class StrataCollector:
 
         live_row = {
             "timestamp": int(now),
-            "prompt_delta": int(new_prompt) if new_prompt is not None else None,
+            "prompt_delta": _net_prompt if new_prompt is not None else None,
             "cached_delta": int(reused) if reused is not None else None,
             "output_delta": int(output) if output is not None else None,
             # 1.3.6：实时速率优先（引擎报告口径）；回退窗口 delta
             #（服务端计时口径，与 llama.cpp 的 prompt_tps/decode_tps 同义）
+            # §12 复核轮二：会计修正（净额<=0）不是本轮速度 → None（图表按缺口）
             "prompt_tps": (_rt_prompt if _rt_prompt is not None
-                           else tps(new_prompt, prompt_seconds)),
+                           else (tps(_net_prompt, prompt_seconds)
+                                 if _net_prompt > 0 else None)),
             "decode_tps": (_rt_decode if _rt_decode is not None
                            else tps(output, decode_seconds)),
             "requests_processing": _processing,
@@ -2403,7 +2484,7 @@ class StrataCollector:
             # 上报顺序/采集频率不同下终态一致（1024/3072/512，
             # tests/test_strata_token_reconciliation.py 钉扎）。cached/output
             # 保留 0 下限（epoch 内计数器单调，仅安全网）。
-            "prompt_tokens": int(new_prompt or 0),
+            "prompt_tokens": _net_prompt,  # §12 复核轮一：账本结算后净额入账
             "cached_tokens": int(max(0, reused or 0)),
             "output_tokens": int(max(0, output or 0)),
             "draft_tokens": int(max(0, drafts or 0)),
@@ -2420,6 +2501,7 @@ class StrataCollector:
             daily_increments,
             now=now,
             source=("strata", sid),
+            recon=_recon,
         )
         return {"deltas": deltas, "daily_date": daily}
 

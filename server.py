@@ -528,7 +528,8 @@ def _throughput_window_avg(samples: list[dict]) -> dict:
 
     - 分母 <= 0（含无秒数推进、全 idle）或分子缺失 -> 该平均为 None（§48，
       绝不返回 0 或 Infinity，也不把"无吞吐"当 0 tok/s 误报）。
-    - 仅统计 seconds delta 非 None 的样本参与分母，token delta 取对应样本。
+    - 仅统计匹配有效样本：token delta > 0 且对应 seconds 非 None（§12 复核轮二：
+      会计修正轮 delta<=0 排除——禁负 TPS/无穷大/虚假零速率；分子分母同批）。
     """
     prompt_tok = 0.0
     prompt_sec = 0.0
@@ -538,19 +539,17 @@ def _throughput_window_avg(samples: list[dict]) -> dict:
     has_decode_tok = False
     for s in samples or []:
         dt = s.get("prompt_delta")
-        if dt is not None:
-            prompt_tok += dt
-            has_prompt_tok = True
         ds = s.get("prompt_seconds")
-        if ds is not None:
+        if dt is not None and dt > 0 and ds is not None:
+            prompt_tok += dt
             prompt_sec += ds
+            has_prompt_tok = True
         ot = s.get("output_delta")
-        if ot is not None:
-            decode_tok += ot
-            has_decode_tok = True
         os_ = s.get("predicted_seconds")
-        if os_ is not None:
+        if ot is not None and ot > 0 and os_ is not None:
+            decode_tok += ot
             decode_sec += os_
+            has_decode_tok = True
     prompt_avg = (prompt_tok / prompt_sec) if (has_prompt_tok and prompt_sec > 0) else None
     decode_avg = (decode_tok / decode_sec) if (has_decode_tok and decode_sec > 0) else None
     return {

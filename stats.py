@@ -84,9 +84,12 @@ def tps(token_delta, seconds_delta):
     """
     TPS = token delta / seconds delta。
 
-    任一为 None，或 seconds_delta <= 0（含 baseline 的 0、字段缺失）时返回 None。
+        任一为 None，或 seconds_delta <= 0（含 baseline 的 0、字段缺失），或
+        token_delta < 0（§12 复核轮二：负 delta=会计修正，非本轮速度）时返回 None。
     """
     if token_delta is None or seconds_delta is None or seconds_delta <= 0:
+        return None
+    if token_delta < 0:
         return None
     return token_delta / seconds_delta
 

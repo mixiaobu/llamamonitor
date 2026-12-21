@@ -100,7 +100,7 @@ DB_HEALTH_PROTECTIVE = (DB_HEALTH_CORRUPT, DB_HEALTH_UNAVAILABLE, DB_HEALTH_INCO
 # v9 = 1.3.7（data_gaps 完全重复行清理）
 # v10 = 1.4.0（perf_config_profiles 配置指纹档案 + perf_requests 请求级长期历史）
 # 版本机制见 _connect/_migrate
-CURRENT_SCHEMA_VERSION = 11
+CURRENT_SCHEMA_VERSION = 12
 
 # live_samples 默认保留时长：48 小时（实际值来自配置 collector.live_retention_hours）
 LIVE_SAMPLE_RETENTION_SECONDS = 48 * 3600
@@ -672,6 +672,44 @@ def _migrate_v10_to_v11(conn: sqlite3.Connection) -> None:
         logger.warning("写入 migration 事件失败（不影响迁移本身）", exc_info=True)
 
 
+def _migrate_v11_to_v12(conn: sqlite3.Connection) -> None:
+    """
+    v11 -> v12（§12 复核轮一）：Strata 跨轮对账账本表。
+
+    双向待匹配账本：借方（debit）= 正 new_prompt 净额入账登记（携带原始输入
+    时间桶 date/hour + live 行 id，供迟到缓存修正落回原始桶）；贷方（credit）
+    = 负 new_prompt 且无借方可匹配时挂起（等待对应输入到达）。每轮按来源
+    (provider, server_id) FIFO 匹配；超额修正入 unattributed state；epoch 变化
+    冲入 unattributed 并清空；随 apply_sample 单事务（回滚安全）。
+    不删除、不重建任何既有表/数据。
+    """
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS strata_recon_pending (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            side TEXT NOT NULL,              -- debit / credit
+            bucket_date TEXT,                -- 借方：原始输入本机日期（贷方 NULL）
+            bucket_hour INTEGER,             -- 借方：原始输入本机小时
+            live_row_id INTEGER,             -- 借方：原始输入 live_samples 行 id
+            provider TEXT NOT NULL,
+            server_id TEXT NOT NULL,
+            amount REAL NOT NULL,            -- 带符号：借方正 / 贷方负
+            created_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_strata_recon_pending_src
+            ON strata_recon_pending (provider, server_id, id);
+        """
+    )
+    try:
+        conn.execute(
+            "INSERT INTO monitor_events(timestamp, event_type, severity, source, details_json) "
+            "VALUES(?, 'migration', 'info', 'database', ?)",
+            (int(time.time()), _json_dumps({"from": 11, "to": 12})),
+        )
+    except Exception:
+        logger.warning("写入 migration 事件失败（不影响迁移本身）", exc_info=True)
+
+
 def _migrate_v8_to_v9(conn: sqlite3.Connection) -> None:
     """
     v8 -> v9（1.3.7 S6）：清理 data_gaps 历史重复行。
@@ -717,6 +755,7 @@ _MIGRATIONS: dict[int, object] = {
     8: _migrate_v8_to_v9,
     9: _migrate_v9_to_v10,
     10: _migrate_v10_to_v11,
+    11: _migrate_v11_to_v12,
 }
 
 
@@ -1379,6 +1418,76 @@ class Database:
 
     # ---------- 写入（单事务） ----------
 
+    def get_recon_pending(self, provider: str, server_id: str) -> list[dict]:
+        """§12 复核轮一：该来源的待对账账本条目（按 id FIFO）。"""
+        conn = self._connect()
+        rows = conn.execute(
+            "SELECT id, side, bucket_date, bucket_hour, live_row_id, amount"
+            " FROM strata_recon_pending WHERE provider = ? AND server_id = ?"
+            " ORDER BY id", (provider, server_id)).fetchall()
+        return [dict(r) for r in rows]
+
+    def _apply_recon(self, conn, recon: dict, live_row_id, now: float) -> None:
+        """§12 复核轮一：在 apply_sample 事务内执行账本操作（同成败——回滚安全）。
+
+        recon = {"consume": [(pending_id, new_amount)],
+                 "corrections": [(bucket_date, live_row_id, provider,
+                                  server_id, take)],
+                 "append": [{"amount", "bucket_date", "bucket_hour",
+                             "provider", "server_id"}],
+                 "flush_source": (provider, server_id)}
+        """
+        for pid, new_amount in recon.get("consume") or []:
+            if abs(float(new_amount)) < 1e-9:
+                conn.execute(
+                    "DELETE FROM strata_recon_pending WHERE id = ?", (pid,))
+            else:
+                conn.execute(
+                    "UPDATE strata_recon_pending SET amount = ? WHERE id = ?",
+                    (float(new_amount), pid))
+        for (bucket_date, orig_row_id, provider, server_id,
+             take) in recon.get("corrections") or []:
+            neg = -abs(float(take))
+            conn.execute(
+                "UPDATE live_samples SET prompt_delta = COALESCE(prompt_delta, 0) + ?"
+                " WHERE id = ?", (neg, orig_row_id))
+            cur = conn.execute(
+                "UPDATE daily_usage SET prompt_tokens = prompt_tokens + ?"
+                " WHERE date = ?", (neg, bucket_date))
+            if cur.rowcount == 0:
+                # 病态：原始日行已被清理——补一行只含本修正（Σ 不变量保持；
+                # 其余列 DEFAULT 0）
+                conn.execute(
+                    "INSERT INTO daily_usage(date, prompt_tokens) VALUES(?, ?)"
+                    " ON CONFLICT(date) DO UPDATE SET"
+                    " prompt_tokens = prompt_tokens + excluded.prompt_tokens",
+                    (bucket_date, neg))
+            cur_src = conn.execute(
+                "UPDATE daily_usage_by_source SET prompt_tokens = prompt_tokens + ?"
+                " WHERE date = ? AND provider = ? AND server_id = ?",
+                (neg, bucket_date, provider, server_id))
+            if cur_src.rowcount == 0:
+                conn.execute(
+                    "INSERT INTO daily_usage_by_source"
+                    "(date, provider, server_id, prompt_tokens) VALUES(?, ?, ?, ?)"
+                    " ON CONFLICT(date, provider, server_id) DO UPDATE SET"
+                    " prompt_tokens = prompt_tokens + excluded.prompt_tokens",
+                    (bucket_date, provider, server_id, neg))
+        for a in recon.get("append") or []:
+            conn.execute(
+                "INSERT INTO strata_recon_pending(side, bucket_date, bucket_hour,"
+                " live_row_id, provider, server_id, amount, created_at)"
+                " VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                (a.get("side", "debit"), a.get("bucket_date"),
+                 a.get("bucket_hour"), a.get("live_row_id", live_row_id),
+                 a["provider"], a["server_id"], float(a["amount"]),
+                 float(now)))
+        flush = recon.get("flush_source")
+        if flush:
+            conn.execute(
+                "DELETE FROM strata_recon_pending WHERE provider = ? AND server_id = ?",
+                (flush[0], flush[1]))
+
     def apply_sample(
         self,
         state_values: dict[str, float],
@@ -1388,6 +1497,7 @@ class Database:
         now: float | None = None,
         position_increments: dict | None = None,
         source: tuple | None = None,
+        recon: dict | None = None,
     ) -> None:
         """
         持久化一次成功采集。整个方法在一个事务内完成，异常时整体回滚。
@@ -1402,6 +1512,8 @@ class Database:
         - source: (provider, server_id) 来源身份（1.3.0）；非 None 时同一事务内
           累加 daily_usage_by_source（来源级明细；与 daily_usage 汇总同事务，
           要么都写要么都不写）。
+        - recon: §12 复核轮一——对账账本操作（consume/corrections/append/
+          flush_source），与本事务同执行（回滚安全）；见 _apply_recon。
         """
         conn = self._connect()
         now = time.time() if now is None else now
@@ -1459,7 +1571,7 @@ class Database:
                         src_params,
                     )
                 # 3) 插入本轮 live_sample
-                conn.execute(
+                _cur_live = conn.execute(
                     "INSERT INTO live_samples(timestamp, "
                     + ", ".join(LIVE_SAMPLE_COLUMNS)
                     + ") VALUES("
@@ -1467,6 +1579,9 @@ class Database:
                     + ")",
                     [live_row["timestamp"]] + [_num(live_row.get(col)) for col in LIVE_SAMPLE_COLUMNS],
                 )
+                # 3b) §12 复核轮一：对账账本（与本事务同成败——回滚安全）
+                if recon:
+                    self._apply_recon(conn, recon, _cur_live.lastrowid, now)
                 # 4) 清理超过保留时长的 live_samples（时长来自配置；1.5.0 D7：
                 #    时间门控——至多每 _PRUNE_MIN_INTERVAL_SECONDS 一遍范围 DELETE，
                 #    旧实现每 2s 写入都跑）

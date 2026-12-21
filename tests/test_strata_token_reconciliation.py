@@ -150,21 +150,26 @@ class StrataTokenReconciliationTests(StrataCollectorTestBase):
         ])
         self.assertEqual(got, (700, 300, 200))
 
-    def test_cross_midnight_correction_lands_on_arrival_day(self):
-        """跨午夜：修正落在到达日（诚实计时），两日合计仍守恒。"""
-        base = _totals(10_000, 2_000, 700)
-        self.set_endpoint("/metrics", base)
-        self.run_round()                      # T0 日（基线，增量 0）
-        day1 = datetime.fromtimestamp(T0).strftime("%Y-%m-%d")
+    def test_cross_midnight_correction_lands_on_original_day(self):
+        """真跨午夜（12 复核轮重写）：输入变化在 23:59:59（日1）、缓存/输出
+        变化在 00:00:01（日2）——修正必须落回日1 原始桶，而非到达日。
+
+        旧版（原始累加）：日1=4096（多计）、日2=−3072（负数）✗；
+        旧测试缺陷：advance=64800 在第一笔变化之前，两笔变化其实同属一天。
+        账本版：日1=(1024,0,0)、日2=(0,3072,512)，合计守恒 (1024,3072,512)。
+        """
+        self.clock.set_wall(datetime(2024, 1, 15, 23, 59, 57).timestamp())
+        self.set_endpoint("/metrics", _totals(10_000, 2_000, 700))
+        self.run_round(advance=0.0)                  # 基线 23:59:57
         self.set_endpoint("/metrics", _totals(14_096, 2_000, 700))
-        self.run_round(advance=64_800)        # +18h → 次日 00:13（本地）
+        self.run_round(advance=2.0)                  # 23:59:59 +4096（日1）
         self.set_endpoint("/metrics", _totals(14_096, 5_072, 1_212))
-        self.run_round()
-        day2 = (datetime.fromtimestamp(T0) + timedelta(hours=18)).strftime("%Y-%m-%d")
+        self.run_round(advance=2.0)                  # 00:00:01 +3072/+512（日2）
         by_date = self._daily_by_date()
-        self.assertEqual(by_date.get(day1), (0, 0, 0))
-        self.assertEqual(by_date.get(day2), (EXP_PROMPT, EXP_CACHED, EXP_OUTPUT),
-                         "修正落在到达日；两日合计守恒")
+        self.assertEqual(by_date.get("2024-01-15"), (1024, 0, 0),
+                         "日1 输入 4096 被次日修正 3072 冲回 1024")
+        self.assertEqual(by_date.get("2024-01-16"), (0, 3072, 512),
+                         "日2 无新输入：复用/输出照常，修正不落到达日")
 
     def test_process_restart_state_persistence(self):
         """采集进程重启（新 collector 实例、同 DB state 基线）：
@@ -209,9 +214,10 @@ class StrataTokenReconciliationTests(StrataCollectorTestBase):
         self.assertEqual(got, (EXP_PROMPT, EXP_CACHED, EXP_OUTPUT),
                          "写失败轮不得留下半截状态（delta 跨失败轮守恒）")
 
-    def test_live_row_keeps_negative_delta(self):
-        """live_samples.prompt_delta 保留原始负值（诚实展示，不截断）——
-        场景 B 轮2 = −3072。"""
+    def test_live_rows_show_settled_bookings(self):
+        """live_samples.prompt_delta 展示结算后净额（无负值）——12 复核轮
+        账本化重写：场景 B 轮2 修正 −3072 消费轮1 借方 → 轮1 行 4096→1024
+        （被修正），轮2 行入账 0。原始负 delta 仅存于解析层/账本（内部诊断）。"""
         self.set_endpoint("/metrics", _totals(10_000, 2_000, 700))
         self.run_round()
         self.set_endpoint("/metrics", _totals(14_096, 2_000, 700))
@@ -222,7 +228,8 @@ class StrataTokenReconciliationTests(StrataCollectorTestBase):
         rows = conn.execute(
             "SELECT prompt_delta FROM live_samples ORDER BY timestamp").fetchall()
         deltas = [r[0] for r in rows]
-        self.assertIn(-3072, deltas, "live 保留负 delta（−3072）")
+        self.assertEqual(deltas, [0, 1024, 0],
+                         "结算净额：输入行被修正为 1024、修正轮 0、无负值")
 
 
 class StrataParserNegativeDeltaTests(unittest.TestCase):
