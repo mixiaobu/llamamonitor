@@ -682,11 +682,15 @@
   }
   function _slotContextCell(s) {
     if (!s.is_processing) return '<td class="slot-ctx na" data-label="上下文">--</td>';
+    // §12-R2 ①：Prompt/Decoded 同缺 → 未知（不显示 0/ctx·0% 假象）
+    if (s.n_prompt_tokens == null && s.n_decoded == null) {
+      return '<td class="slot-ctx na" data-label="上下文">' + F.NA + '</td>';
+    }
     var seq = 0;
     if (s.n_prompt_tokens != null) seq += s.n_prompt_tokens;
     if (s.n_decoded != null) seq += s.n_decoded; // §12-⑤：后端规范化顶层字段
     var ctx = s.n_ctx;
-    if (ctx == null) return '<td class="slot-ctx" data-label="上下文">' + F.formatTokenCount(seq) + '</td>';
+    if (ctx == null || ctx <= 0) return '<td class="slot-ctx" data-label="上下文">' + F.formatTokenCount(seq) + '</td>';
     // §12-⑥：pct/warn/crit 统一 formatters 纯函数（单一阈值来源）
     var pct = F.ctxPercent(seq, ctx);
     var lvl = F.ctxLevel(pct);

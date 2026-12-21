@@ -618,19 +618,29 @@
      128K/4K·100% 假象，应 128K/1M·12.5%）。全空闲/无 slots → null。
      纯函数导出仅供 check_frontend。 */
   function _slotMaxSeq(slots) {
-    var maxSeq = null, ctxMax = null;
+    var maxSeq = null, ctxMax = null, anyActive = false, partial = false;
     for (var i = 0; i < (slots || []).length; i++) {
       var s = slots[i];
       if (!s || !s.is_processing) continue;
+      anyActive = true;
+      // §12-R2 ①：Prompt/Decoded 同缺 → 无可靠 seq，跳过（不计 0，根除
+      // 0/1M·0% 假象）；缺其一 → 已知部分求和（partial）。
+      if (s.n_prompt_tokens == null && s.n_decoded == null) continue;
       var seq = 0;
       if (s.n_prompt_tokens != null) seq += s.n_prompt_tokens;
       if (s.n_decoded != null) seq += s.n_decoded; // §12-⑤：后端规范化顶层字段
+      var slotPartial = (s.n_prompt_tokens == null || s.n_decoded == null);
       if (maxSeq == null || seq > maxSeq) {
         maxSeq = seq;
         ctxMax = s.n_ctx != null ? s.n_ctx : null;
+        partial = slotPartial;
       }
     }
-    return maxSeq == null ? null : { seq: maxSeq, ctx: ctxMax };
+    if (maxSeq == null) {
+      // §12-R2 ⑤：有活跃 Slot 但全部缺可靠 seq → unknown（区别于空闲）
+      return anyActive ? { seq: null, ctx: null, unknown: true, partial: false } : null;
+    }
+    return { seq: maxSeq, ctx: ctxMax, partial: partial, unknown: false };
   }
 
   /* §12-③：概览上下文显示视图（纯函数导出仅供 check_frontend）——
@@ -662,7 +672,7 @@
         (remaining >= 0 ? "（剩余 " + String(remaining) + "）" : "") +
         " · " + pctText,
       pctText: pctText,
-      barWidth: Math.max(0, Math.min(100, pct)).toFixed(1) + "%",
+      barWidth: (pctText === F.NA || pctText == null || pctText === "") ? "0%" : pctText,
       dataLevel: lvl === "crit" ? "high" : (lvl === "warn" ? "mid" : "low"),
       sub: "使用率 " + pctText,
       subHidden: false,
@@ -688,28 +698,46 @@
     var maxSeq = _m ? _m.seq : null;
     var ctxMax = _m ? _m.ctx : null;
     if (maxSeq == null) {
-      el.textContent = "空闲";
-      el.classList.remove("dim");
-      el.title = "";
+      // §12-R2 ⑤：六态——空闲（无活跃 Slot）vs 未知（活跃但 Prompt/Decoded 同缺）
+      if (_m && _m.unknown) {
+        el.textContent = F.NA;
+        el.classList.add("dim");
+        el.title = "无可靠上下文占用数据（Slot 活跃但 Prompt/Decoded 同缺）";
+      } else {
+        el.textContent = "空闲";
+        el.classList.remove("dim");
+        el.title = "";
+      }
       if (bar) bar.hidden = true;
       if (hint) hint.textContent = "";
       return;
     }
     el.textContent = F.formatTokenCount(maxSeq);
-    if (bar && ctxMax) {
+    el.classList.remove("dim");
+    if (bar && ctxMax && ctxMax > 0) {
       // §12-⑥：pct/warn/crit 统一 formatters 纯函数（单一阈值来源）
       var pct = F.ctxPercent(maxSeq, ctxMax);
       var lvl = F.ctxLevel(pct);
+      var bp = F.ctxPctFloor(maxSeq, ctxMax);  // §12-R2 ⑤：floor（未满载不得 100.00%）
       bar.hidden = false;
-      bar.style.setProperty("--ctx-pct", pct.toFixed(2) + "%");
+      bar.style.setProperty("--ctx-pct",
+        (bp === F.NA || bp == null ? 0 : bp).toFixed(2) + "%");
       bar.classList.toggle("warn", lvl === "warn");
       bar.classList.toggle("crit", lvl === "crit");
       if (hint) hint.textContent = F.formatTokenCount(maxSeq) + " / " + F.formatTokenCount(ctxMax) +
         " · " + F.formatCtxPct(maxSeq, ctxMax); // §12-③：floor 显示（99.99% 非 100.0%）
       el.title = "精确值：" + String(maxSeq) + " / " + String(ctxMax) + " Token（剩余 " +
-        String(Math.max(0, ctxMax - maxSeq)) + "）· " + F.formatCtxPct(maxSeq, ctxMax);
-    } else if (hint) {
-      hint.textContent = "";
+        String(Math.max(0, ctxMax - maxSeq)) + "）· " + F.formatCtxPct(maxSeq, ctxMax) +
+        (_m && _m.partial ? "（部分字段缺失，显示已知部分）" : "");
+    } else {
+      // §12-R2 ④：有效序列 → 上限缺失/无效 → 清除上轮进度条/Tooltip/颜色/剩余
+      if (bar) {
+        bar.hidden = true;
+        bar.classList.remove("warn");
+        bar.classList.remove("crit");
+      }
+      el.title = "";
+      if (hint) hint.textContent = "";
     }
   }
 
@@ -3998,11 +4026,14 @@
       tr.appendChild(cell("Slot", "Slot " + (s.id == null ? "?" : s.id)));
       tr.appendChild(cell("状态", '<span class="slot-state' + (active ? " busy" : "") + '">' + (active ? "处理中" : "空闲") + "</span>", ""));
       var ctxHtml;
-      if (s.n_prompt_tokens != null && s.n_ctx != null) {
-        var pct = Math.min(100, s.n_prompt_tokens / s.n_ctx * 100);
-        var cls = pct >= 95 ? " crit" : (pct >= 85 ? " warn" : "");
+      // §12-R2 ⑤⑥：与概览/_slotContextCell 同一口径——formatCtxPct（floor，
+      // 99.99% 而非舍入的 100.0%）+ 85/95 阈值 + n_ctx<=0 禁 0/0 与除零
+      if (s.n_prompt_tokens != null && s.n_ctx != null && s.n_ctx > 0) {
+        var pct = F.ctxPercent(s.n_prompt_tokens, s.n_ctx);
+        var lvl = F.ctxLevel(pct);
+        var cls = lvl === "crit" ? " crit" : (lvl === "warn" ? " warn" : "");
         ctxHtml = F.formatTokenCount(s.n_prompt_tokens) + ' / ' + F.formatTokenCount(s.n_ctx) +
-          '<span class="slot-ctx-pct"> · ' + F.formatPercent(pct) + "</span>";
+          '<span class="slot-ctx-pct"> · ' + F.formatCtxPct(s.n_prompt_tokens, s.n_ctx) + "</span>";
       } else if (s.n_prompt_tokens != null) {
         ctxHtml = F.formatTokenCount(s.n_prompt_tokens);
       } else {

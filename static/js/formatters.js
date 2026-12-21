@@ -71,12 +71,21 @@
    *  floor 到 2 位小数（99.99%），防 toFixed 舍入造成满载假象
    *  （1048575/1048576 旧显 100.0%）。缺失/limit<=0 → NA。 */
   function formatCtxPct(used, limit) {
+    var p = ctxPctFloor(used, limit);
+    if (p === NA || p == null) return NA;
+    if (p >= 100) return "100%";
+    return p.toFixed(2).replace(/\.?0+$/, "") + "%";
+  }
+
+  /** §12-R2 ⑤：上下文使用率（数值，floor 到 2 位小数）——文本（formatCtxPct）
+   *  与进度条宽度（barWidth/--ctx-pct）共用此截断，根除文本 99.99% 而进度条
+   *  toFixed 舍入成 100.0% 的满载假象。仅 used>=limit 才返回 100；缺失/limit<=0 → NA。 */
+  function ctxPctFloor(used, limit) {
     if (isBad(used) || isBad(limit)) return NA;
     var u = Number(used), l = Number(limit);
     if (l <= 0) return NA;
-    if (u >= l) return "100%";
-    var floored = Math.floor((u / l) * 100 * 100) / 100;
-    return floored.toFixed(2).replace(/\.?0+$/, "") + "%";
+    if (u >= l) return 100;
+    return Math.floor((u / l) * 100 * 100) / 100;
   }
 
   /** 字节：B / KB / MB / GB（1024） */
@@ -231,6 +240,7 @@
     ctxPercent: ctxPercent,
     ctxLevel: ctxLevel,
     formatCtxPct: formatCtxPct,
+    ctxPctFloor: ctxPctFloor,
     formatBytes: formatBytes,
     formatMemory: formatMemory,
     formatVramMb: formatVramMb,

@@ -1156,3 +1156,93 @@ test('sec12: wiring — no independent pct / 70-90 thresholds', () => {
   assert.ok(sys.includes('formatCtxPct(seq, ctx)'),
     '_slotContextCell 必须用 formatCtxPct');
 });
+
+test('sec12-⑤: ctxPctFloor floor numeric (bar/text unified, no 100% illusion)', () => {
+  const f = mount('formatters').LM.fmt;
+  assert.equal(f.ctxPctFloor(1048575, 1048576), 99.99, '未达上限 floor 到 99.99（非 100）');
+  assert.equal(f.ctxPctFloor(1048576, 1048576), 100, '仅 used>=limit 才 100');
+  assert.equal(f.ctxPctFloor(2097152, 1048576), 100);
+  assert.equal(f.ctxPctFloor(524288, 1048576), 50);
+  assert.equal(f.ctxPctFloor(0, 1048576), 0);
+  assert.equal(f.ctxPctFloor(null, 1048576), '--');
+  assert.equal(f.ctxPctFloor(100, 0), '--');
+  assert.equal(f.ctxPctFloor(100, -5), '--');
+  // formatCtxPct 与 ctxPctFloor 同源（文本/进度条不再分裂）
+  assert.equal(f.formatCtxPct(1048575, 1048576), f.ctxPctFloor(1048575, 1048576) + '%');
+});
+
+test('sec12-⑤: _slotMaxSeq both-missing→unknown / idle→null / partial', () => {
+  const m = mountApp().LM.app._slotMaxSeq;
+  const unk = m([{id:0, is_processing:true, n_ctx:1048576}]);
+  assert.equal(unk.seq, null);
+  assert.equal(unk.unknown, true, '活跃但 Prompt/Decoded 同缺 → unknown（区别于空闲）');
+  assert.equal(m([{id:0, is_processing:false, n_ctx:4096}]), null, '全空闲 → null（空闲）');
+  const part = m([{id:0, is_processing:true, n_ctx:1048576, n_prompt_tokens:524288}]);
+  assert.equal(part.seq, 524288);
+  assert.equal(part.partial, true, '仅 n_prompt 在场 → partial');
+  assert.equal(part.unknown, false);
+  const mix = m([
+    {id:0, is_processing:true, n_ctx:1048576},
+    {id:1, is_processing:true, n_ctx:4096, n_prompt_tokens:2048, n_decoded:0},
+  ]);
+  assert.equal(mix.seq, 2048, '同缺 Slot 被跳过，不拖入 0 拉低 max');
+  assert.equal(mix.ctx, 4096);
+});
+
+test('sec12-⑤: renderCurrentSequence six states + floor bar', () => {
+  const a = mountApp();
+  const app = a.LM.app;
+  const bar = () => a.element('rtCurrentCtxBar');
+  // 真实 0：活跃 n_prompt=0 n_decoded=0 n_ctx>0 → 条可见 + 0.00%（非空闲/未知）
+  app._setCtxTestState('llamacpp', {slots: [
+    {id:0, is_processing:true, n_ctx:1048576, n_prompt_tokens:0, n_decoded:0}]});
+  app._renderCurrentSequence();
+  const zeroTxt = a.element('rtCurrentSeq').textContent;
+  assert.ok(zeroTxt !== '空闲' && zeroTxt !== '--', '真实 0 区别于空闲/未知: ' + zeroTxt);
+  assert.equal(bar().hidden, false);
+  assert.equal(bar().style['--ctx-pct'], '0.00%');
+  // 未知：活跃但 Prompt/Decoded 同缺 → -- + dim + 条隐藏
+  app._setCtxTestState('llamacpp', {slots: [{id:0, is_processing:true, n_ctx:1048576}]});
+  app._renderCurrentSequence();
+  assert.equal(a.element('rtCurrentSeq').textContent, '--');
+  assert.ok(a.element('rtCurrentSeq')._cls.has('dim'));
+  assert.equal(bar().hidden, true);
+  // 部分：仅 n_prompt → 已知部分 + title 标注
+  app._setCtxTestState('llamacpp', {slots: [
+    {id:0, is_processing:true, n_ctx:1048576, n_prompt_tokens:524288}]});
+  app._renderCurrentSequence();
+  assert.ok(a.element('rtCurrentCtxHint').textContent.includes('50%'));
+  assert.ok(a.element('rtCurrentSeq').title.includes('部分字段缺失'));
+  // 满载：used>=limit → 100% + --ctx-pct 100.00% + crit
+  app._setCtxTestState('llamacpp', {slots: [
+    {id:0, is_processing:true, n_ctx:1048576, n_prompt_tokens:1048576, n_decoded:0}]});
+  app._renderCurrentSequence();
+  assert.ok(a.element('rtCurrentCtxHint').textContent.includes('100%'));
+  assert.equal(bar().style['--ctx-pct'], '100.00%');
+  assert.ok(bar()._cls.has('crit'));
+  // n_ctx<=0 → 不显示 0/0，条隐藏
+  app._setCtxTestState('llamacpp', {slots: [
+    {id:0, is_processing:true, n_ctx:0, n_prompt_tokens:100, n_decoded:0}]});
+  app._renderCurrentSequence();
+  assert.equal(bar().hidden, true);
+  assert.ok(!a.element('rtCurrentCtxHint').textContent.includes('/'));
+  // 有效→上限缺失：清除上轮进度条/Tooltip/颜色
+  app._setCtxTestState('llamacpp', {slots: [
+    {id:0, is_processing:true, n_ctx:1048576, n_prompt_tokens:524288, n_decoded:0}]});
+  app._renderCurrentSequence();
+  assert.equal(bar().hidden, false);
+  app._setCtxTestState('llamacpp', {slots: [
+    {id:0, is_processing:true, n_prompt_tokens:524288, n_decoded:0}]});
+  app._renderCurrentSequence();
+  assert.equal(bar().hidden, true, '上限缺失 → 清除进度条');
+  assert.equal(a.element('rtCurrentSeq').title, '', '上限缺失 → 清除 Tooltip');
+  assert.ok(!bar()._cls.has('warn') && !bar()._cls.has('crit'), '清除颜色');
+});
+
+test('sec12-⑤: _ovContextView barWidth floor (not 100.0%)', () => {
+  const v = mountApp().LM.app._ovContextView;
+  assert.equal(v({display:'usage', used:1048575, limit:1048576}).barWidth, '99.99%');
+  assert.equal(v({display:'usage', used:1048576, limit:1048576}).barWidth, '100%');
+  assert.equal(v({display:'usage', used:524288, limit:1048576}).barWidth, '50%');
+  assert.equal(v({display:'usage', used:0, limit:1048576}).barWidth, '0%');
+});
