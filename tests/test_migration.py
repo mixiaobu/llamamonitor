@@ -60,7 +60,7 @@ class FreshDatabaseTests(unittest.TestCase):
             d = Database(Path(td) / "fresh.db", wal=False)
             try:
                 self.assertEqual(d.get_schema_version(), CURRENT_SCHEMA_VERSION)
-                self.assertEqual(d.get_schema_version(), 11)  # 1.4.2：v11（perf_config_events 时间线 + perf_requests 推理质量列）
+                self.assertEqual(d.get_schema_version(), 12)  # §12 复核轮：v12（strata_recon_pending 对账账本）
                 tables = {
                     r[0]
                     for r in d._connect().execute(
@@ -234,7 +234,7 @@ class LegacyMigrationTests(unittest.TestCase):
                 self.assertEqual(
                     d2._connect().execute(
                         "SELECT COUNT(*) FROM monitor_events WHERE event_type='migration'"
-                    ).fetchone()[0], 9,
+                    ).fetchone()[0], 10,
                 )
                 self.assertEqual(_snapshot(p), before)
             finally:
