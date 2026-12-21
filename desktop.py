@@ -351,12 +351,20 @@ def _tray_icon_path() -> Path:
 
 
 def _format_tokens(n: int | float) -> str:
+    """§12-① 统一 1024 进位：1024→1K / 1048576→1M / 1073741824→1G /
+    1099511627776→1T；小数 floor 到 2 位并去尾零（1048575→0.99M，绝不
+    造成满载假象）；<1024 原样整数。与 static/js/formatters.js
+    formatTokenCount 同表同语义（托盘/通知与页面显示一致）。"""
     n = int(n or 0)
-    if n >= 1_000_000:
-        return f"{n / 1_000_000:.2f}M"
-    if n >= 1_000:
-        return f"{n / 1_000:.1f}K"
-    return str(n)
+    neg = "-" if n < 0 else ""
+    a = abs(n)
+    for unit, div in (("T", 1_099_511_627_776), ("G", 1_073_741_824),
+                      ("M", 1_048_576), ("K", 1024)):
+        if a >= div:
+            v = (a * 100) // div / 100  # floor 到 2 位小数（整数运算）
+            s = f"{v:.2f}".rstrip("0").rstrip(".")
+            return f"{neg}{s}{unit}"
+    return str(a)
 
 
 def _message_box(message: str, icon: int = 0x10) -> None:

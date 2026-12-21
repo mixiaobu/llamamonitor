@@ -1,7 +1,7 @@
 /* ============================================================
  TokenMonitor — Formatters, 
  全应用唯一格式化入口。单位规范：
- Tokens: K/M/B（卡片）；tooltip 原始值带千分位
+ Tokens: K/M/G/T（1024 进位：1K=1024、1M=1048576，§12-①）；tooltip 原始值带千分位
  Memory: MiB / GiB
  Power: W；Energy: Wh / kWh
  Temperature: °C；Duration: ms / s / m / h / d
@@ -17,11 +17,14 @@
   }
 
   /**
- * Token 紧凑格式：1000 -> 1K，1234 -> 1.23K，1000000 -> 1M，1e9 -> 1B。
+ * Token 紧凑格式（§12-① 统一 1024 进位）：1024 -> 1K，1536 -> 1.5K，
+ * 4096 -> 4K，1048576 -> 1M，1073741824 -> 1G，1099511627776 -> 1T。
+ * 与 desktop.py _format_tokens 同表同语义；DB/API/计算保持精确整数，
+ * 本函数只负责展示缩写。
  *
- * AUDIT-1.1.1 BUG-1111-004：此前恒 2 位小数（"1.00K"/"5.50M"），整数倍数也带
- * 无意义尾零。改为最多 2 位有效小数并**去除尾零**（1.00K->1K、1.20K->1.2K、
- * 1.23K->1.23K），更紧凑且与 TPS 等其它数值的一致视觉密度对齐。
+ * AUDIT-1.1.1 BUG-1111-004：最多 2 位有效小数并**去除尾零**（1.00K->1K、
+ * 1.20K->1.2K、1.23K->1.23K）。§12-①：小数一律 **floor**（不四舍五入）——
+ * 1048575（不足 1M 阈值）显示 1023.99K，绝不因格式化造成「满载」假象。
  */
   function formatTokenCount(v) {
     if (isBad(v)) return NA;
@@ -29,12 +32,14 @@
     var neg = v < 0 ? "-" : "";
     var a = Math.abs(v);
     var compact = function (n) {
-      // toFixed(2) 后去尾零：1.00->"1"，1.20->"1.2"，1.23->"1.23"
-      return n.toFixed(2).replace(/\.?0+$/, "");
+      // floor 到 2 位小数后去尾零：1.00->"1"，1.20->"1.2"，1.23->"1.23"
+      var floored = Math.floor(n * 100) / 100;
+      return floored.toFixed(2).replace(/\.?0+$/, "");
     };
-    if (a >= 1e9) return neg + compact(a / 1e9) + "B";
-    if (a >= 1e6) return neg + compact(a / 1e6) + "M";
-    if (a >= 1e3) return neg + compact(a / 1e3) + "K";
+    if (a >= 1099511627776) return neg + compact(a / 1099511627776) + "T";
+    if (a >= 1073741824) return neg + compact(a / 1073741824) + "G";
+    if (a >= 1048576) return neg + compact(a / 1048576) + "M";
+    if (a >= 1024) return neg + compact(a / 1024) + "K";
     return neg + String(Math.round(a));
   }
 

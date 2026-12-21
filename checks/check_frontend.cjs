@@ -917,3 +917,26 @@ test('acceptance12-5: Slot 字段规范化接线——前端统一读顶层字�
   assert.ok(srv.includes('entry["n_decoded"] = _slot_field(s, "n_decoded")'),
     '/api/llama/slots 载荷必须保证顶层规范化字段');
 });
+
+test('acceptance12-1: Token 单位统一 1024 进位——formatTokenCount 对照表', () => {
+  const vm = require('node:vm');
+  const win = {};
+  win.window = win; // formatters.js IIFE 引用裸 LM——window 必须就是 vm 全局对象
+  vm.runInNewContext(fs.readFileSync('static/js/formatters.js', 'utf8'), win);
+  const fmt = win.LM.fmt;
+  const table = [
+    [999, '999'], [1023, '1023'], [1024, '1K'], [1536, '1.5K'], [4096, '4K'],
+    [8192, '8K'], [32768, '32K'], [65536, '64K'], [98304, '96K'],
+    [128000, '125K'], [131072, '128K'], [262144, '256K'], [524288, '512K'],
+    [1048575, '1023.99K'], [1048576, '1M'], [2097152, '2M'],
+    [1073741824, '1G'], [1099511627776, '1T'],
+  ];
+  for (const [input, expected] of table) {
+    assert.equal(fmt.formatTokenCount(input), expected,
+      `${input} → ${expected}`);
+  }
+  assert.equal(fmt.formatTokenCount(null), '--');
+  assert.equal(fmt.formatTokenCount(0), '0');
+  assert.equal(fmt.formatTokenCount(-1536), '-1.5K');
+  assert.equal(fmt.formatTokenCountFull(8324129), '8,324,129');
+});
