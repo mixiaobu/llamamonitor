@@ -779,4 +779,68 @@ Python 3.13.14（.venv-final）**，2026-12-18；原审计环境为 Linux。
 ### 提交链
 
 c218448（基线）→ 9cf3ddb（①）→ 3dfc6d3（②）→ 2017af2（③）→
-0435bb1（④）→ dfa2f2d（⑤诊断）→ f916fb0（⑩文档，HEAD，已推送）
+0435bb1（④）→ dfa2f2d（⑤诊断）→ f916fb0（⑩文档，HEAD，已推送）---
+
+## 第十二步专项核验（2026-12-21 · 任务书 m24689 · 基线 3659ebe）
+
+### 七节完成情况（全部红→绿闭环）
+
+- **① Token 单位统一 1024**（440d9eb）：formatTokenCount
+  （formatters.js，71 调用点）+ desktop.py _format_tokens 同表同语义；
+  1K=1024/1M=1048576/1G/1T；floor 边界（1048575→1023.99K，无满载假
+  象）；参数量/功率/频率/时间/网络/计费不动；strata_perf 九桶已 1024
+  （核验钉扎）。RED：node 1F + python 2F → GREEN 55/55 + 5/5。
+- **② 公式核验**（12d5d9f）：_with_derived（logical=prompt+cached+
+  output，MTP accepted 不重复计入；compute=prompt+output；mtp=
+  accepted/draft，draft=0→None）+ get_summary_aggregates 全表 SUM
+  （区间复用率=Σ/Σ：20%≠百分比平均 25% 钉扎）；既有钉扎核对：spec
+  示例（79265/2117342/85024/96.25%）/llama 映射/加权接受率/端点
+  复用率。
+- **③ Strata 跨轮对账**（4dd9016）：daily 累加原始 int(new_prompt or
+  0)——旧 max(0,·) 丢弃负修正（场景 B/C 逻辑 7680、应 4608，已复现）；
+  telescoping Σ(Δprompt−Δreused)=Δprompt_total−Δreused_total 保证
+  顺序/频率无关。13 用例 RED 5F→GREEN；strata 全家 200 OK。
+- **④ 上下文窗口核验**（feadb01，无代码改动）：字段语义已正确区分——
+  n_ctx_train（训练上限）/max_context=1048576（服务配置，9091 实测）/
+  slot n_ctx（单 Slot 实际）/n_prompt_tokens（当前输入）/n_decoded
+  （当前已生成）/kv_cache_usage_ratio（KV 占用，Strata 恒 NULL）/
+  kv_resident=32768（Resident 容量）/n_tokens_max（历史最大观测，非
+  上下文）/n_remain（最大允许输出）；n_predict 未使用。
+- **⑤ Slot 字段规范化**（2c624d1）：_slot_field 纯函数（顶层优先 =0
+  合法 → next_token 对象/数组扫描 → None）——三应用点（current_
+  context/_slots_public/slots 载荷 n_decoded+n_remain）+ 前端 4 读取点
+  统一 s.n_decoded/s.n_remain。15 用例 RED 7E+5E→GREEN；
+  check_frontend +1 → 54/54。
+- **⑥ 百分比/分桶边界**（feadb01）：ctxPercent/ctxLevel 统一纯函数
+  （app.js/system.js 内联 pct/85/95 → 单一来源）；check_frontend
+  acceptance12-6（3.125%/0→0/钳 100/NA/阈值边界 84.99-85-94.99-95/
+  接线）；分桶边界 [lo,hi) 全集钉扎（+2 用例）。
+- **⑦ 真实数据对账**（9091 只读观察）：三层一致——写入层 daily Δ ==
+  原始层 Δ 精确一致（464078/540/517；公式 1/2 ✓）；state 基线 ==
+  totals 精确一致；解析层 live Σ 精确窗口 == 净变化。上游批量 flush
+  （~35-70s/条大行+中间全零）+ 窗口边界 artifact（527834≈530827 单行）
+  解释解析层窗口差。逐请求 join：B 行 2623/2623+0/60/length 精确一致；
+  B 即时快照缺席 = 采集延迟 ≤2s（非 bug）。外部并发流量（74730/73625
+  token、复用率 95%+）扰动 live 阶段采样。同 prompt 37s 二次 fire 未
+  命中 Strata 缓存（reused=0——Strata 侧策略，非记账问题）。venv stub
+  父+真儿子架构确认单写者。详见 docs/METRICS_DEFINITIONS.md §13.5。
+
+### 验证（最终树）
+
+- 全量回归：**Ran 1221 tests, OK (skipped=1), 937.762s**（= 基线 1185
+  + ③13 + ⑤15 + ①5 + ②3）。
+- check_backend 8/8 OK；check_frontend **56/56**；verify_intervals
+  5/5 阶段通过；node --check ×6（app/charts/perf/polling/system/
+  formatters）= 0。
+- ui_audit（8912）：exit 0，page-fails 0，console-errors 0（68 镜，
+  artifacts/ui-160-sec12/）。
+- 30 镜：artifacts/ui-160-sec12-tokens/（5 页 × 1366×768/1920×1080/
+  390×844 × 深/浅；overflow 0；body 14px）——概览 1M 上下文/
+  82.43K/1M 使用率 8.1%、性能页 Slot 1/1 + 当前请求复用 91.97% +
+  可用数据 26 分钟等抽检确认。
+
+### 提交链
+
+3659ebe（基线）→ 4dd9016（③）→ 2c624d1（⑤）→ 440d9eb（①）→
+12d5d9f（②）→ feadb01（⑥+④ 核验）→（本提交：docs §12 附录 +
+METRICS §13 + CHANGELOG 用户节）

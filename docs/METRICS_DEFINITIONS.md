@@ -527,3 +527,102 @@ provider 组件任务（strata-*）不经注册表 work 包装器，回退读
 §10.3 的 1s 域四态文案契约（实时/轻微延迟/数据延迟/状态未知，固定
 2s/10s/30s 阈值）——该 badge 面向 1s 高频域，固定阈值更直观；§10.3 仅对
 它继续有效，其余页面一律走 LM.fresh 动态阈值。
+
+## 13. 1.6.0 第十二步专项核验增补（Token 单位 / 公式 / 上下文字段 / 对账）
+
+### 13.1 Token 显示单位（1024 进位）
+
+所有 Token 显示缩写一律 **1024 进位**：1K=1024、1M=1048576、
+1G=1073741824、1T=1099511627776。唯一实现点：
+`static/js/formatters.js formatTokenCount`（全应用 71 个调用点：卡片/
+图表轴/tooltip/详情）与 `desktop.py _format_tokens`（托盘/通知）——
+同表同语义。小数一律 **floor** 到 2 位并去尾零：1048575 显示
+1023.99K（绝不因格式化造成「满载」假象）；<1024 原样整数。
+**DB/API/计算/排序/筛选/百分比/分桶/导出全部保持精确整数**——缩写
+只发生在展示层，禁先缩写再计算、禁对历史数据换算。
+刻意不改动（各自规则，禁机械替换 1000）：参数量（`/1e9`+"B"）、
+功率（kW）、频率（GHz）、时间轴（ms→s）、网络、计费——仍 1000 进位。
+钉扎：check_frontend acceptance12-1（18 值对照表）+
+tests/test_token_units.py（desktop 对照表/边界/分桶核验）。
+
+### 13.2 Token 公式与跨轮对账
+
+- 总输入 = 新计算（prompt_tokens）+ 缓存复用（cached_tokens）
+- 逻辑总量 = prompt + cached + output —— **MTP 接受 Token 已含在
+  output 内，不得再次计入**（_with_derived 结构保证）
+- 计算总量 = prompt + output
+- 复用率 = Σcached / Σ(prompt+cached)（区间 = 分子总和/分母总和，
+  禁止对每日百分比做算术平均——get_summary_aggregates 全表 SUM）
+- MTP 接受率 = Σaccepted / Σdrafted（加权同规则；draft=0 → None）
+- 来源语义：**llama.cpp** `prompt_tokens_total`=实际处理（不含缓存）、
+  `prompt_tokens_cached_total`=复用；**Strata** `totals.prompt_tokens`=
+  **含缓存总量**、`totals.reused`=复用、`totals.output_tokens`=生成。
+- Strata 跨轮对账（12 步③）：字段分批更新（输入先/缓存先）使逐轮
+  new_prompt=Δprompt−Δreused 出现负值；每日累加**原始记录负修正**
+  （旧版 max(0,·) 丢弃修正 → 重复累计：场景 B 逻辑 7680、应 4608）。
+  原始累加后 telescoping 成立：Σ(Δprompt−Δreused)=Δprompt_total−
+  Δreused_total，同起点终点在上报顺序/采集频率不同下终态一致。
+  live_samples.prompt_delta 保留负值（诚实展示）。跨午夜：修正落在
+  到达日（两日合计守恒）。钉扎：
+  tests/test_strata_token_reconciliation.py（13 用例）。
+- 取消/失败/思考/工具调用/视觉/多轮请求：计入累计 totals（服务级
+  Counter 已包含）；无独立「取消 Token」来源，不凭空推算。
+
+### 13.3 上下文语义字段表（12 步④/⑤）
+
+| 概念 | 字段 | 来源 | 备注 |
+|---|---|---|---|
+| 训练上限 | n_ctx_train | llama.cpp /props | 理论上限，非运行上限 |
+| 服务配置上限 | max_context | Strata /health·engine；llama /props n_ctx | 9091 实测 1048576 |
+| 单 Slot 实际上限 | n_ctx | /slots 每 Slot | 运行时实际上限 |
+| 当前输入 | n_prompt_tokens | /slots | Slot 当前上下文占用（滑动窗口/压缩后语义，非累计） |
+| 当前已生成 | n_decoded | /slots 顶层或 next_token | §12-⑤ 规范化 |
+| 当前序列长度 | n_prompt_tokens + n_decoded | 计算 | 概览进度条/Slot 表 |
+| KV 实际占用 | kv_cache_usage_ratio | llama.cpp | Strata 恒 NULL（UI 隐藏） |
+| KV Resident 容量 | kv_resident | Strata engine | 9091 实测 32768——**非**运行上限 |
+| 历史最大观测 | n_tokens_max | llama.cpp | **非**当前上下文；仅作生成预算回退 |
+| 最大允许输出 | n_remain | next_token | 剩余生成预算 |
+
+Slot 字段规范化（server.py `_slot_field`）：顶层优先（=0 是合法值——
+decode 未开始，与 collector._update_slot_tps 语义一致）；回退
+next_token（对象，或数组中带该字段的首个 dict 元素）；缺失/null/
+非数字（bool/str）→ None（前端 --，不伪造 0）。应用点：
+current_context、_slots_public、/api/llama/slots 载荷（保证顶层
+n_decoded/n_remain）。多 Slot 并发：单活跃 Slot 才出 usage，多 Slot
+保持 busy 显示。钉扎：tests/test_slot_normalization.py（15 用例）。
+
+### 13.4 上下文百分比与分桶边界（12 步⑥）
+
+- `ctxPercent(used, limit)` = min(100, used/limit×100) 全整数除法；
+  limit≤0/缺失 → NA；`ctxLevel`：≥95 crit / ≥85 warn / 其余 ok
+  （概览进度条与性能页 Slot 表统一阈值来源）。
+- 分析页上下文分桶 CTX_BUCKETS：[lo,hi) 左闭右开（0-2K/2K-8K/8K-32K/
+  32K-64K/64K-128K/128K-256K/256K-512K/512K-1M/1M+），缺失
+  prompt_tokens 不归任何桶；空桶不输出。
+- 未知 → `--`，真实 0 → `0`（不得混淆）。
+- 钉扎：check_frontend acceptance12-6 + tests/test_token_units.py
+  边界值全集（0/1/999/1000/1023/1024/1025/…/1048575/1048576/十亿级）。
+
+### 13.5 真实数据对账结论（12 步⑦，9091 只读观察）
+
+三层对比（30s 静默窗口 + fire A/B 请求）：
+
+- **写入层（daily_usage）Δ == 原始层（9091 totals）Δ 精确一致**
+  （cached 464078==464078、output 540==540、new 517==ΔP−ΔR）——
+  公式 1/2 成立。
+- **state 基线 == totals 精确一致**（43199641/40553829/352541）——
+  基线链连续（venv stub 父+真儿子架构确认单写者）。
+- 解析层（live_samples 逐轮 delta）Σ 在精确窗口下 == 净变化；上游
+  Strata 为**批量 flush**（~35-70s 一条大行 + 中间全零），窗口边界
+  artifact 可解释单行级差异（527834 ≈ 530827 单行）。
+- 逐请求（request_id join）：8912 perf_requests 行 == 9091
+  requests[] 原始（B：2623/2623+0/60/length 精确一致）；perf_requests
+  列为 prompt_tokens/prompt_new/cached_tokens（无 prompt_total/reused
+  列——读取方字段名注意）。
+- 刚完成的请求（B）不在即时快照 = 采集延迟 ≤2s（下轮出现）——非 bug。
+- 9091 存在外部并发流量（74730/73625 token 请求、复用率 95%+）：
+  live 段反映并发请求之一，阶段采样受扰动；逐请求对比不受影响。
+- 同一 prompt 37s 内二次 fire 未命中 Strata 缓存（B reused=0）——
+  缓存策略在 Strata 侧，非记账问题。
+- 托盘/历史页：托盘走同一 daily 行源（_format_tokens 1024 ✓）；
+  gaps/events 与本轮无关。
