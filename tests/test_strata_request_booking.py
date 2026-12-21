@@ -352,6 +352,131 @@ class RequestBookingTests(StrataCollectorTestBase):
         self.assertEqual(row[2:], (3_072, 1_024, 64),
                          "来源 B：新计算 3072/复用 1024/输出 64")
 
+    # ---- §12-R3 节二：升级惰性播种 ----
+
+    def test_upgrade_lazy_seed_no_rebook(self):
+        """§12-R3 节二：旧版已把 r1 记入 perf_requests（delta 已入账）而
+        覆盖水位未建；升级后首次采集相同 totals+requests=[r1]，惰性播种
+        _wm>=r1.start_ts → 不重新归属（4608→9216 双记修复）。"""
+        t1 = datetime(2024, 1, 15, 20, 0, 0).timestamp()
+        conn = self.db._connect()
+        conn.execute(
+            "INSERT INTO perf_requests(server_id, instance_id, request_id,"
+            " start_ts, prompt_tokens, prompt_new, cached_tokens,"
+            " output_tokens, finish) VALUES(?,?,?,?,?,?,?,?,?)",
+            ("127.0.0.1:9091", "inst", "r1", t1, 4_096, 1_024, 3_072, 512,
+             "stop"))
+        conn.commit()
+        self.set_endpoint("/metrics", _metrics(
+            _totals(14_096, 5_072, 1_212),
+            [_req("r1", t1, "stop", 4_096, 3_072, 512)]))
+        self.run_round()
+        n = conn.execute(
+            "SELECT COUNT(*) FROM strata_booked_requests").fetchone()[0]
+        self.assertEqual(n, 0,
+                         "旧版已记录请求升级后不得重新归属（节二惰性播种）")
+
+    # ---- §12-R3 节六 B：回滚不污染去重缓存 ----
+
+    def test_rollback_does_not_pollute_seen(self):
+        """§12-R3 节六问题 B：事务中途 SQL 异常（触发器 ABORT）回滚不得
+        污染 _recon_seen；移除触发器重试同一请求正常入账（而非永久标记
+        已入账恒 0）。轮 1 先成功入账 r0 建立覆盖水位（_wm=t0）——避免
+        重试轮惰性播种把失败轮 _persist_perf 已记入 perf_requests 的 r1
+        再次跳过（§2 交互）。"""
+        t0 = datetime(2024, 1, 15, 19, 0, 0).timestamp()
+        t1 = datetime(2024, 1, 15, 20, 0, 0).timestamp()
+        req0 = _req("r0", t0, "stop", 4_096, 0, 64)
+        req1 = _req("r1", t1, "stop", 4_096, 0, 64)
+        # 轮 1：成功入账 r0（建立水位 _wm=t0；r0 入 seen）
+        self.set_endpoint("/metrics", _metrics(
+            _totals(14_096, 2_000, 764), [dict(req0)]))
+        self.run_round()
+        # 触发器：r1 的 INSERT 中止 → 轮 2 整事务回滚
+        conn = self.db._connect()
+        conn.execute(
+            "CREATE TRIGGER trg_abort_booked BEFORE INSERT ON "
+            "strata_booked_requests WHEN NEW.request_key LIKE '%:r1' "
+            "BEGIN SELECT RAISE(ABORT, 'injected'); END")
+        conn.commit()
+        self.set_endpoint("/metrics", _metrics(
+            _totals(14_096, 2_000, 764), [dict(req0), dict(req1)]))
+        try:
+            self.run_round()          # r1 INSERT → ABORT → 回滚
+        except Exception:
+            pass                        # 采集器可能吞异常——无论哪种回滚已发生
+        conn.execute("DROP TRIGGER trg_abort_booked")
+        conn.commit()
+        seen_keys = list(getattr(self.db, "_recon_seen", {}).keys())
+        self.assertFalse(any(k.endswith(":r1") for k in seen_keys),
+                         "回滚不得污染 _recon_seen（节六问题 B）")
+        # 重试：r1 正常入账（r0 在 seen 跳过；r1.start_ts=t1 > _wm=t0 不被水位跳过）
+        self.set_endpoint("/metrics", _metrics(
+            _totals(14_096, 2_000, 764), [dict(req0), dict(req1)]))
+        self.run_round()
+        keys = [b[0] for b in conn.execute(
+            "SELECT request_key FROM strata_booked_requests").fetchall()]
+        self.assertEqual(len(keys), 2, "r0+r1 各自入账一次")
+        self.assertTrue(any(k.endswith(":r1") for k in keys),
+                        "回滚后重试 r1 须正常入账（节六问题 B）")
+
+    # ---- §12-R3 节七：同 epoch+rid 两服务身份 ----
+
+    def test_two_service_same_epoch_rid_isolated(self):
+        """§12-R3 节七：相同 epoch(since)+相同 request_id 的两服务不得串档
+        ——各自独立入账（旧版键仅 epoch:id 时第二服务得 0）。"""
+        t1 = datetime(2024, 1, 15, 20, 0, 0).timestamp()
+        req = _req("r1", t1, "stop", 4_096, 0, 64)
+        self.set_endpoint("/metrics", _metrics(
+            _totals(14_096, 2_000, 764), [dict(req)]))
+        self.run_round()                       # 服务 A 9091
+        cfg_b = make_config(url="http://127.0.0.1:9092", poll_interval=2.0)
+        cfg_b.llama_server.provider = "strata"
+        col_b = StrataCollector(cfg_b, self.db, clock=self.clock)
+        self.collector = col_b
+        self._install_mocks()
+        self.set_endpoint("/metrics", _metrics(
+            _totals(14_096, 2_000, 764), [dict(req)]))
+        self.run_round()                       # 服务 B 9092——同 epoch+rid
+        conn = self.db._connect()
+        keys = [b[0] for b in conn.execute(
+            "SELECT request_key FROM strata_booked_requests").fetchall()]
+        self.assertEqual(len(keys), 2, "两服务各自入账 r1 一次")
+        self.assertEqual(len(set(keys)), 2,
+                         "身份含服务（provider:server_id）——不得串档")
+        rows = conn.execute(
+            "SELECT server_id, prompt_tokens, cached_tokens, output_tokens"
+            " FROM daily_usage_by_source WHERE date = ? ORDER BY server_id",
+            (DAY1,)).fetchall()
+        by_sid = {r[0]: tuple(r[1:]) for r in rows}
+        self.assertEqual(by_sid.get("127.0.0.1:9091"), (4_096, 0, 64))
+        self.assertEqual(by_sid.get("127.0.0.1:9092"), (4_096, 0, 64),
+                         "同 epoch+rid 两服务——第二服务不得为 0")
+
+    # ---- §12-R3 节七：48h 重放持久水位 ----
+
+    def test_48h_replay_watermark_prevents_rebook(self):
+        """§12-R3 节七：booked 被 48h 保留清理后上游仍保留旧请求；持久
+        覆盖水位防重放重入账（4608→9216 修复）。"""
+        t1 = datetime(2024, 1, 15, 20, 0, 0).timestamp()
+        req = _req("r1", t1, "stop", 4_096, 0, 64)
+        self.set_endpoint("/metrics", _metrics(
+            _totals(14_096, 2_000, 764), [dict(req)]))
+        self.run_round()
+        conn = self.db._connect()
+        self.assertEqual(
+            conn.execute(
+                "SELECT COUNT(*) FROM strata_booked_requests").fetchone()[0],
+            1, "r1 已入账")
+        conn.execute("DELETE FROM strata_booked_requests")   # 模拟 48h 清理
+        conn.commit()
+        self.set_endpoint("/metrics", _metrics(
+            _totals(14_096, 2_000, 764), [dict(req)]))
+        self.run_round()                       # 重放——水位防重入账
+        by_date = self._daily_by_date()
+        self.assertEqual(by_date.get(DAY1), (4_096, 0, 64),
+                         "booked 清理后持久水位防旧请求重入账（节七）")
+
 
 if __name__ == "__main__":
     unittest.main()
