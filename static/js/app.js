@@ -613,6 +613,68 @@
 
   /* 当前序列长度（§66/§133：所有活跃 Slot 的 n_prompt_tokens + n_decoded 最大值；
    无活跃 Slot -> "空闲"，不显示 --）。含上下文占用进度条（§77）。 */
+  /* §12-④：最大序列 Slot 与同 Slot 窗口上限（分子分母同源）。
+     空闲 Slot 排首位也不污染分母（旧版取第一个非空 n_ctx →
+     128K/4K·100% 假象，应 128K/1M·12.5%）。全空闲/无 slots → null。
+     纯函数导出仅供 check_frontend。 */
+  function _slotMaxSeq(slots) {
+    var maxSeq = null, ctxMax = null;
+    for (var i = 0; i < (slots || []).length; i++) {
+      var s = slots[i];
+      if (!s || !s.is_processing) continue;
+      var seq = 0;
+      if (s.n_prompt_tokens != null) seq += s.n_prompt_tokens;
+      if (s.n_decoded != null) seq += s.n_decoded; // §12-⑤：后端规范化顶层字段
+      if (maxSeq == null || seq > maxSeq) {
+        maxSeq = seq;
+        ctxMax = s.n_ctx != null ? s.n_ctx : null;
+      }
+    }
+    return maxSeq == null ? null : { seq: maxSeq, ctx: ctxMax };
+  }
+
+  /* §12-③：概览上下文显示视图（纯函数导出仅供 check_frontend）——
+     pct/阈值统一 F.ctxPercent/F.ctxLevel（85/95）；显示文本 floor
+     （formatCtxPct：99.99% 而非 toFixed 舍入的 100.0%）；Tooltip
+     精确整数+剩余；仅 used>=limit 才显满载。 */
+  function _ovContextView(cc) {
+    if (cc && cc.display === "busy") {
+      return {
+        display: "busy",
+        text: (cc.busy_slots == null ? F.NA : String(cc.busy_slots)) +
+          " / " + (cc.total_slots != null ? String(cc.total_slots) : F.NA) + " Slot",
+        title: "忙碌 Slot / 总 Slot（无可靠上下文占用数据）",
+        pctText: "", barWidth: "0%", dataLevel: "low", sub: "", subHidden: true,
+      };
+    }
+    if (!cc || cc.display !== "usage" || !cc.limit) {
+      return { display: "na", text: F.NA, title: "", pctText: "",
+               barWidth: "0%", dataLevel: "low", sub: "", subHidden: true };
+    }
+    var pct = F.ctxPercent(cc.used, cc.limit);
+    var lvl = F.ctxLevel(pct);
+    var remaining = cc.limit - cc.used;
+    var pctText = F.formatCtxPct(cc.used, cc.limit);
+    return {
+      display: "usage",
+      text: F.formatTokenCount(cc.used) + " / " + F.formatTokenCount(cc.limit),
+      title: "精确值：" + String(cc.used) + " / " + String(cc.limit) + " Token" +
+        (remaining >= 0 ? "（剩余 " + String(remaining) + "）" : "") +
+        " · " + pctText,
+      pctText: pctText,
+      barWidth: Math.max(0, Math.min(100, pct)).toFixed(1) + "%",
+      dataLevel: lvl === "crit" ? "high" : (lvl === "warn" ? "mid" : "low"),
+      sub: "使用率 " + pctText,
+      subHidden: false,
+    };
+  }
+
+  /* §12-③ 验收钩子：check_frontend 注入 Slot 数据并实际执行渲染函数。 */
+  function _setCtxTestState(provider, slotsData) {
+    state.provider = provider;
+    state.slotsData = slotsData;
+  }
+
   function renderCurrentSequence() {
     // 1.3.0：llama.cpp 专属（Strata 模式下隐藏，且不由 slots 数据驱动）
     if (state.provider === "strata") return;
@@ -621,23 +683,14 @@
     var hint = $("rtCurrentCtxHint");
     if (!el) return;
     var slots = state.slotsData && state.slotsData.slots;
-    var ctxMax = null;
-    var maxSeq = null;
-    if (slots) {
-      for (var i = 0; i < slots.length; i++) {
-        var s = slots[i];
-        if (ctxMax == null && s.n_ctx != null) ctxMax = s.n_ctx;
-        if (s.is_processing) {
-          var seq = 0;
-          if (s.n_prompt_tokens != null) seq += s.n_prompt_tokens;
-          if (s.n_decoded != null) seq += s.n_decoded; // §12-⑤：后端规范化顶层字段（顶层/next_token 对象/数组统一解析）
-          if (maxSeq == null || seq > maxSeq) maxSeq = seq;
-        }
-      }
-    }
+    // §12-④：分子分母同 Slot（_slotMaxSeq 纯函数）
+    var _m = _slotMaxSeq(slots);
+    var maxSeq = _m ? _m.seq : null;
+    var ctxMax = _m ? _m.ctx : null;
     if (maxSeq == null) {
       el.textContent = "空闲";
       el.classList.remove("dim");
+      el.title = "";
       if (bar) bar.hidden = true;
       if (hint) hint.textContent = "";
       return;
@@ -652,7 +705,9 @@
       bar.classList.toggle("warn", lvl === "warn");
       bar.classList.toggle("crit", lvl === "crit");
       if (hint) hint.textContent = F.formatTokenCount(maxSeq) + " / " + F.formatTokenCount(ctxMax) +
-        " · " + F.formatPercent(pct);
+        " · " + F.formatCtxPct(maxSeq, ctxMax); // §12-③：floor 显示（99.99% 非 100.0%）
+      el.title = "精确值：" + String(maxSeq) + " / " + String(ctxMax) + " Token（剩余 " +
+        String(Math.max(0, ctxMax - maxSeq)) + "）· " + F.formatCtxPct(maxSeq, ctxMax);
     } else if (hint) {
       hint.textContent = "";
     }
@@ -2420,28 +2475,16 @@
     // 上下文已用 / 上限（条形占比；data-level：<70 accent / ≥70 warning / ≥90 error）
     var ccEl = $("ovCurrentContext"), barEl = $("ovContextBarFill"), ccSub = $("ovCurrentContextSub");
     if (ccEl) {
-      var cc = i.current_context;
-      if (cc && cc.display === "usage" && cc.limit) {
-        ccEl.textContent = F.formatTokenCount(cc.used) + " / " + F.formatTokenCount(cc.limit);
-        var pct = Math.min(100, (cc.used / cc.limit) * 100);
-        ccEl.title = "精确值：" + String(cc.used) + " / " + String(cc.limit) + " Token（" + F.formatPercent(pct) + "）";
-        if (barEl) {
-          barEl.style.width = Math.max(0, Math.min(100, pct)).toFixed(1) + "%";
-          barEl.setAttribute("data-level", pct >= 90 ? "high" : pct >= 70 ? "mid" : "low");
-        }
-        if (ccSub) { ccSub.textContent = "使用率 " + F.formatPercent(pct); ccSub.hidden = false; }
-      } else if (cc && cc.display === "busy") {
-        ccEl.textContent = (cc.busy_slots == null ? F.NA : String(cc.busy_slots)) +
-          " / " + (cc.total_slots != null ? String(cc.total_slots) : F.NA) + " Slot";
-        ccEl.title = "忙碌 Slot / 总 Slot（无可靠上下文占用数据）";
-        if (barEl) { barEl.style.width = "0%"; barEl.setAttribute("data-level", "low"); }
-        if (ccSub) { ccSub.textContent = ""; ccSub.hidden = true; }
-      } else {
-        ccEl.textContent = F.NA;
-        ccEl.title = "";
-        if (barEl) { barEl.style.width = "0%"; barEl.setAttribute("data-level", "low"); }
-        if (ccSub) { ccSub.textContent = ""; ccSub.hidden = true; }
+      // §12-③：显示视图统一 _ovContextView 纯函数（pct/阈值 85/95 →
+      // low/mid/high；floor 显示 99.99%；Tooltip 精确整数+剩余）
+      var v = _ovContextView(i.current_context);
+      ccEl.textContent = v.text;
+      ccEl.title = v.title;
+      if (barEl) {
+        barEl.style.width = v.barWidth;
+        barEl.setAttribute("data-level", v.dataLevel);
       }
+      if (ccSub) { ccSub.textContent = v.sub; ccSub.hidden = v.subHidden; }
     }
     // 草稿接受率（MTP）四态 + 来源/分母说明（规格：说明来源和分母）
     var mtpEl = $("ovMtpRate"), mtpSub = $("ovMtpSub");
@@ -5015,6 +5058,11 @@
     // 1.6.0 问题4 + 验收②：soft 保留范围/分块拉取纯函数导出仅供 check_frontend 单测
     _histSoftLimit: _histSoftLimit,
     _histFetchChunks: _histFetchChunks,
+    // §12-③④：上下文显示纯函数 + 渲染验收钩子（仅供 check_frontend）
+    _slotMaxSeq: _slotMaxSeq,
+    _ovContextView: _ovContextView,
+    _renderCurrentSequence: renderCurrentSequence,
+    _setCtxTestState: _setCtxTestState,
     // 1.6.0 问题6：Strata 活跃 Slot 纯函数导出仅供 check_frontend 单测
     _strataActiveSlots: _strataActiveSlots,
     // 设置页"服务器"卡复用已有 /api/status 轮询状态

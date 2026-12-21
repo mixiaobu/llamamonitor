@@ -580,8 +580,9 @@ tests/test_token_units.py（desktop 对照表/边界/分桶核验）。
 | 当前序列长度 | n_prompt_tokens + n_decoded | 计算 | 概览进度条/Slot 表 |
 | KV 实际占用 | kv_cache_usage_ratio | llama.cpp | Strata 恒 NULL（UI 隐藏） |
 | KV Resident 容量 | kv_resident | Strata engine | 9091 实测 32768——**非**运行上限 |
-| 历史最大观测 | n_tokens_max | llama.cpp | **非**当前上下文；仅作生成预算回退 |
-| 最大允许输出 | n_remain | next_token | 剩余生成预算 |
+| 历史最大观测 | n_tokens_max | llama.cpp | **非**当前上下文；**非**生成预算（§12-⑥ 删除回退——历史峰值≠允许输出） |
+| 当前剩余生成预算 | n_remain | next_token（回退顶层 n_remain/n_remaining，§12-⑤） | 本请求还能生成多少；**非**最大允许输出 |
+| 单请求允许输出上限 | max_tokens（n_predict） | /slots params / 请求参数 | 请求级配置；缺失→null（不回退 n_tokens_max，§12-⑥） |
 
 Slot 字段规范化（server.py `_slot_field`）：顶层优先（=0 是合法值——
 decode 未开始，与 collector._update_slot_tps 语义一致）；回退
@@ -596,6 +597,12 @@ n_decoded/n_remain）。多 Slot 并发：单活跃 Slot 才出 usage，多 Slot
 - `ctxPercent(used, limit)` = min(100, used/limit×100) 全整数除法；
   limit≤0/缺失 → NA；`ctxLevel`：≥95 crit / ≥85 warn / 其余 ok
   （概览进度条与性能页 Slot 表统一阈值来源）。
+- `formatCtxPct(used, limit)`（§12-③ 显示文本）：仅 used>=limit 显
+  「100%」；接近上限 floor 到 2 位小数（1048575/1048576 → 「99.99%」，
+  防 toFixed 舍入满载假象）；缺失/limit≤0 → NA。
+- 分子分母同 Slot（§12-④）：当前序列长度与其 n_ctx 必须来自同一
+  Slot（`_slotMaxSeq`）——空闲 Slot 排首位不污染分母；多 Slot 取
+  最大序列 Slot 的窗口，每 Slot 独立占用看 Slot 表。
 - 分析页上下文分桶 CTX_BUCKETS：[lo,hi) 左闭右开（0-2K/2K-8K/8K-32K/
   32K-64K/64K-128K/128K-256K/256K-512K/512K-1M/1M+），缺失
   prompt_tokens 不归任何桶；空桶不输出。

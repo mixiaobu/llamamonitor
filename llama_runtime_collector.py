@@ -96,7 +96,7 @@ _MODEL_META_ALLOWED = {
 _SLOT_ALLOWED_TOP = {
     "id", "n_ctx", "speculative", "is_processing", "id_task",
     "n_prompt_tokens", "n_prompt_tokens_processed", "n_prompt_tokens_cache",
-    "n_decoded", "n_remaining", "is_stream", "has_next_token",
+    "n_decoded", "n_remaining", "n_remain", "is_stream", "has_next_token",
 }
 # 采样参数白名单（"常用"集合——不默认展示几十个内部参数）
 _SLOT_PARAMS_ALLOWED = {
@@ -154,13 +154,35 @@ def sanitize_slot(raw: dict) -> dict:
             "n_remain": _num_or_none(nt.get("n_remain")),
             "n_decoded": _num_or_none(nt.get("n_decoded")),
         }
-    elif isinstance(nt, list) and nt and isinstance(nt[0], dict):
-        out["next_token"] = {
-            "has_next_token": bool(nt[0].get("has_next_token")),
-            "has_new_line": bool(nt[0].get("has_new_line")),
-            "n_remain": _num_or_none(nt[0].get("n_remain")),
-            "n_decoded": _num_or_none(nt[0].get("n_decoded")),
-        }
+    elif isinstance(nt, list) and nt:
+        # §12-⑤：数组=每位置一个 dict（旧版本形态）——全元素扫描合并，
+        # 每字段取首个非空值（旧版只读首元素：[{"x":1},{"n_decoded":512}]
+        # 会丢 512）。
+        merged: dict = {}
+        for item in nt:
+            if not isinstance(item, dict):
+                continue
+            for k in ("has_next_token", "has_new_line", "n_remain", "n_decoded"):
+                if k not in merged and item.get(k) is not None:
+                    merged[k] = item.get(k)
+        if merged:
+            out["next_token"] = {
+                "has_next_token": bool(merged.get("has_next_token")),
+                "has_new_line": bool(merged.get("has_new_line")),
+                "n_remain": _num_or_none(merged.get("n_remain")),
+                "n_decoded": _num_or_none(merged.get("n_decoded")),
+            }
+    # §12-⑤：n_remain 解析——next_token 缺失/无值时回退顶层 n_remain →
+    # n_remaining（旧版顶层 n_remain 被白名单丢弃、n_remaining 未映射）。
+    _fb = _num_or_none(raw.get("n_remain"))
+    if _fb is None:
+        _fb = _num_or_none(raw.get("n_remaining"))
+    if _fb is not None:
+        if "next_token" not in out:
+            out["next_token"] = {"has_next_token": None, "has_new_line": None,
+                                 "n_remain": _fb, "n_decoded": None}
+        elif out["next_token"].get("n_remain") is None:
+            out["next_token"]["n_remain"] = _fb
     params = raw.get("params")
     if isinstance(params, dict):
         out["params"] = _whitelist(params, _SLOT_PARAMS_ALLOWED)

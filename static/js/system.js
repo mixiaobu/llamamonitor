@@ -693,7 +693,7 @@
     var cls = "slot-ctx" + (lvl === "crit" ? " crit" : (lvl === "warn" ? " warn" : ""));
     return '<td class="' + cls + '" data-label="上下文">' +
       F.formatTokenCount(seq) + ' / ' + F.formatTokenCount(ctx) +
-      '<span class="slot-ctx-pct"> · ' + F.formatPercent(pct) + '</span></td>';
+      '<span class="slot-ctx-pct"> · ' + F.formatCtxPct(seq, ctx) + '</span></td>';
   }
   function _slotDetailHTML(s) {
     var p = (s.params || {});
@@ -838,6 +838,7 @@
     refreshLlamaInfo: refreshLlamaInfo,
     refreshLlamaSlots: refreshLlamaSlots,
     renderSlotsOnly: renderSlotsOnly,
+    _slotContextCell: _slotContextCell, // §12-③ 验收：Slot 表上下文单元格
     renderCoreHeat: renderCoreHeat,
     getLive: function () { return systemLive; },
     getLiveSummary: function () { return systemLiveSummary; },

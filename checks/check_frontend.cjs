@@ -14,12 +14,27 @@ function mount(file) {
   }));
   const element = id => {
     if (id === 'serverConnStatus') return null;
-    if (!controls.has(id)) controls.set(id, {
-      id, value:'', textContent:'', innerHTML:'', dataset:{}, hidden:false, checked:false,
-      handlers: {}, querySelectorAll(){return []}, closest(){return null},
-      classList:{add(){},remove(){},toggle(){}},style:{},
-      addEventListener(type,fn){(this.handlers[type] ||= []).push(fn)}
-    });
+    if (!controls.has(id)) {
+      // §12-③ 验收：classList 有状态（可读 warn/crit）+ style.setProperty 记录
+      const el = {
+        id, value:'', textContent:'', innerHTML:'', dataset:{}, hidden:false, checked:false,
+        handlers: {}, querySelectorAll(){return []}, closest(){return null},
+        style: { setProperty(k, v) { this[k] = v; } },
+        addEventListener(type,fn){(this.handlers[type] ||= []).push(fn)},
+      };
+      const cls = new Set();
+      el._cls = cls;
+      el.classList = {
+        add(...xs){xs.forEach(x=>cls.add(x));},
+        remove(...xs){xs.forEach(x=>cls.delete(x));},
+        toggle(x, on){
+          if (on === undefined) { if (cls.has(x)) cls.delete(x); else cls.add(x); }
+          else if (on) cls.add(x); else cls.delete(x);
+        },
+        contains(x){return cls.has(x);},
+      };
+      controls.set(id, el);
+    }
     return controls.get(id);
   };
   const segCbs = {};
@@ -972,4 +987,172 @@ test('acceptance12-6: 上下文百分比与预警级别统一纯函数', () => {
     'app.js 不得保留内联 pct 计算');
   assert.ok(!sys.includes('Math.min(100, seq / ctx'),
     'system.js 不得保留内联 pct 计算');
+});
+
+// ================= §12 复核轮 ③④：上下文显示/同 Slot/实际渲染 =================
+
+function mountApp() {
+  const controls = new Map();
+  const element = id => {
+    if (id === 'serverConnStatus') return null;
+    if (!controls.has(id)) {
+      const el = {
+        id, value:'', textContent:'', innerHTML:'', dataset:{}, hidden:false, checked:false,
+        handlers: {}, querySelectorAll(){return []}, closest(){return null},
+        style: { setProperty(k, v) { this[k] = v; } },
+        addEventListener(type,fn){(this.handlers[type] ||= []).push(fn)},
+      };
+      const cls = new Set();
+      el._cls = cls;
+      el.classList = {
+        add(...xs){xs.forEach(x=>cls.add(x));},
+        remove(...xs){xs.forEach(x=>cls.delete(x));},
+        toggle(x, on){
+          if (on === undefined) { if (cls.has(x)) cls.delete(x); else cls.add(x); }
+          else if (on) cls.add(x); else cls.delete(x);
+        },
+        contains(x){return cls.has(x);},
+      };
+      controls.set(id, el);
+    }
+    return controls.get(id);
+  };
+  // app.js 加载期引用多命名空间（icons.brand/nav.initCompact/…）——
+  // Proxy 兜底：任意属性返回 noop 函数；fmt 由 formatters.js 先行注入。
+  const proxyNS = () => new Proxy({}, {get: function () { return function () { return undefined; }; }});
+  const apiStub = new Proxy({async get(){return {}}, async post(){return {}}}, {
+    get(target, prop) {
+      if (prop in target) return target[prop];
+      return function () { return undefined; };   // isLocal 等加载期引用兜底
+    },
+  });
+  // app.js 加载期引用难以穷举（icons.brand/nav.initCompact/api.isLocal/
+  // X.register/…）——LM 本身也是 Proxy：未知命名空间给 noop 函数 Proxy。
+  const LMBase = {fmt:{}, ui: proxyNS(), nav: proxyNS(), charts: proxyNS(),
+                  icons: proxyNS(), api: apiStub};
+  const LM = new Proxy(LMBase, {
+    get(target, prop) {
+      if (prop in target) return target[prop];
+      return proxyNS();
+    },
+  });
+  const docEl = () => ({style:{setProperty(){}}, classList:{add(){},remove(){},toggle(){},contains(){return false}},
+                        appendChild(){}, setAttribute(){}, addEventListener(){}, dataset:{}, remove(){}});
+  const document = {getElementById:element, querySelectorAll(){return []}, querySelector(){return null},
+                    addEventListener(){}, createElement(){return docEl();},
+                    documentElement:docEl(),
+                    body:{appendChild(){}, classList:{add(){},remove(){},toggle(){}}}};
+  const window = {LM, addEventListener(){}, matchMedia(){return {matches:false, addEventListener(){}, removeEventListener(){}}},
+                  devicePixelRatio:1, location:{hash:'', search:''}};
+  const ctx = {LM, window, document, console, setTimeout, clearTimeout, setInterval, clearInterval};
+  vm.createContext(ctx);
+  vm.runInNewContext(fs.readFileSync('static/js/formatters.js','utf8'), ctx);
+  vm.runInNewContext(fs.readFileSync('static/js/app.js','utf8'), ctx);
+  return {LM, element};
+}
+
+test('sec12-③: formatCtxPct floor display', () => {
+  const a = mount('formatters');
+  const f = a.LM.fmt;
+  assert.equal(f.formatCtxPct(1048575, 1048576), '99.99%');
+  assert.equal(f.formatCtxPct(1048576, 1048576), '100%');
+  assert.equal(f.formatCtxPct(2097152, 1048576), '100%');
+  assert.equal(f.formatCtxPct(524288, 1048576), '50%');
+  assert.equal(f.formatCtxPct(131072, 1048576), '12.5%');
+  assert.equal(f.formatCtxPct(0, 1048576), '0%');
+  assert.equal(f.formatCtxPct(null, 1048576), '--');
+  assert.equal(f.formatCtxPct(100, 0), '--');
+  assert.equal(f.formatCtxPct(100, -5), '--');
+});
+
+test('sec12-④: _slotMaxSeq same-slot numerator/denominator', () => {
+  const a = mountApp();
+  const m = a.LM.app._slotMaxSeq;
+  const idleFirst = [
+    {id:0, is_processing:false, n_ctx:4096},
+    {id:1, is_processing:true, n_ctx:1048576, n_prompt_tokens:4096, n_decoded:126976},
+  ];
+  const r = m(idleFirst);
+  assert.equal(r.seq, 131072);
+  assert.equal(r.ctx, 1048576, '分母取最大序列的同 Slot（空闲 Slot 首位不污染）');
+  const r2 = m([idleFirst[1], idleFirst[0]]);
+  assert.equal(r2.ctx, 1048576, '顺序变化不影响');
+  assert.equal(m([{id:0, is_processing:false, n_ctx:4096}]), null);
+  const r3 = m([{id:0, is_processing:true, n_prompt_tokens:10}]);
+  assert.equal(r3.seq, 10);
+  assert.equal(r3.ctx, null, '缺 n_ctx → null（不伪造）');
+  const r4 = m([
+    {id:0, is_processing:true, n_ctx:4096, n_prompt_tokens:4096},
+    {id:1, is_processing:true, n_ctx:1048576, n_prompt_tokens:131072},
+  ]);
+  assert.equal(r4.seq, 131072);
+  assert.equal(r4.ctx, 1048576);
+});
+
+test('sec12-③: renderCurrentSequence actual rendering', () => {
+  const a = mountApp();
+  const app = a.LM.app;
+  app._setCtxTestState('llamacpp', {slots: [
+    {id:0, is_processing:false, n_ctx:4096},
+    {id:1, is_processing:true, n_ctx:1048576, n_prompt_tokens:4096, n_decoded:126976},
+  ]});
+  app._renderCurrentSequence();
+  assert.equal(a.element('rtCurrentSeq').textContent, '128K');
+  const hint = a.element('rtCurrentCtxHint').textContent;
+  assert.ok(hint.includes('128K / 1M'), hint);
+  assert.ok(hint.includes('12.5%'), hint);
+  const bar = a.element('rtCurrentCtxBar');
+  assert.equal(bar.style['--ctx-pct'], '12.50%');
+  assert.ok(!bar._cls.has('warn') && !bar._cls.has('crit'));
+  // 接近满载：1048575 → 99.99%（非 100.0%）+ crit 颜色
+  app._setCtxTestState('llamacpp', {slots: [
+    {id:0, is_processing:true, n_ctx:1048576, n_prompt_tokens:1048575},
+  ]});
+  app._renderCurrentSequence();
+  const hint2 = a.element('rtCurrentCtxHint').textContent;
+  assert.ok(hint2.includes('99.99%'), hint2);
+  assert.ok(!hint2.includes('100.0%'), hint2);
+  assert.ok(bar._cls.has('crit'), '≥95 → crit');
+  // 全空闲 → 空闲
+  app._setCtxTestState('llamacpp', {slots: [{id:0, is_processing:false, n_ctx:4096}]});
+  app._renderCurrentSequence();
+  assert.equal(a.element('rtCurrentSeq').textContent, '空闲');
+});
+
+test('sec12-③: _ovContextView overview view', () => {
+  const a = mountApp();
+  const v = a.LM.app._ovContextView;
+  const near = v({display:'usage', used:1048575, limit:1048576});
+  assert.ok(near.pctText.includes('99.99%'), JSON.stringify(near));
+  assert.ok(near.title.includes('1048575'), near.title);
+  assert.equal(near.dataLevel, 'high');
+  const full = v({display:'usage', used:1048576, limit:1048576});
+  assert.ok(full.pctText.includes('100%'));
+  const busy = v({display:'busy', busy_slots:2, total_slots:4});
+  assert.ok(busy.text.includes('2 / 4'), busy.text);
+  assert.equal(v(null).text, '--');
+});
+
+test('sec12-③: _slotContextCell floor display', () => {
+  const a = mount('system');
+  // system.js :21 `var F = LM.fmt` 为引用——补装真实 formatters 即可见
+  Object.assign(a.LM.fmt, mount('formatters').LM.fmt);
+  const cell = a.LM.system._slotContextCell;
+  const html = cell({is_processing:true, n_prompt_tokens:1048575, n_decoded:0, n_ctx:1048576});
+  assert.ok(html.includes('99.99%'), html);
+  assert.ok(!html.includes('100.0%'), html);
+  assert.ok(cell({is_processing:false, n_ctx:4096}).includes('--'));
+});
+
+test('sec12: wiring — no independent pct / 70-90 thresholds', () => {
+  const app = fs.readFileSync('static/js/app.js','utf8');
+  assert.ok(!/Math\.min\(100, \(cc\.used \/ cc\.limit\)/.test(app),
+    'ovCurrentContext 独立 pct 必须移除');
+  assert.ok(!/pct >= 90 \? "high" : pct >= 70/.test(app),
+    '70/90 阈值必须统一为 ctxLevel 85/95');
+  assert.ok(app.includes('_slotMaxSeq(slots)'),
+    'renderCurrentSequence 必须用 _slotMaxSeq');
+  const sys = fs.readFileSync('static/js/system.js','utf8');
+  assert.ok(sys.includes('formatCtxPct(seq, ctx)'),
+    '_slotContextCell 必须用 formatCtxPct');
 });

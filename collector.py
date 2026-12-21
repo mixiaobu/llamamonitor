@@ -944,7 +944,8 @@ class MetricsCollector:
           live_samples 窗口计算（5 分钟加权平均，与 /api/throughput 同口径）；
         - requests / slots：_compute_activity 维护的 requests_state（0-vs-null）；
         - tokens：当前活动 slot 的 prompt/generated（无活动 slot = None）；
-          max_tokens = slot 参数 max_tokens 或 n_tokens_max；
+          max_tokens = slot 参数 max_tokens（请求级配置；缺失 → null，
+          §12-⑥ 删除 n_tokens_max 历史峰值回退）；
         - freshness：sample_timestamp = 最近 HOT 成功（/metrics 或 /slots）；
         - diagnostics：HOT 循环诊断 + 各端点健康（§16/§31）。
         严格 0-vs-null：缺失/不支持字段 = None。
@@ -976,9 +977,8 @@ class MetricsCollector:
             if self._is_usable_number(mt):
                 max_tokens_now = float(mt)
             break
-        if max_tokens_now is None and self._is_usable_number(
-                (snap or {}).get("n_tokens_max")):
-            max_tokens_now = float(snap["n_tokens_max"])
+        # §12-⑥：n_tokens_max 是历史峰值观测，不是允许输出上限——删除回退；
+        # 缺 slot params.max_tokens（请求级配置）→ null（不伪造预算）。
         age_ms = (
             int(max(0.0, (now - self.sample_timestamp) * 1000))
             if self.sample_timestamp is not None else None

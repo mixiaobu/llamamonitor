@@ -67,6 +67,18 @@
     return p >= 95 ? "crit" : (p >= 85 ? "warn" : "ok");
   }
 
+  /** §12-③：上下文使用率显示文本——仅 used>=limit 才显「100%」；接近上限时
+   *  floor 到 2 位小数（99.99%），防 toFixed 舍入造成满载假象
+   *  （1048575/1048576 旧显 100.0%）。缺失/limit<=0 → NA。 */
+  function formatCtxPct(used, limit) {
+    if (isBad(used) || isBad(limit)) return NA;
+    var u = Number(used), l = Number(limit);
+    if (l <= 0) return NA;
+    if (u >= l) return "100%";
+    var floored = Math.floor((u / l) * 100 * 100) / 100;
+    return floored.toFixed(2).replace(/\.?0+$/, "") + "%";
+  }
+
   /** 字节：B / KB / MB / GB（1024） */
   function formatBytes(n) {
     if (isBad(n)) return NA;
@@ -218,6 +230,7 @@
     formatTokenCountFull: formatTokenCountFull,
     ctxPercent: ctxPercent,
     ctxLevel: ctxLevel,
+    formatCtxPct: formatCtxPct,
     formatBytes: formatBytes,
     formatMemory: formatMemory,
     formatVramMb: formatVramMb,
