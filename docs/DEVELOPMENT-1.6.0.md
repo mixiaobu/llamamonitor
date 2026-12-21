@@ -844,3 +844,60 @@ c218448（基线）→ 9cf3ddb（①）→ 3dfc6d3（②）→ 2017af2（③）�
 3659ebe（基线）→ 4dd9016（③）→ 2c624d1（⑤）→ 440d9eb（①）→
 12d5d9f（②）→ feadb01（⑥+④ 核验）→（本提交：docs §12 附录 +
 METRICS §13 + CHANGELOG 用户节）
+---
+
+## 独立复核修复轮（2026-12-21 · 任务书 m25079 · 七节）
+
+### ①② 跨轮对账账本 + 负 TPS/窗口平均（291a971）
+
+- 根因链：4dd9016 删 max(0,·) 后负修正直入 daily_usage → 当天/当小时
+  负数（复现：23:59:57 基线→23:59:59 输入+4096→00:00:01 缓存+3072→
+  00:00:03 输入+1024：次日 prompt=-2048/reuse=300%）。
+- 设计：strata_recon_pending（v12 迁移）双向待匹配账本——借方=正
+  new_prompt 净额入账登记（原始时间桶 date/hour + live 行 id +
+  provider/server_id）；贷方=负 new_prompt 无借方可配时挂起。每轮
+  (provider, server_id) FIFO：正轮消费贷方（净额=新 Prompt−已匹配，
+  净额>0 登记借方）；负轮消费借方（修正落回原始桶：daily_usage[date]
+  +by_source+live_samples 原行 prompt_delta），超额转贷方挂起。本轮
+  入账=净额（负轮恒 0）——visible 桶恒 >=0、逻辑>=计算、复用率
+  0-100%。epoch 变化→挂起额冲入 unattributed state
+  （strata:recon:unattributed:{sid}）并清空；服务切换按来源隔离；
+  账本随 apply_sample 单事务（_apply_recon，回滚安全）。守恒：
+  Σdaily.prompt = Σ原始 new_prompt + Σunattributed − Σ挂起贷方。
+- ②：stats.tps 负值守卫；prompt_tps=引擎实时速率优先否则 net>0?tps:
+  None；_throughput_window_avg 只统计 delta>0 且 seconds 非 None 的
+  匹配样本。
+- 测试：test_strata_recon_ledger.py 16 用例（RED 7F+8E → GREEN）+
+  重写 2 既有（真跨午夜/结算净额）。strata 全家 216 OK。
+- 实现期 4 个 bug：get_recon_pending SELECT 缺 provider（KeyError）→
+  局部变量；credit append 缺 side 字段（默认 debit）；超额→unattributed
+  设计修正为→贷方挂起；测试断言 3 处推导错误。
+
+### ③④⑤⑥ 上下文显示/同 Slot/sanitize/max_tokens（f7e41f9）
+
+- ③ formatCtxPct（floor 2 位；used>=limit→100%；NA 守卫）+ 三处渲染
+  接线 + Tooltip 精确整数+剩余 + 概览 70/90→ctxLevel 85/95
+  （_ovContextView 纯函数：crit→high/warn→mid/ok→low）。
+- ④ _slotMaxSeq：分子分母同 Slot（复现 Slot0 idle 4096+Slot1 active
+  1048576/131072 → 128K/1M·12.5%）。
+- ⑤ sanitize_slot：数组全元素扫描合并；n_remain 白名单+解析
+  （next_token→顶层 n_remain→n_remaining）；真实链路测试（原始
+  JSON→sanitize→真实 LlamaRuntimeCollector→build_app→/api/overview
+  used=4608 + /api/llama/slots n_remain=1024）。
+- ⑥ collector 删 n_tokens_max 回退；METRICS §13.3 三行修正。
+- 测试：test_slot_chain_sec12.py 11 用例（RED 4F+2E → GREEN）+
+  check_frontend +6（62/62；mountApp 双 vm+全 Proxy 兜底——app.js
+  加载期引用 icons.brand/nav.initCompact/api.isLocal/X.register 等
+  不可穷举）。
+- 验证：v12 迁移真实库（8912/8913 schema 12/12）；check_backend 8/8；
+  verify_intervals 5/5；ui_audit 0/0（artifacts/ui-160-sec12-review）；
+  30 镜重截（overflow 0/font 14px，artifacts/ui-160-sec12-tokens）。
+
+### ⑦ 收尾
+
+- 全量回归首轮 1248 Ran 7F：5 处 v11 钉扎断言（migration 事件元组/
+  user_version×3/fresh 库/迁移事件计数 9→10）+2 桌面线程泄漏（高负载
+  偶发，隔离 32/32）。修复后模块级全绿；最终全量复跑
+  （_live_test/reg_sec12_final.log）。
+- 提交链：c218448（基线）→ 291a971（①②）→ f7e41f9（③④⑤⑥）→
+  45168d1（测试同步）→（本提交：docs）。
