@@ -998,10 +998,15 @@ _ovContextView barWidth）→ 66/66。
   key-2026-09 + 校验和匹配 + manifest==files）。下载核对（manifest cb7cda5/542B、
   sig 772af0f、SHA256SUMS 065b49b、ZIP e731c6e5/31402806、EXE 8b2ac8cc/24700809）。
 - 旧本地 hash 存档：ZIP 8db343cd…、Setup EXE c794bd42…。
-- validate_release.py 1.1.2：§1-§5 全过；仅 §6/§7 报 Setup EXE PE ProductVersion
-  1.5.0（期望 1.1.2）——定位：version.py@v1.1.2 tag="1.1.2" 正确、portable EXE
-  （ZIP 内）PE=1.1.2 正确、唯 Setup EXE（Inno Setup installer）PE=1.5.0——GitHub
-  release installer 盖章异常，恢复继承而非引入。
+- validate_release.py 1.1.2：§1-§5 全过；仅 §6/§7 报 PE ProductVersion 1.5.0
+  （期望 1.1.2）——**§12-R3 节九更正**：:236 §6/§7 实际检查的是
+  release_dir/../dist/LlamaMonitor/LlamaMonitor.exe（当前 1.5.0 源码构建的
+  dist 主程序，PE=1.5.0 属预期非异常），并非 Setup EXE 自身。四源实测
+  （ProductVersion + SHA256 前 16）：dist 主程序=1.5.0（119895f6…）；
+  GitHub v1.1.2 Setup EXE（Inno installer，8b2ac8cc…）PE ProductVersion=None
+  （Inno Setup 不盖该资源）；ZIP 内 LlamaMonitor.exe=1.1.2 ✓（bbe40fb9…）。
+  旧结论"唯 Setup EXE PE=1.5.0 盖章异常"系误attributed——1.5.0 来自 dist
+  主程序；v1.1.2 恢复本身无版本异常（§6/§7 的 1.5.0 是 dist 而非发布资产）。
 - 教训：内部构建显式确认 worktree/版本/cwd/产物目录（禁再写根目录）。
 
 ### ⑦ 最终验收

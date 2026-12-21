@@ -2502,11 +2502,14 @@ class StrataCollector:
             # 上报顺序/采集频率不同下终态一致（1024/3072/512，
             # tests/test_strata_token_reconciliation.py 钉扎）。cached/output
             # 保留 0 下限（epoch 内计数器单调，仅安全网）。
-            # §12-R2 ①：请求级入账开启（能力开）→ 日期行由请求承接（delta 只
-            # 补 drafts/seconds）；能力关 → 净额 delta 入账（轮一行为）。
-            "prompt_tokens": 0 if _capability else _net_prompt,
-            "cached_tokens": 0 if _capability else int(max(0, reused or 0)),
-            "output_tokens": 0 if _capability else int(max(0, output or 0)),
+            # §12-R3：delta 为完整性锚——始终入账（不再因 requests 存在而关闭）。
+            # 账本已把 _net_prompt 调整为"本轮应入账净额"（正轮=消费贷方后净额、
+            # 负轮=0 由修正落回原始桶）；请求级归属由 _book_requests 的余额修正
+            # 承接（见 db.py）。telescoping：Σ(Δprompt−Δreused)=Δprompt_total−
+            # Δreused_total，终态与上报顺序/采集频率无关。
+            "prompt_tokens": _net_prompt,
+            "cached_tokens": int(max(0, reused or 0)),
+            "output_tokens": int(max(0, output or 0)),
             "draft_tokens": int(max(0, drafts or 0)),
             "accepted_tokens": int(max(0, accepted or 0)),
             "prompt_seconds": prompt_seconds or 0.0,

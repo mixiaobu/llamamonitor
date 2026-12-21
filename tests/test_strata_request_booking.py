@@ -256,8 +256,10 @@ class RequestBookingTests(StrataCollectorTestBase):
         self.run_round()
         before = self._daily_by_date().get(DAY1)
         self.assertEqual(before, (4_096, 0, 64))
-        # 重置统计（隔离库）——Counter baseline 保留
-        self.db.reset_statistics()
+        # 重置统计（隔离库）——Counter baseline 保留；§12-R3 节三：传注入时钟
+        # （FakeClock），避免 reset_at=time.time()（真实 2026）与测试请求时间
+        # （2024-01）量纲不一致导致水位误跳过新请求
+        self.db.reset_statistics(now=self.clock.now())
         conn = self.db._connect()
         n_pending = conn.execute(
             "SELECT COUNT(*) FROM strata_recon_pending").fetchone()[0]
