@@ -2841,8 +2841,13 @@ def build_app(
             return hit[2]
         if len(_perf_stats_cache) > 256:  # 防御：参数空间异常大（脚本扫描）时清空重聚
             _perf_stats_cache.clear()
-        rows = db.get_perf_requests(server_id, start, end, 50000, 0, pid, **f_kw)
-        truncated = len(rows) >= 50000
+        # §12-R2（§4）：取 50001 行区分"正好 50000"与">50000"——旧
+        # len(rows)>=50000 在正好 50000 行时误报截断（LIMIT 50000 无法区分）；
+        # 多取一行，>50000 才截断并裁回 50000。
+        rows = db.get_perf_requests(server_id, start, end, 50001, 0, pid, **f_kw)
+        truncated = len(rows) > 50000
+        if truncated:
+            rows = rows[:50000]
         stats = await asyncio.to_thread(strata_perf.compute_stats, rows)
         # 同窗基线：1.6 #9 baseline_id 指定时仅该档案（同窗同筛选）；
         # 否则按 1.4.2 §5——选定档案时用不限档案的全量，未选档案时 null

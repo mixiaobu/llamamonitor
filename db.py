@@ -1527,7 +1527,10 @@ class Database:
             except ValueError:
                 continue
             v = float(row["value"])
-            if v <= 0:
+            # §1.6.1：非正余额参与聚合——旧版（≤1.6.0）跨小时/午夜错位产生的
+            # 负 unattr 键必须计入，sum(hours)==daily 守恒才对（v1.6.1 起净额锚
+            # + 修正落回原始桶，正常路径不再产生负余额；此处为升级路径兜底）。
+            if abs(v) <= 1e-9:
                 continue
             _f = _parts[3]
             if _f == "prompt_tokens":
@@ -1920,6 +1923,30 @@ class Database:
                     _up_daily(_k[1], _col[0], _col[1], _col[2])
                     _up_source(_k[1], provider, server_id,
                                _col[0], _col[1], _col[2])
+                    if _f == "prompt_tokens":
+                        # §1.6.1：归属同步消费对账账本借方（同桶 FIFO）——账本
+                        # 与 unattr 保持同步，否则后续缓存修正会 FIFO 错配归属
+                        # 已消费的陈旧借方（跨日修正落错桶）。
+                        _drem = _t
+                        for _dr in conn.execute(
+                                "SELECT id, amount FROM strata_recon_pending"
+                                " WHERE provider = ? AND server_id = ?"
+                                " AND amount > 0 AND bucket_date = ?"
+                                " AND bucket_hour = ? ORDER BY id",
+                                (provider, server_id, _k[1],
+                                 _k[2])).fetchall():
+                            if _drem <= 1e-9:
+                                break
+                            _amt = float(_dr["amount"])
+                            _dt = min(_amt, _drem)
+                            _drem -= _dt
+                            if _amt - _dt <= 1e-9:
+                                conn.execute("DELETE FROM strata_recon_pending"
+                                             " WHERE id = ?", (_dr["id"],))
+                            else:
+                                conn.execute(
+                                    "UPDATE strata_recon_pending SET amount = ?"
+                                    " WHERE id = ?", (_amt - _dt, _dr["id"]))
             if (bpr + int(book[0]) >= pr and brc + int(book[1]) >= rc
                     and bot + int(book[2]) >= ot):
                 newly_booked_keys.append(key)       # 足额→提交后才标 seen（节六）

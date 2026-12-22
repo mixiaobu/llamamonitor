@@ -232,6 +232,181 @@ class StrataTokenReconciliationTests(StrataCollectorTestBase):
                          "结算净额：输入行被修正为 1024、修正轮 0、无负值")
 
 
+def _req(rid="r1", start=None, p=4096, c=3072, o=512):
+    """完成请求明细（Strata /metrics requests[] 字段口径）。"""
+    return {"id": rid, "time": start, "duration_s": 0.5, "finish": "stop",
+            "prompt_tokens": p, "prompt_total": p, "prompt_read": p - c,
+            "reused": c, "output_tokens": o, "prompt_ms": 100., "decode_ms": 200.}
+
+
+def _metrics_req(counters, requests, since=1000.0):
+    payload = _totals(*counters, since=since)
+    payload["requests"] = requests
+    return payload
+
+
+class StrataCrossHourMidnightBookingTests(StrataCollectorTestBase):
+    """§1.6.1 节一：跨整点/跨午夜分轮上报 + 请求级入账回归（场景 A/B/C）。
+
+    净额锚 + 修正落回原始借方桶 + 归属回拨同步消费借方——负余额不再落
+    采集小时/日；_avail/回拨/hourly 无需忽略负桶（v1.6.0 旧版：A hourly
+    7680≠daily 4608、B 次日 −3072、C 首日 −2048）。
+    """
+
+    BASE = (10_000, 2_000, 700)
+    PROMPT = (14_096, 2_000, 700)
+    CACHE = (10_000, 5_072, 700)
+    END = (14_096, 5_072, 1_212)
+
+    def _run_rounds_at(self, rounds):
+        for dt, counters, reqs in rounds:
+            self.clock.set_wall(dt.timestamp())
+            self.set_endpoint("/metrics", _metrics_req(counters, reqs))
+            self.run_round(advance=0)
+
+    def _by_date(self):
+        conn = self.db._connect()
+        rows = conn.execute(
+            "SELECT date, prompt_tokens, cached_tokens, output_tokens"
+            " FROM daily_usage ORDER BY date").fetchall()
+        return {r[0]: tuple(r[1:]) for r in rows if any(r[1:])}
+
+    def _unattr_keys(self):
+        conn = self.db._connect()
+        return [r[0] for r in conn.execute(
+            "SELECT metric_name FROM state"
+            " WHERE metric_name LIKE 'strata:recon:unattr:%'")]
+
+    def _assert_settled(self, start_date, start_hour):
+        """终态：仅开始日 (1024,3072,512)、unattr 无残留、开始小时 4608。"""
+        self.assertEqual(
+            self._by_date(), {start_date: (EXP_PROMPT, EXP_CACHED, EXP_OUTPUT)},
+            "仅请求开始日有 (1024,3072,512)，其余日期为 0/不存在")
+        self.assertEqual(self._unattr_keys(), [],
+                         "归属结算后 unattr 应无残留（含负余额）")
+        hours = self.db.get_hourly_business(start_date)
+        self.assertEqual(sum(h["logical_tokens"] for h in hours), 4608,
+                         "小时合计 == daily 逻辑总量（守恒）")
+        target = [h for h in hours if h["hour"] == start_hour]
+        self.assertEqual(len(target), 1)
+        self.assertEqual(target[0]["logical_tokens"], 4608)
+        self.assertEqual(
+            (target[0]["prompt_tokens"], target[0]["cached_tokens"],
+             target[0]["output_tokens"]),
+            (EXP_PROMPT, EXP_CACHED, EXP_OUTPUT))
+
+    def test_a_cross_hour_input_first(self):
+        """场景 A（跨整点+输入先到）：12:59:54 基线 / 12:59:58 +4096 /
+        13:00:02 终态+明细（开始 12:59:55）。
+
+        旧版：修正 −3072 落 h13 负桶（hourly 忽略）→ h12=7680✗；
+        修复后：修正落回 h12 原始桶 → h12=4608、unattr 无残留。
+        """
+        start = datetime(2024, 1, 15, 12, 59, 55).timestamp()
+        self._run_rounds_at([
+            (datetime(2024, 1, 15, 12, 59, 54), self.BASE, []),
+            (datetime(2024, 1, 15, 12, 59, 58), self.PROMPT, []),
+            (datetime(2024, 1, 15, 13, 0, 2), self.END, [_req(start=start)]),
+        ])
+        self._assert_settled("2024-01-15", 12)
+
+    def test_b_cross_midnight_input_first(self):
+        """场景 B（跨午夜+输入先到）：同序列改 23:59:58 → 次日 00:00:02。
+
+        旧版：日1=(4096,3072,512)、日2=(−3072,0,0)、概览负 Token✗；
+        修复后：修正落回日1 h23 → 日2 全零、全程无负数。
+        """
+        start = datetime(2024, 1, 15, 23, 59, 55).timestamp()
+        self._run_rounds_at([
+            (datetime(2024, 1, 15, 23, 59, 54), self.BASE, []),
+            (datetime(2024, 1, 15, 23, 59, 58), self.PROMPT, []),
+            (datetime(2024, 1, 16, 0, 0, 2), self.END, [_req(start=start)]),
+        ])
+        self._assert_settled("2024-01-15", 23)
+        conn = self.db._connect()
+        negs = conn.execute(
+            "SELECT date FROM daily_usage WHERE prompt_tokens < 0"
+            " OR cached_tokens < 0 OR output_tokens < 0").fetchall()
+        self.assertEqual(negs, [], "daily 不得出现负 Token")
+
+    def test_c_cache_first_cross_midnight(self):
+        """场景 C（缓存先到+跨午夜）：中间累计 (10000,5072,700)。
+
+        旧版：日1 p=−2048、日2 p=3072✗；修复后：贷方挂起与次日输入
+        结算（净额锚），全部落开始日。
+        """
+        start = datetime(2024, 1, 15, 23, 59, 55).timestamp()
+        self._run_rounds_at([
+            (datetime(2024, 1, 15, 23, 59, 54), self.BASE, []),
+            (datetime(2024, 1, 15, 23, 59, 58), self.CACHE, []),
+            (datetime(2024, 1, 16, 0, 0, 2), self.END, [_req(start=start)]),
+        ])
+        self._assert_settled("2024-01-15", 23)
+
+    def test_request_late_arrival_settles(self):
+        """请求迟到：totals 先行到终态（明细未上报），明细晚一轮再到——
+        迟到归属后 daily/hourly 守恒、unattr 清零、不重复入账。"""
+        start = datetime(2024, 1, 15, 12, 59, 55).timestamp()
+        self._run_rounds_at([
+            (datetime(2024, 1, 15, 12, 59, 54), self.BASE, []),
+            (datetime(2024, 1, 15, 12, 59, 58), self.PROMPT, []),
+            (datetime(2024, 1, 15, 13, 0, 2), self.END, []),      # 明细未到
+            (datetime(2024, 1, 15, 13, 0, 6), self.END, [_req(start=start)]),
+        ])
+        self._assert_settled("2024-01-15", 12)
+
+    def test_rollback_then_retry_cross_hour(self):
+        """事务回滚：跨小时修正轮写失败 → daily/unattr/账本整体回滚无半截；
+        下轮重试收敛到同一终态。"""
+        start = datetime(2024, 1, 15, 12, 59, 55).timestamp()
+        self.clock.set_wall(datetime(2024, 1, 15, 12, 59, 54).timestamp())
+        self.set_endpoint("/metrics", _metrics_req(self.BASE, []))
+        self.run_round(advance=0)
+        self.clock.set_wall(datetime(2024, 1, 15, 12, 59, 58).timestamp())
+        self.set_endpoint("/metrics", _metrics_req(self.PROMPT, []))
+        self.run_round(advance=0)
+        original = self.db.apply_sample
+        state = {"fail": True}
+
+        def flaky(*a, **k):
+            if state["fail"]:
+                state["fail"] = False
+                raise sqlite3.OperationalError("injected write failure")
+            return original(*a, **k)
+
+        self.db.apply_sample = flaky
+        self.clock.set_wall(datetime(2024, 1, 15, 13, 0, 2).timestamp())
+        self.set_endpoint("/metrics", _metrics_req(self.END, [_req(start=start)]))
+        try:
+            self.run_round(advance=0)
+        except sqlite3.OperationalError:
+            pass  # collector 吞写异常亦同——验证回滚本身
+        self.db.apply_sample = original
+        self.assertEqual(self._by_date().get("2024-01-15"), (4096, 0, 0),
+                         "失败轮整体回滚：daily 停在轮2 锚、修正/归属未落")
+        self.clock.set_wall(datetime(2024, 1, 15, 13, 0, 6).timestamp())
+        self.set_endpoint("/metrics", _metrics_req(self.END, [_req(start=start)]))
+        self.run_round(advance=0)
+        self._assert_settled("2024-01-15", 12)
+
+    def test_restart_continues_settlement_cross_hour(self):
+        """重启后继续结算：跨小时修正轮之间重建 collector（借方账本/状态
+        基线自 DB 恢复）→ 终态一致。"""
+        start = datetime(2024, 1, 15, 12, 59, 55).timestamp()
+        self.clock.set_wall(datetime(2024, 1, 15, 12, 59, 54).timestamp())
+        self.set_endpoint("/metrics", _metrics_req(self.BASE, []))
+        self.run_round(advance=0)
+        self.clock.set_wall(datetime(2024, 1, 15, 12, 59, 58).timestamp())
+        self.set_endpoint("/metrics", _metrics_req(self.PROMPT, []))
+        self.run_round(advance=0)
+        self.collector = StrataCollector(self.cfg, self.db, clock=self.clock)
+        self._install_mocks()
+        self.clock.set_wall(datetime(2024, 1, 15, 13, 0, 2).timestamp())
+        self.set_endpoint("/metrics", _metrics_req(self.END, [_req(start=start)]))
+        self.run_round(advance=0)
+        self._assert_settled("2024-01-15", 12)
+
+
 class StrataParserNegativeDeltaTests(unittest.TestCase):
     """解析器级：normalize_totals_sample 不截断负 new_prompt（调用方职责）。"""
 
