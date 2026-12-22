@@ -12,11 +12,11 @@ import sys
 import unittest
 from pathlib import Path
 
-_TOOLS = Path(__file__).resolve().parent.parent / "tools"
-if str(_TOOLS) not in sys.path:
-    sys.path.insert(0, str(_TOOLS))
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
 
-from soak_test import SoakSimulation  # noqa: E402
+from soak_engine import SoakSimulation  # noqa: E402
 
 # 1 天 @ poll 60s = 1440 轮（约 20s/次）：跨一个午夜，事件足够密集
 DAYS = 1
