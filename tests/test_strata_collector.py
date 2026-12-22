@@ -59,6 +59,9 @@ class StrataCollectorTestBase(unittest.TestCase):
         self._install_mocks()
 
     def tearDown(self):
+        loop = getattr(self, "_round_loop", None)
+        if loop is not None and not loop.is_closed():
+            loop.close()
         self.db.close()
         self.tmp.cleanup()
 
@@ -112,7 +115,16 @@ class StrataCollectorTestBase(unittest.TestCase):
 
     def run_round(self, advance: float = 2.0) -> dict:
         self.clock.advance(advance)
-        return asyncio.run(self.collector.collect_once())
+        # 复用同一事件循环：10000 批随机对账需连续 2000 轮，asyncio.run 每轮
+        # 新建 ProactorEventLoop，其 self-pipe socketpair 在 Windows 上耗尽
+        # Winsock 缓冲（WinError 10055）。复用循环避免 2000 次 socketpair，
+        # 不改变采集语义。
+        loop = getattr(self, "_round_loop", None)
+        if loop is None or loop.is_closed():
+            loop = asyncio.new_event_loop()
+            self._round_loop = loop
+        asyncio.set_event_loop(loop)
+        return loop.run_until_complete(self.collector.collect_once())
 
 
 class PerfIdentitySwitchTests(StrataCollectorTestBase):

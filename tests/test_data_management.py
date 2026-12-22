@@ -395,6 +395,11 @@ class DataManagementTests(unittest.TestCase):
             # 非 baseline 改动）——baseline 键须原样保留
             reset_at = state_after.pop("strata:recon:reset_at", None)
             self.assertIsNotNone(reset_at, "reset 须写入 reset_at 水位线")
+            # §12-R5：reset 同事务清 strata:recon:% 状态键（含 unattr 余额/
+            # 孤儿修正/不可入账计数）——recon 账本非 Counter baseline，从
+            # state_before 同样剔除后，baseline 键须原样保留
+            state_before = {k: v for k, v in state_before.items()
+                            if not k.startswith("strata:recon:")}
             self.assertEqual(state_before, state_after)
         finally:
             client.__exit__(None, None, None)

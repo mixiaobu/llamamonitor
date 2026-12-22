@@ -273,15 +273,25 @@ class SoakSimulation:
 
         return self._report()
 
+    def _run_round(self, collector: MetricsCollector):
+        # 复用事件循环：asyncio.run 每轮新建 ProactorEventLoop，长模拟
+        # （数千轮）耗尽 Winsock self-pipe 缓冲（OSError [WinError 10055]）。
+        loop = getattr(self, "_round_loop", None)
+        if loop is None or loop.is_closed():
+            loop = asyncio.new_event_loop()
+            self._round_loop = loop
+            asyncio.set_event_loop(loop)
+        return loop.run_until_complete(collector.collect_once())
+
     def _valid_round(self, collector: MetricsCollector, clock: FakeClock) -> None:
-        asyncio.run(collector.collect_once())
+        self._run_round(collector)
 
     def _offline_round(self, collector: MetricsCollector, clock: FakeClock) -> None:
         async def fetch_fail():
             return None
 
         collector._fetch_parsed = fetch_fail
-        asyncio.run(collector.collect_once())
+        self._run_round(collector)
         collector._fetch_parsed = self._make_fetch()
 
     def _make_fetch(self):

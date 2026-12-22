@@ -1,9 +1,10 @@
 """
-§12 复核第二轮 ③/⑦：schema v13 迁移（v12→v13、幂等、高版本只读）。
+§12 复核 ③/⑦ + §12-R5：schema 迁移链（至当前 v14、幂等、高版本只读）。
 
-v13 = strata_booked_requests 表 + strata_recon_pending.expires_at +
-live_samples.prompt_tps_source。v12 旧库：expires_at 回填
-created_at+300（旧借方按原创建时间结算——不静默改同版本结构）。
+ v13 = strata_booked_requests 表 + strata_recon_pending.expires_at +
+live_samples.prompt_tps_source。v14 = strata_booked_requests 增
+booked_prompt/booked_cached/booked_output（逐字段入账进度）+
+strata_booked_keys 持久幂等键表。v12 旧库：expires_at 回填 created_at+300。
 
 运行：python -m unittest discover -s tests -p "test_schema_v13.py" -v
 """
@@ -25,13 +26,13 @@ class SchemaV13Tests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def test_fresh_db_is_v13_with_new_structures(self):
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 13)
+    def test_fresh_db_is_current_with_new_structures(self):
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 14)
         p = os.path.join(self.tmp, "fresh.db")
         db = Database(p)
         conn = db._connect()
         self.assertEqual(
-            conn.execute("PRAGMA user_version").fetchone()[0], 13)
+            conn.execute("PRAGMA user_version").fetchone()[0], 14)
         tables = {r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertIn("strata_booked_requests", tables)
@@ -41,6 +42,11 @@ class SchemaV13Tests(unittest.TestCase):
         lcols = {r[1] for r in conn.execute(
             "PRAGMA table_info(live_samples)")}
         self.assertIn("prompt_tps_source", lcols)
+        bcols = {r[1] for r in conn.execute(
+            "PRAGMA table_info(strata_booked_requests)")}
+        for _c in ("booked_prompt", "booked_cached", "booked_output"):
+            self.assertIn(_c, bcols, "v14 须增逐字段入账进度列")
+        self.assertIn("strata_booked_keys", tables, "v14 须建持久幂等键表")
         db.close()
 
     def test_v12_to_v13_upgrade_backfills_expires(self):
@@ -74,7 +80,7 @@ class SchemaV13Tests(unittest.TestCase):
         db2 = Database(p)
         conn2 = db2._connect()
         self.assertEqual(
-            conn2.execute("PRAGMA user_version").fetchone()[0], 13)
+            conn2.execute("PRAGMA user_version").fetchone()[0], 14)
         row = conn2.execute(
             "SELECT amount, expires_at FROM strata_recon_pending").fetchone()
         self.assertIsNotNone(row, "v12 数据须保留")
@@ -91,7 +97,7 @@ class SchemaV13Tests(unittest.TestCase):
         db = Database(p)
         conn = db._connect()
         self.assertEqual(
-            conn.execute("PRAGMA user_version").fetchone()[0], 13)
+            conn.execute("PRAGMA user_version").fetchone()[0], 14)
         n = conn.execute(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table'"
             " AND name='strata_booked_requests'").fetchone()[0]
@@ -99,12 +105,12 @@ class SchemaV13Tests(unittest.TestCase):
         db.close()
 
     def test_higher_version_readonly(self):
-        """未来版本（v14+）→ 只读 incompatible 降级保护。"""
+        """未来版本（v15+）→ 只读 incompatible 降级保护。"""
         p = os.path.join(self.tmp, "future.db")
         db = Database(p)
         db.close()
         conn = sqlite3.connect(p)
-        conn.execute("PRAGMA user_version = 14")
+        conn.execute("PRAGMA user_version = 15")
         conn.commit()
         conn.close()
         db2 = Database(p)

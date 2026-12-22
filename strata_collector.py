@@ -2442,7 +2442,9 @@ class StrataCollector:
                     _take = min(float(_r["amount"]), _remaining)
                     _corrections.append((
                         _r["bucket_date"], _r["live_row_id"],
-                        _provider, sid, _take))  # pending 已按来源过滤
+                        _provider, sid, _take, _r.get("bucket_hour")))
+                    # ^ §12-R5：附 bucket_hour——_apply_recon 修正同步冲减
+                    #   unattr[(epoch,date,hour,prompt)]（维持 daily=ΣR+unattr）
                     _consume.append((_r["id"], float(_r["amount"]) - _take))
                     _remaining -= _take
                 _net_prompt = 0                  # 负轮本轮入账恒 0
@@ -2460,11 +2462,19 @@ class StrataCollector:
                     })
             if _consume or _corrections or _append or _epoch_flush:
                 _recon = {}
-                # §12-R4 §一：修正恒同改 daily/by_source——负轮 _net_prompt 恒 0，
-                # 账本修正是缓存修正落回日期桶的唯一路径；不再按能力开关切换
-                # （corrections_daily=not _capability 会丢负轮修正，使输入先到
-                # 缓存后到的场景 prompt 虚高：场景 B 复现 7680 应 4608）。
-                _recon["corrections_daily"] = True
+                # §12-R5 节二：daily 由 daily_increments（原始 new_prompt）+ 请求
+                # 归属承接——账本修正**只改 live 行**（TPS），不再改 daily/by_source。
+                # 否则负轮会被账本 FIFO 再次冲减已归属请求的日期桶（复现一：
+                # 第一天被错扣 3072）。
+                # §12-R5：能力关（无 requests 键，llama/旧 fixture）→ 账本接管
+                # daily 负轮路由（节二跨日修正落回原始桶）；能力开（requests 键
+                # 存在，含 []）→ 归属承接，账本只改 live（TPS）。
+                _recon["corrections_daily"] = requests is None
+                # §12-R5：corrections_daily 时账本修正须同步冲减 unattr——否则
+                # 负轮 daily 被冲减而 unattr 不冲，daily=ΣR+unattr 不变量破，
+                # hourly（读 unattr）与 daily 不一致（test_prompt_first_without_key
+                # hourly 7680 vs daily 4608 根因）
+                _recon["epoch"] = normalized["counters"].get("totals.since")
                 if _consume:
                     _recon["consume"] = _consume
                 if _corrections:
@@ -2536,11 +2546,16 @@ class StrataCollector:
             # tests/test_strata_token_reconciliation.py 钉扎）。cached/output
             # 保留 0 下限（epoch 内计数器单调，仅安全网）。
             # §12-R3：delta 为完整性锚——始终入账（不再因 requests 存在而关闭）。
-            # 账本已把 _net_prompt 调整为"本轮应入账净额"（正轮=消费贷方后净额、
-            # 负轮=0 由修正落回原始桶）；请求级归属由 _book_requests 的余额修正
-            # 承接（见 db.py）。telescoping：Σ(Δprompt−Δreused)=Δprompt_total−
-            # Δreused_total，终态与上报顺序/采集频率无关。
-            "prompt_tokens": _net_prompt,
+            # §12-R5 节一/二：daily 用**原始** new_prompt（Δprompt−Δreused，含负
+            # 修正），不再用账本 FIFO 净额——负轮直接落采集日（与正轮同日自动
+            # 净额），跨日错扣由 unattr 路由承接；账本只管 live 行 TPS
+            # （corrections_daily=False）。telescoping：Σ(Δprompt−Δreused)=
+            # Δprompt_total−Δreused_total，终态与上报顺序/采集频率无关。
+            # §12-R5：能力关（无 requests 键）→ 账本 FIFO 净额（_net_prompt，配合
+            # corrections_daily 接管 daily）；能力开 → 原始 new_prompt（归属承接，
+            # 节一分字段 cap 需要原始 delta 进 unattr）。
+            "prompt_tokens": (_net_prompt if requests is None
+                              else (int(new_prompt) if new_prompt is not None else 0)),
             "cached_tokens": int(max(0, reused or 0)),
             "output_tokens": int(max(0, output or 0)),
             "draft_tokens": int(max(0, drafts or 0)),
