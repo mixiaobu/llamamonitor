@@ -201,9 +201,12 @@ predicted_seconds / n_decode / draft_tokens / accepted_tokens / draft_sequences`
 - **`waiting_total` = `waiting + queued`**（合并等待），`admitting` 保持
   独立语义不并入。
 - **引擎详情**：`/metrics` engine 块白名单（expert_slots / kv_resident /
-  batch_slots / batch_groups / spec / mtp_max / pool_workers / vram_free_mib /
-  arena_mib / pcie_frac 等）。`kv` 可能是量化类型字符串（如 "int8"）或数字，
-  `spec` 可能是字符串（如 "mtp"）或数字代码，UI 分别处理。
+  batch_slots / batch_groups / spec / mtp_max / drafting / pool_workers /
+  vram_free_mib / arena_mib / pcie_frac 等）。`kv` 可能是量化类型字符串
+  （如 "int8"）或数字，`spec` 可能是字符串（如 "mtp"）或数字代码，UI 分别处理。
+- **推测解码机制**（v1.6.1 §5）：UI 以 `drafting`（如 "mtp"/"dflash2"）判定机制，
+  显示 MTP / DFlash2 / 其他（原样）/ 未知（缺失）；`mtp_max`/`lookup` 仅表深度（×N），
+  不再按 spec/参数猜机制；`drafting_note` 供 tooltip 补充。
 
 ### 9.4 llama.cpp Router 多实例 + SSE + LoRA
 
