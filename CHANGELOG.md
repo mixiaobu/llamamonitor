@@ -193,6 +193,40 @@ schema v13）；check_backend 8/8；check_frontend 62→66；verify_intervals
 稳态单轮 3.5ms（不随历史请求数线性增长），booked 48h 清理 + 持久水位
 防重放重入账。
 
+### 独立复核第四轮（第十二步复核 R4，2026-12-22）
+
+第四次外部独立复核（check_token_accounting_r3.py 独立记账脚本，针对
+eecdb89）发现 9 项，全部修复——脚本 8/17 → 17/17。其中两项是 R3 明确
+保留项的落地，外加一次账本机制替换：
+
+- **未归属账本（替换 R3 覆盖水位）**：新增按日未归属余额
+  strata:recon:unattr:{provider}:{server_id}:{date}:{field}——delta 先入
+  unattr[collection_date]，请求归属回拨只从有 unattr 的日期扣（迟到请求
+  跨轮也能落回 delta 所在日）；pending 门 + booked 去重 + unattr 余额取代
+  MAX(start_ts) 水位（无法证明更早请求已覆盖）。
+- **补录重归属（落地 R3 保留项）**：requests=all 补采后漏记请求经
+  _book_requests 补归属回各自开始日（delta=None、epoch=totals.since、seen
+  去重、事务提交后才标记）——R3 只写 perf_requests 不入 daily。复现：20
+  请求采集周期内完成仅返回 12，8 漏记请求 Token 未归属 → 补采后
+  daily=1500/500/200，总量不变。
+- **today-hourly 业务时间口径（落地 R3 保留项）**：Strata 小时桶改按请求
+  开始时间——新增 db.get_hourly_business = booked 桶（start_ts 小时）+
+  未归属余额（daily[date]−ΣR，落当日最后 live_sample 采集小时），守恒
+  sum(hours)==daily[date]；llama 等不入账 provider 保留 live_samples 采集
+  时间口径（provider_id 分支）。复现：请求 23:59:57 前一日开始 →
+  today-hourly 当日不再误显 4608（应 0）。
+- **is_baseline 豁免（strata_parser.normalize_totals_sample 新增字段）**：
+  基线轮（来源首次采集、previous_state 空）requests[] 为既有完成请求，
+  _book_requests 豁免 pending 门无条件入账（否则内置请求/新服务首轮卡
+  unattr=0 被永久挂起）。
+- **回滚去重测试重设计**：test_rollback_does_not_pollute_seen 轮 2/3 totals
+  前进（delta 再次覆盖 r1）——状态缓存仅落库成功后推进，回滚不推进，下轮
+  delta 完整重算。
+
+验证：R3 独立脚本 8/17 → 17/17；全量回归 1285 项全绿；strata 247；
+test_api_dashboard 11；check_backend 8/8；check_frontend 66/66；
+verify_intervals 5/5。
+
 ### 升级注意
 
 - Token 显示缩写改为 1024 进位：同一数据的缩写文本与旧版可能相差
