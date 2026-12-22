@@ -355,9 +355,10 @@ class RequestBookingTests(StrataCollectorTestBase):
     # ---- §12-R3 节二：升级惰性播种 ----
 
     def test_upgrade_lazy_seed_no_rebook(self):
-        """§12-R3 节二：旧版已把 r1 记入 perf_requests（delta 已入账）而
-        覆盖水位未建；升级后首次采集相同 totals+requests=[r1]，惰性播种
-        _wm>=r1.start_ts → 不重新归属（4608→9216 双记修复）。"""
+        """§12-R4 节②/③：惰性播种水位已删（MAX(start_ts) 无法证明更早请求
+        已覆盖）。旧版把 r1 记入 perf_requests 但 daily 未入账；升级后首次
+        采集 delta+[r1]：门因 delta 覆盖放行 → r1 入账一次、daily=ONE（逻辑
+        4608，而非双记 9216）——守恒由 unattr 回拨承接，不再靠水位跳过。"""
         t1 = datetime(2024, 1, 15, 20, 0, 0).timestamp()
         conn = self.db._connect()
         conn.execute(
@@ -371,24 +372,27 @@ class RequestBookingTests(StrataCollectorTestBase):
             _totals(14_096, 5_072, 1_212),
             [_req("r1", t1, "stop", 4_096, 3_072, 512)]))
         self.run_round()
-        n = conn.execute(
-            "SELECT COUNT(*) FROM strata_booked_requests").fetchone()[0]
-        self.assertEqual(n, 0,
-                         "旧版已记录请求升级后不得重新归属（节二惰性播种）")
+        by_date = self._daily_by_date()
+        self.assertEqual(by_date.get("2024-01-15"), (1_024, 3_072, 512),
+                         "r1 入账一次 → daily=ONE（逻辑 4608，非 9216 双记）")
 
     # ---- §12-R3 节六 B：回滚不污染去重缓存 ----
 
     def test_rollback_does_not_pollute_seen(self):
         """§12-R3 节六问题 B：事务中途 SQL 异常（触发器 ABORT）回滚不得
         污染 _recon_seen；移除触发器重试同一请求正常入账（而非永久标记
-        已入账恒 0）。轮 1 先成功入账 r0 建立覆盖水位（_wm=t0）——避免
-        重试轮惰性播种把失败轮 _persist_perf 已记入 perf_requests 的 r1
-        再次跳过（§2 交互）。"""
+        已入账恒 0）。
+
+        轮 1 入 r0（提交，状态缓存推进至 14096）；轮 2 totals 前进至
+        18192（delta=4096 再次覆盖 r1）→ r1 过门到达 INSERT → ABORT →
+        整事务回滚。状态缓存仅落库成功后推进（strata_collector.py:2283）
+        → 回滚不推进 → 轮 3 previous 仍为 14096 → delta=4096 再次覆盖
+        r1 → r1 正常入账。"""
         t0 = datetime(2024, 1, 15, 19, 0, 0).timestamp()
         t1 = datetime(2024, 1, 15, 20, 0, 0).timestamp()
         req0 = _req("r0", t0, "stop", 4_096, 0, 64)
         req1 = _req("r1", t1, "stop", 4_096, 0, 64)
-        # 轮 1：成功入账 r0（建立水位 _wm=t0；r0 入 seen）
+        # 轮 1：成功入账 r0（状态缓存 → 14096；r0 入 seen）
         self.set_endpoint("/metrics", _metrics(
             _totals(14_096, 2_000, 764), [dict(req0)]))
         self.run_round()
@@ -399,8 +403,10 @@ class RequestBookingTests(StrataCollectorTestBase):
             "strata_booked_requests WHEN NEW.request_key LIKE '%:r1' "
             "BEGIN SELECT RAISE(ABORT, 'injected'); END")
         conn.commit()
+        # 轮 2：totals 前进（+4096 prompt 确认 r1）→ unattr 覆盖 r1 →
+        # r1 到达 INSERT → ABORT → 回滚（状态缓存不推进）
         self.set_endpoint("/metrics", _metrics(
-            _totals(14_096, 2_000, 764), [dict(req0), dict(req1)]))
+            _totals(18_192, 2_000, 828), [dict(req0), dict(req1)]))
         try:
             self.run_round()          # r1 INSERT → ABORT → 回滚
         except Exception:
@@ -410,9 +416,10 @@ class RequestBookingTests(StrataCollectorTestBase):
         seen_keys = list(getattr(self.db, "_recon_seen", {}).keys())
         self.assertFalse(any(k.endswith(":r1") for k in seen_keys),
                          "回滚不得污染 _recon_seen（节六问题 B）")
-        # 重试：r1 正常入账（r0 在 seen 跳过；r1.start_ts=t1 > _wm=t0 不被水位跳过）
+        # 重试：轮 2 回滚 → 状态缓存未推进（仍 14096）→ 本轮 delta=4096
+        # 再次覆盖 r1 → r1 正常入账（r0 在 seen 跳过）
         self.set_endpoint("/metrics", _metrics(
-            _totals(14_096, 2_000, 764), [dict(req0), dict(req1)]))
+            _totals(18_192, 2_000, 828), [dict(req0), dict(req1)]))
         self.run_round()
         keys = [b[0] for b in conn.execute(
             "SELECT request_key FROM strata_booked_requests").fetchall()]

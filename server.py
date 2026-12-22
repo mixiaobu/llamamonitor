@@ -5382,6 +5382,15 @@ def build_app(
         """
         now = collector.clock.now()
         today = local_date(now)
+        # §12-R4 节⑧：Strata 请求级入账 → 小时桶按请求**开始时间**（业务时间
+        # 口径，与 daily_usage 归属一致）；吞吐曲线仍用 live_samples 采样时间。
+        # llama 等不入账 → live_samples 采集时间口径（与其 daily 差分一致）。
+        if getattr(collector, "provider_id", None) == "strata":
+            try:
+                out = db.get_hourly_business(today)
+            except Exception:
+                out = []
+            return {"date": today, "hours": out}
         try:
             # 1.5.0 D1：只取今日行（SQL 日期范围，走 timestamp 索引）——旧实现
             # hours=None 全量取回再逐行过滤（48h 保留 = 白扫两天的行）

@@ -437,6 +437,10 @@ def normalize_totals_sample(
 
     return {
         "epoch_changed": bool(epoch_changed),
+        # §12-R4 ②：基线轮（previous_state 空=来源首次采集）——delta 恒 0，
+        # requests[] 为既有完成请求，_book_requests 据此豁免 pending 门无条件
+        # 入账（否则内置请求/新服务首轮会卡在 unattr=0 被永久挂起）。
+        "is_baseline": not previous_state,
         "counters": new_state,
         "deltas": {
             "prompt_total": prompt_total_d,

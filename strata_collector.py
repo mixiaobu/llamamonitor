@@ -1203,6 +1203,37 @@ class StrataCollector:
                 if start is not None else None)
             if self.db.record_perf_request(row):
                 inserted += 1
+        # §12-R4 节④：补采入账——把漏记请求归属回各自开始日。delta 已在采集时
+        # 全额入到采集日，此处为漏记请求补归属（按开始日入账 + unattr 余额回拨，
+        # 净总量恒 = D 不重复）。epoch = totals.since（与采集同源）；seen 去重
+        # 已入账请求（不重复计入）；事务提交后才标 seen（回滚不污染，节⑥）。
+        # delta=None：补采轮无新 delta。
+        _bf_epoch = (payload.get("totals") or {}).get("since")
+        if reqs and _bf_epoch is not None:
+            _bf_now = self.clock.now()
+            _bf_dd = local_date(_bf_now)
+            _bf_newly: list = []
+            _bf_conn = self.db._connect()
+
+            def _bf_do():
+                _bf_newly.clear()   # 重试重跑防重复收集
+                with _bf_conn:
+                    self.db._book_requests(
+                        _bf_conn, reqs, _bf_epoch, ("strata", sid),
+                        _bf_now, _bf_dd, _bf_newly,
+                        delta=None, is_baseline=False)
+
+            with self.db._write_lock:
+                self.db._tx_with_retry(_bf_do, what="backfill")
+            if _bf_newly:
+                _bf_seen = getattr(self.db, "_recon_seen", None)
+                if _bf_seen is None:
+                    _bf_seen = self.db._recon_seen = {}
+                for _bk in _bf_newly:
+                    _bf_seen[_bk] = True
+                if len(_bf_seen) > 500:   # 有界（FIFO 淘汰最旧）
+                    for _old in list(_bf_seen)[:len(_bf_seen) - 400]:
+                        _bf_seen.pop(_old, None)
         cfg = strata_perf.extract_config(payload)
         if cfg:
             fp = strata_perf.config_fingerprint(cfg)
@@ -2429,9 +2460,11 @@ class StrataCollector:
                     })
             if _consume or _corrections or _append or _epoch_flush:
                 _recon = {}
-                # §12-R2 ①：能力开 → 修正只改 live（日期行由请求入账承接）；
-                # 能力关 → 修正同改 daily/by_source（轮一行为）。
-                _recon["corrections_daily"] = not _capability
+                # §12-R4 §一：修正恒同改 daily/by_source——负轮 _net_prompt 恒 0，
+                # 账本修正是缓存修正落回日期桶的唯一路径；不再按能力开关切换
+                # （corrections_daily=not _capability 会丢负轮修正，使输入先到
+                # 缓存后到的场景 prompt 虚高：场景 B 复现 7680 应 4608）。
+                _recon["corrections_daily"] = True
                 if _consume:
                     _recon["consume"] = _consume
                 if _corrections:
@@ -2528,6 +2561,8 @@ class StrataCollector:
             # §12-R2 ①：请求级入账（requests=None → 能力关，走 delta 路径）
             request_records=requests,
             epoch=normalized["counters"].get("totals.since"),
+            # §12-R4 ②：基线轮豁免 pending 门（requests 为既有完成请求）
+            is_baseline=normalized.get("is_baseline", False),
         )
         return {"deltas": deltas, "daily_date": daily}
 

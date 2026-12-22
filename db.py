@@ -1426,6 +1426,72 @@ class Database:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    def get_hourly_business(self, date: str) -> list[dict]:
+        """§12-R4 节⑧：Strata 业务时间小时聚合 = 请求归属（开始时间）+ 未归属
+        delta（采集时间）。守恒：sum(hours) == daily_usage[date]。
+        - 已入账请求按 start_ts 小时归桶（业务时间，与 daily_usage 归属一致）；
+        - 未归属余额 = daily[date] − ΣR(开始于 date)：无请求证据的 delta 余量，
+          落到当日最后一个 live_sample 的采集小时（无 live_sample 则 0 时）。
+        桶结构与 live_samples 口径同构（prompt=新计算、cached=复用、output、
+        compute=prompt+output、logical=prompt+cached+output）。"""
+        start_dt = datetime.strptime(date, "%Y-%m-%d")
+        start_ts = start_dt.timestamp()
+        end_ts = (start_dt + timedelta(days=1)).timestamp()
+        conn = self._connect()
+        buckets: dict[int, dict] = {}
+
+        def _bucket(h: int) -> dict:
+            b = buckets.get(h)
+            if b is None:
+                b = buckets[h] = {"hour": h, "logical_tokens": 0,
+                                  "compute_tokens": 0, "cached_tokens": 0,
+                                  "prompt_tokens": 0, "output_tokens": 0}
+            return b
+
+        booked_p = booked_c = booked_o = 0
+        for r in conn.execute(
+                "SELECT start_ts, prompt_total, reused, output"
+                " FROM strata_booked_requests"
+                " WHERE start_ts >= ? AND start_ts < ?",
+                (start_ts, end_ts)).fetchall():
+            h = datetime.fromtimestamp(r["start_ts"]).hour
+            pt = int(r["prompt_total"] or 0)
+            rc = int(r["reused"] or 0)
+            ot = int(r["output"] or 0)
+            new = pt - rc
+            booked_p += new
+            booked_c += rc
+            booked_o += ot
+            b = _bucket(h)
+            b["prompt_tokens"] += new
+            b["cached_tokens"] += rc
+            b["output_tokens"] += ot
+            b["compute_tokens"] += new + ot
+            b["logical_tokens"] += pt + ot
+        # 未归属 delta 余额 = daily[date] − ΣR(开始于 date)。守恒恒等式
+        # daily[date] = ΣR(开始于 date) + unattr[date]（账本构造保证），故
+        # sum(hours) == daily[date]（test_prompt_first_without_key 无请求 →
+        # 全余额落采集小时；test_midnight_hourly 请求归前一日 → 当日余额 0）。
+        drow = conn.execute(
+            "SELECT prompt_tokens, cached_tokens, output_tokens"
+            " FROM daily_usage WHERE date = ?", (date,)).fetchone()
+        up = int((drow["prompt_tokens"] if drow else 0)) - booked_p
+        uc = int((drow["cached_tokens"] if drow else 0)) - booked_c
+        uo = int((drow["output_tokens"] if drow else 0)) - booked_o
+        if up or uc or uo:
+            lrow = conn.execute(
+                "SELECT timestamp FROM live_samples"
+                " WHERE timestamp >= ? AND timestamp < ?"
+                " ORDER BY timestamp DESC LIMIT 1", (start_ts, end_ts)).fetchone()
+            uh = datetime.fromtimestamp(lrow["timestamp"]).hour if lrow else 0
+            b = _bucket(uh)
+            b["prompt_tokens"] += up
+            b["cached_tokens"] += uc
+            b["output_tokens"] += uo
+            b["compute_tokens"] += up + uo
+            b["logical_tokens"] += up + uc + uo
+        return [buckets[h] for h in sorted(buckets)]
+
     def get_day_sample_bounds(self, date: str) -> tuple[float | None, float | None]:
         """
         AUDIT-DB-003（同类扩展）：指定自然日的**首个/末个** live_sample 时间戳。
@@ -1617,7 +1683,9 @@ class Database:
 
     def _book_requests(self, conn, request_records: list, epoch,
                        source, now: float, daily_date: str,
-                       newly_booked_keys: list) -> None:
+                       newly_booked_keys: list,
+                       delta: dict | None = None,
+                       is_baseline: bool = False) -> None:
         """§12-R3：请求级归属 + delta 余额修正（在 apply_sample 事务内，回滚安全）。
 
         delta 已由 daily_increments 全额入账 daily_date（完整性锚，始终——节五）；
@@ -1640,40 +1708,36 @@ class Database:
             "SELECT value FROM state WHERE metric_name = 'strata:recon:reset_at'"
         ).fetchone()
         reset_at = float(_rr[0]) if _rr is not None else None
-        # §12-R3 节七：持久化覆盖水位（按服务）——水位之前开始的请求已覆盖；
-        # booked 行会被 48h 保留清理，水位持久防旧请求重启后再现重入账
-        # （节七 49h 重放）。reset 清 state LIKE 'strata:recon:%' 同步清水位。
-        _wmk = f"strata:recon:coverage_watermark:{provider}:{server_id}"
-        _wr = conn.execute(
-            "SELECT value FROM state WHERE metric_name = ?", (_wmk,)).fetchone()
-        _wm = float(_wr[0]) if _wr is not None else None
-        # §12-R3 节二：升级惰性播种——旧版已按 delta 入账历史请求（perf_requests
-        # 有记录）而覆盖水位未建；播 _wm=MAX(start_ts) 防升级后首次采集把旧请求
-        # 重新归属（4608→9216 双记）。_persist_valid_sample 先于 _persist_perf——
-        # 此刻本轮请求尚未进 perf_requests，MAX 不会被本轮抬高；仅在水位未建且
-        # 未重置时触发（新装 perf_requests 空 → MAX=NULL 不播种）。
-        if _wm is None and reset_at is None:
-            _pr = conn.execute(
-                "SELECT MAX(start_ts) FROM perf_requests WHERE server_id = ?",
-                (server_id,)).fetchone()
-            if _pr is not None and _pr[0] is not None:
-                _wm = float(_pr[0])
-        _max_start: float | None = None
+        # §12-R4 节②：按日未归属账（unattr）——delta 已由 apply_sample 步骤 2 入
+        # daily[collection_date]，此处同步登记 unattr[collection_date]；请求归属的
+        # 回拨只从有 unattr 的日期扣（迟到请求跨轮也能落回 delta 所在日，节②）。
+        # 键 strata:recon:unattr:{provider}:{server_id}:{date}:{field}；reset 清
+        # 'strata:recon:%' 同步清。取代 §12-R3 覆盖水位（MAX(start_ts) 无法证明更早
+        # 请求已覆盖——节③）：pending 门 + booked 去重 + unattr 余额已足够。
+        _uprefix = f"strata:recon:unattr:{provider}:{server_id}:"
+        unattr: dict = {}
+        for _row in conn.execute(
+                "SELECT metric_name, value FROM state WHERE metric_name LIKE ?",
+                (_uprefix + "%",)).fetchall():
+            _suf = _row["metric_name"][len(_uprefix):].split(":")
+            if len(_suf) == 2:
+                unattr[(_suf[0], _suf[1])] = float(_row["value"])
+
+        def _ua(d: str, f: str) -> float:
+            return unattr.get((d, f), 0.0)
+
+        def _ua_total(f: str) -> float:
+            return sum(v for (_d, _ff), v in unattr.items() if _ff == f)
+
+        # 本轮 delta → unattr[collection_date]（pending 门与回拨的余额来源）
+        if delta:
+            for _f in ("prompt_tokens", "cached_tokens", "output_tokens"):
+                _dv = float(delta.get(_f) or 0)
+                if _dv:
+                    unattr[(daily_date, _f)] = _ua(daily_date, _f) + _dv
         unbookable = 0
         sum_pr = sum_rc = sum_ot = 0
-        # §12-R3 修正上限基准：在请求归属入账**之前**读 daily_date 行——此时它
-        # 只含 daily_increments 已入的本轮 D + 历史未归属（不含本轮请求归属）。
-        # 修正回拨量不得超过该基准：基线/迟到请求（本轮 D=0，如 Decode 包内置
-        # 已完成请求 start_date==daily_date）修正=0，请求归属得以保留、不产生
-        # 负行（test_completed_totals 钉扎 out_total=1427）。
-        _dcap = conn.execute(
-            "SELECT prompt_tokens, cached_tokens, output_tokens"
-            " FROM daily_usage WHERE date = ?", (daily_date,)).fetchone()
-        _scap = conn.execute(
-            "SELECT prompt_tokens, cached_tokens, output_tokens"
-            " FROM daily_usage_by_source"
-            " WHERE date = ? AND provider = ? AND server_id = ?",
-            (daily_date, provider, server_id)).fetchone()
+        booked_pr = booked_rc = booked_ot = 0   # pending 门本轮累计已入账量
         for rec in request_records:
             if not isinstance(rec, dict):
                 continue
@@ -1710,8 +1774,14 @@ class Database:
             # §12-R3 节三：重置前开始的请求不重入账（持久化水位，跨进程恢复）
             if reset_at is not None and float(start_ts) < reset_at:
                 continue
-            # §12-R3 节七：已被覆盖水位（booked 行可能被保留期清理，防重入账）
-            if _wm is not None and float(start_ts) <= _wm:
+            pr, rc, ot = int(prompt_read), int(reused), int(output)
+            # §12-R4 节② pending 门（prompt_read 口径）：只判 Prompt——new_prompt
+            # 才是 delta 确认的"实际计算"；cached（复用）/output 可能既已存在
+            # （baseline 内已含 reused），不作门槛（cancel_and_disconnect r2：
+            # reused=1024 但 delta.cached=0，不应被扣下）。基线轮（is_baseline：
+            # previous_state 空、delta 恒 0）无 delta 可确认，requests 为既有完成
+            # 请求 → 豁免门无条件入账（否则内置请求/新服务首轮卡 unattr=0）。
+            if not is_baseline and booked_pr + pr > _ua_total("prompt_tokens"):
                 continue
             cur = conn.execute(
                 "INSERT OR IGNORE INTO strata_booked_requests"
@@ -1723,7 +1793,6 @@ class Database:
             if cur.rowcount == 0:
                 continue                            # 跨进程重启已入账——不重复累加
             bdate = local_date(float(start_ts))
-            pr, rc, ot = int(prompt_read), int(reused), int(output)
             conn.execute(
                 "INSERT INTO daily_usage(date, prompt_tokens, cached_tokens,"
                 " output_tokens) VALUES(?, ?, ?, ?)"
@@ -1741,30 +1810,29 @@ class Database:
                 " output_tokens = output_tokens + excluded.output_tokens",
                 (bdate, provider, server_id, pr, rc, ot))
             sum_pr += pr; sum_rc += rc; sum_ot += ot
-            _st = float(start_ts)
-            if _max_start is None or _st > _max_start:
-                _max_start = _st
+            booked_pr += pr; booked_rc += rc; booked_ot += ot
             newly_booked_keys.append(key)           # §12-R3 节六：提交后才标 seen
-        # §12-R3 节七：推进覆盖水位（newly 入账的最大 start_ts，持久化——booked
-        # 行被 48h 保留清理后，水位防旧请求重启后再现重入账）。
-        if _max_start is not None and (_wm is None or _max_start > _wm):
-            conn.execute(
-                "INSERT INTO state(metric_name, value) VALUES(?, ?)"
-                " ON CONFLICT(metric_name) DO UPDATE SET value = excluded.value",
-                (_wmk, float(_max_start)))
-        # §12-R3 节五：delta 余额修正——delta 已由 daily_increments 全额入
-        # daily_date；把 newly 归属请求的 Σ 从 daily_date 回拨（净：daily_date
-        # += D−ΣR 未归属、开始日 += ΣR 已归属，总量恒 = D——迟到请求只调整
-        # 归属不重复增加，节四）。
-        # §12-R3 修正上限：回拨不得超过目标行实际拥有量（本轮 daily_increments
-        # 已入的 D + 历史未归属）。基线/迟到请求（如 Decode 包内置已完成请求，
-        # 本轮 D=0 且无历史未归属）修正=0，根除负 daily_date/by_source 行
-        # （test_completed_totals 钉扎：内置请求 output=1427 计一次而非被回拨清零）。
+        # §12-R4 节② 修正回拨：把 ΣR 从有 unattr 的日期扣回（采集日优先、其余按
+        # 时间序），daily_usage/by_source 同步。净：unattr 日 += D−ΣR（未归属）、
+        # 开始日 += ΣR（已归属），总量恒 = D。扣回量不超过该日 unattr（不产生负
+        # 行；test_completed_totals 钉扎内置请求 output=1427 计一次而非被扣零）。
         if sum_pr or sum_rc or sum_ot:
-            c_pr = -min(float(sum_pr), max(0.0, float(_dcap[0])) if _dcap else 0.0)
-            c_rc = -min(float(sum_rc), max(0.0, float(_dcap[1])) if _dcap else 0.0)
-            c_ot = -min(float(sum_ot), max(0.0, float(_dcap[2])) if _dcap else 0.0)
-            if c_pr or c_rc or c_ot:
+            _dates = sorted({d for (d, f) in unattr if unattr[(d, f)] > 0})
+            if daily_date in _dates:
+                _dates.remove(daily_date)
+                _dates.insert(0, daily_date)
+            rem_pr, rem_rc, rem_ot = float(sum_pr), float(sum_rc), float(sum_ot)
+            for _d in _dates:
+                if rem_pr <= 0 and rem_rc <= 0 and rem_ot <= 0:
+                    break
+                t_pr = min(rem_pr, max(0.0, _ua(_d, "prompt_tokens")))
+                t_rc = min(rem_rc, max(0.0, _ua(_d, "cached_tokens")))
+                t_ot = min(rem_ot, max(0.0, _ua(_d, "output_tokens")))
+                if not (t_pr or t_rc or t_ot):
+                    continue
+                unattr[(_d, "prompt_tokens")] = _ua(_d, "prompt_tokens") - t_pr
+                unattr[(_d, "cached_tokens")] = _ua(_d, "cached_tokens") - t_rc
+                unattr[(_d, "output_tokens")] = _ua(_d, "output_tokens") - t_ot
                 conn.execute(
                     "INSERT INTO daily_usage(date, prompt_tokens, cached_tokens,"
                     " output_tokens) VALUES(?, ?, ?, ?)"
@@ -1772,11 +1840,7 @@ class Database:
                     " prompt_tokens = prompt_tokens + excluded.prompt_tokens,"
                     " cached_tokens = cached_tokens + excluded.cached_tokens,"
                     " output_tokens = output_tokens + excluded.output_tokens",
-                    (daily_date, c_pr, c_rc, c_ot))
-            s_pr = -min(float(sum_pr), max(0.0, float(_scap[0])) if _scap else 0.0)
-            s_rc = -min(float(sum_rc), max(0.0, float(_scap[1])) if _scap else 0.0)
-            s_ot = -min(float(sum_ot), max(0.0, float(_scap[2])) if _scap else 0.0)
-            if s_pr or s_rc or s_ot:
+                    (_d, -t_pr, -t_rc, -t_ot))
                 conn.execute(
                     "INSERT INTO daily_usage_by_source(date, provider, server_id,"
                     " prompt_tokens, cached_tokens, output_tokens) VALUES(?, ?, ?, ?, ?, ?)"
@@ -1784,7 +1848,18 @@ class Database:
                     " prompt_tokens = prompt_tokens + excluded.prompt_tokens,"
                     " cached_tokens = cached_tokens + excluded.cached_tokens,"
                     " output_tokens = output_tokens + excluded.output_tokens",
-                    (daily_date, provider, server_id, s_pr, s_rc, s_ot))
+                    (_d, provider, server_id, -t_pr, -t_rc, -t_ot))
+                rem_pr -= t_pr; rem_rc -= t_rc; rem_ot -= t_ot
+        # §12-R4：unattr 账本写回（非零 UPSERT、归零 DELETE——有界，reset 同步清）
+        for (_d, _f), _v in unattr.items():
+            _k = f"{_uprefix}{_d}:{_f}"
+            if _v > 1e-9:
+                conn.execute(
+                    "INSERT INTO state(metric_name, value) VALUES(?, ?)"
+                    " ON CONFLICT(metric_name) DO UPDATE SET value = excluded.value",
+                    (_k, _v))
+            else:
+                conn.execute("DELETE FROM state WHERE metric_name = ?", (_k,))
         if unbookable:
             ukey = f"strata:recon:unbookable_requests:{provider}:{server_id}"
             conn.execute(
@@ -1837,6 +1912,7 @@ class Database:
         recon: dict | None = None,
         request_records: list | None = None,
         epoch: float | None = None,
+        is_baseline: bool = False,
     ) -> None:
         """
         持久化一次成功采集。整个方法在一个事务内完成，异常时整体回滚。
@@ -1934,10 +2010,11 @@ class Database:
                 if recon:
                     self._apply_recon(conn, recon, _cur_live.lastrowid, now,
                                       recon_cache_updates)
-                # 3c) §12-R3：请求级归属 + delta 余额修正（seen 提交后标记）
+                # 3c) §12-R4 ②：请求级归属 + 按日 unattr 修正（seen 提交后标记）
                 if request_records is not None:
                     self._book_requests(conn, request_records, epoch, source, now,
-                                        daily_date, _booked_keys)
+                                        daily_date, _booked_keys, daily_increments,
+                                        is_baseline=is_baseline)
                 # 3d) §12-R2 ③：有界账本——清理过期已入账请求（时间门控）
                 if now >= getattr(self, "_book_prune_at", 0.0):
                     self._prune_booked(now, conn)
