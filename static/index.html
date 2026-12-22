@@ -583,7 +583,7 @@
                 <div class="st-group-label">当前请求</div>
                 <div class="stat-grid strata-live-grid">
                   <div class="stat">
-                    <div class="stat-label">当前阶段 <span class="info-tip-slot" data-tip="Strata 实时推理阶段（1.3.6 统一活动判定；1.6 阶段四中文化）：引擎原始 phase（thinking / generating / writing a tool ...）映射为中文标签，未知 phase 回落状态标签，原始串悬停 title 可核对。空闲 / 排队 / 处理 Prompt / 生成（含思考）/ 工具调用 / 收尾 / 状态未知。信号来源：Telemetry work.active + /metrics live.state + /status busy，任一新鲜有效信号即视为有活动。"></span></div>
+                    <div class="stat-label">当前阶段 <span class="info-tip-slot" data-tip="Strata 实时推理阶段：引擎原始 phase（thinking / generating / writing a tool ...）映射为中文标签，未知 phase 回落状态标签，原始串悬停 title 可核对。空闲 / 排队 / 处理 Prompt / 生成（含思考）/ 工具调用 / 收尾 / 状态未知。信号来源：Telemetry work.active + /metrics live.state + /status busy，任一新鲜有效信号即视为有活动。"></span></div>
                     <div class="stat-value mid" id="stPhase">--</div>
                   </div>
                   <div class="stat">
@@ -592,7 +592,7 @@
                     <div class="stat-hint" id="stProgressHint"></div>
                   </div>
                   <div class="stat">
-                    <div class="stat-label">最新请求首 Token <span class="info-tip-slot" data-tip="1.3.6（§16/§17）：最新请求从准入到首个引擎 Token 的耗时（服务器侧口径，非客户端网络端到端 TTFT）。来源：Telemetry work.requests[].first_engine_token_s / activity first_token 事件。无数据显示 --。"></span></div>
+                    <div class="stat-label">最新请求首 Token <span class="info-tip-slot" data-tip="最新请求从准入到首个引擎 Token 的耗时（服务器侧口径，非客户端网络端到端 TTFT）。来源：Telemetry work.requests[].first_engine_token_s / activity first_token 事件。无数据显示 --。"></span></div>
                     <div class="stat-value mid" id="stFirstToken">--</div>
                     <div class="stat-hint" id="stFirstTokenHint"></div>
                   </div>
@@ -601,7 +601,7 @@
                     <div class="stat-value mid" id="stRecoveries">--</div>
                   </div>
                   <div class="stat">
-                    <div class="stat-label">当前请求缓存复用 <span class="info-tip-slot" data-tip="1.3.6（§13）：当前请求的 Prompt 复用率 = live.reused / live.prompt_tokens（不是服务生命周期累计复用率）。副标显示 复用/逻辑 Prompt Token 数。"></span></div>
+                    <div class="stat-label">当前请求缓存复用 <span class="info-tip-slot" data-tip="当前请求的 Prompt 复用率 = live.reused / live.prompt_tokens（不是服务生命周期累计复用率）。副标显示 复用/逻辑 Prompt Token 数。"></span></div>
                     <div class="stat-value mid" id="stReuse">--</div>
                     <div class="stat-hint" id="stReuseHint"></div>
                   </div>
@@ -611,7 +611,7 @@
                 <div class="st-group-label">引擎速率</div>
                 <div class="stat-grid strata-live-grid">
                   <div class="stat">
-                    <div class="stat-label">当前生成速度 <span class="info-tip-slot" data-tip="实时生成吞吐（tok/s），仅在生成中有效。1.3.6：优先 Telemetry 引擎报告速率（通常 2s 窗口，副标注明窗口长度），回退 /metrics live.tok_s。"></span></div>
+                    <div class="stat-label">当前生成速度 <span class="info-tip-slot" data-tip="实时生成吞吐（tok/s），仅在生成中有效。优先 Telemetry 引擎报告速率（通常 2s 窗口，副标注明窗口长度），回退 /metrics live.tok_s。"></span></div>
                     <div class="stat-value mid" id="stTokS">--</div>
                     <div class="stat-hint" id="stTokSHint"></div>
                   </div>
@@ -624,7 +624,7 @@
                     <div class="stat-value mid" id="stPrefill">--</div>
                   </div>
                   <div class="stat">
-                    <div class="stat-label">服务整体输出吞吐 <span class="info-tip-slot" data-tip="1.3.6：服务整体实时输出吞吐（tok/s）= Telemetry rates.output_tokens_server_counter 差分（同实例、Counter 不倒退、时间差 ≤30s）。与单请求引擎速率口径不同，不做平均；首个采样/重启后显示 --。"></span></div>
+                    <div class="stat-label">服务整体输出吞吐 <span class="info-tip-slot" data-tip="服务整体实时输出吞吐（tok/s）= Telemetry rates.output_tokens_server_counter 差分（同实例、Counter 不倒退、时间差 ≤30s）。与单请求引擎速率口径不同，不做平均；首个采样/重启后显示 --。"></span></div>
                     <div class="stat-value mid" id="stAggTps">--</div>
                     <div class="stat-hint" id="stAggTpsHint"></div>
                   </div>
@@ -936,7 +936,7 @@
                     <div class="stat-value small" id="stEngBatch">--</div>
                   </div>
                   <div class="stat">
-                    <div class="stat-label">推测解码 <span class="info-tip-slot" data-tip="引擎推测解码方式（spec，如 mtp）与最大 MTP 深度（mtp_max）。"></span></div>
+                    <div class="stat-label">推测解码 <span class="info-tip-slot" data-tip="机制来源以引擎明确上报的 drafting 为准（mtp→MTP、dflash2→DFlash2；无上报显示未知，不按参数猜测）；×N 为最大 MTP 深度，lookup 为查找深度。"></span></div>
                     <div class="stat-value small" id="stEngSpec">--</div>
                   </div>
                   <div class="stat">
@@ -1059,6 +1059,12 @@
 
         <!-- 1.7：分析统计条 + 四视图切换（配置对比/配置时间线/请求历史/性能报告） -->
         <div class="perf-stats-strip" id="perfStatsStrip"></div>
+        <!-- §12-R2（§4）：全局生效筛选条——筛选控件在请求历史视图内，但影响
+             统计条/报告/对比（所有视图）；此处始终显示生效条件 + 一键清除 -->
+        <div class="perf-filter-active stat-hint" id="perfFilterActive" hidden>
+          <span id="perfFilterActiveText"></span>
+          <button class="btn subtle small" id="perfFilterClear" type="button" hidden>清除筛选</button>
+        </div>
         <div class="seg perf-view-seg" id="perfViewSeg" role="group" aria-label="分析视图"></div>
 
         <div class="perf-view" id="perfViewCompare">
@@ -1964,7 +1970,7 @@
                     </span>
                   </div>
                   <div class="gpu-detected" id="gpuDetected"></div>
-                  <div class="gpu-empty-hint" id="gpuEmptyHint" hidden>未选择监控 GPU。</div>
+                  <div class="gpu-empty-hint" id="gpuEmptyHint" hidden>未单独选择 GPU，默认监控全部。</div>
                 </div>
               </div>
             </div>

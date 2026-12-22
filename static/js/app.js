@@ -529,8 +529,11 @@
   }
 
   function refreshUsageSummary() {
+    if (!_usageSummaryReqGuard) _usageSummaryReqGuard = charts.createReqGuard();
+    var seq = _usageSummaryReqGuard.next();
     return api.get(usageSummaryQuery())
       .then(function (d) {
+        if (!_usageSummaryReqGuard.isCurrent(seq)) return; // §3：范围已切换，过期响应丢弃
         state.usageSummary = d;
         /* 1.6 风险3：badge 必须证明本次请求成功——全局 status 正常不代表
            图表请求成功（超时/5xx），记录请求级成败供 renderUsageFreshness */
@@ -539,6 +542,7 @@
         renderUsageFreshness();
       })
       .catch(function (e) {
+        if (!_usageSummaryReqGuard.isCurrent(seq)) return; // §3：过期失败不标记
         console.warn('usage summary failed:', e.message || e);
         state.usageFresh = { ok: false, failedAt: Date.now() / 1000 };
         renderUsageFreshness();
@@ -3436,8 +3440,11 @@
   }
 
   function refreshDaily() {
+    if (!_dailyReqGuard) _dailyReqGuard = charts.createReqGuard();
+    var seq = _dailyReqGuard.next();
     return api.get(dailyQuery())
       .then(function (d) {
+        if (!_dailyReqGuard.isCurrent(seq)) return; // §3：范围已切换，过期响应丢弃
         state.dailyData = d.days || [];
         state.dailyRangeMeta = d.range || null;
         state.dailyRowsFull = expandDailyRowsToRange(state.dailyData, state.dailyRangeMeta);
@@ -3447,7 +3454,10 @@
         renderDailyTable();
         renderUsageSummary();
       })
-      .catch(function (e) { console.warn("daily failed:", e.message || e); });
+      .catch(function (e) {
+        if (!_dailyReqGuard.isCurrent(seq)) return; // §3：过期失败忽略
+        console.warn("daily failed:", e.message || e);
+      });
   }
 
   /* 趋势图：日档（按天堆叠）/ 时档（今天逐小时）。
@@ -3480,14 +3490,20 @@
   }
 
   function refreshTodayHourly() {
+    if (!_todayHourlyReqGuard) _todayHourlyReqGuard = charts.createReqGuard();
+    var seq = _todayHourlyReqGuard.next();
     return api.get("/api/today-hourly")
       .then(function (d) {
+        if (!_todayHourlyReqGuard.isCurrent(seq)) return; // §3：过期响应丢弃
         state.todayHourly = d;
         if (state.trendGran === "hour") {
           charts.renderUsageHourlyChart("chartUsageBox", "chartUsage", state.todayHourly, state.usageChartMode);
         }
       })
-      .catch(function (e) { console.warn("today-hourly failed:", e.message || e); });
+      .catch(function (e) {
+        if (!_todayHourlyReqGuard.isCurrent(seq)) return; // §3：过期失败忽略
+        console.warn("today-hourly failed:", e.message || e);
+      });
   }
 
   function setDailyRangeMode(mode) {
@@ -3515,6 +3531,15 @@
      挂载顺序免疫）。切窗后在途旧响应按 isCurrent 丢弃，不覆盖新选择。 */
   var _tpsReqGuard = null;
   var _ovTpsReqGuard = null;
+  /* §12-R2（§3）：异步竞态守卫——用量页 daily/summary、GPU live、today-hourly
+     统一 createReqGuard 代次机制（与 _tpsReqGuard 同款：过期响应按 isCurrent
+     丢弃）。覆盖六场景：用户切范围 / 自动轮询 / 离开再进入 / 服务切换 /
+     旧请求成功或失败回调 / 多并行接口返回顺序不同。var 提升保证
+     refreshUsageSummary/refreshDaily/refreshGpuLive 的引用可见。 */
+  var _dailyReqGuard = null;
+  var _usageSummaryReqGuard = null;
+  var _gpuLiveReqGuard = null;
+  var _todayHourlyReqGuard = null;
 
   function refreshThroughput() {
     if (!_tpsReqGuard) _tpsReqGuard = charts.createReqGuard();
@@ -3882,18 +3907,23 @@
     _stText("stEngBatch", (eng2.batch_slots != null || eng2.batch_groups != null)
       ? (eng2.batch_slots != null ? F.formatInt(eng2.batch_slots) : "--")
           + " / " + (eng2.batch_groups != null ? F.formatInt(eng2.batch_groups) : "--") : null);
-    // 推测解码：spec 可能是字符串（如 "mtp"）或数字代码；附 MTP/lookup 深度
-    if (eng2.spec != null || eng2.mtp_max != null || eng2.lookup != null) {
-      var specParts = [];
-      if (eng2.spec != null) {
-        specParts.push(typeof eng2.spec === "number" ? "spec " + eng2.spec : String(eng2.spec));
-      }
-      if (eng2.mtp_max != null) specParts.push("MTP ×" + eng2.mtp_max);
+    // §12-R2（§5）：推测解码——机制来源以引擎明确上报的 drafting 字段为准
+    //（"mtp"→MTP、"dflash2"→DFlash2、其他明确值原样）；drafting 缺失时机制
+    // 显示"未知"——不得按 spec/mtp_max/lookup 参数猜测机制（旧版见 mtp_max
+    // 即标 MTP）。深度（mtp_max/lookup）为补充事实；悬停优先 drafting_note。
+    var draftType = eng2.drafting != null && eng2.drafting !== "" ? String(eng2.drafting).toLowerCase() : null;
+    var specMech = draftType === "mtp" ? "MTP"
+      : (draftType === "dflash2" || draftType === "dflash") ? "DFlash2"
+      : draftType ? String(eng2.drafting) : "未知";
+    if (eng2.spec != null || eng2.mtp_max != null || eng2.lookup != null || eng2.drafting != null) {
+      var specParts = [specMech];
+      if (eng2.mtp_max != null) specParts.push("×" + eng2.mtp_max);
       if (eng2.lookup != null) specParts.push("lookup ×" + eng2.lookup);
-      _stText("stEngSpec", specParts.join(" · ") || null);
-      // 1.3.7 P3：截断时悬停可见全文
+      var specText = specParts.join(" · ");
+      _stText("stEngSpec", specText);
+      // 1.3.7 P3：截断时悬停可见全文；§12-R2（§5）：drafting_note 优先（说明机制边界）
       var _specEl = $("stEngSpec");
-      if (_specEl) _specEl.title = specParts.join(" · ");
+      if (_specEl) _specEl.title = eng2.drafting_note ? (specMech + "：" + eng2.drafting_note) : specText;
     } else {
       _stText("stEngSpec", null);
     }
@@ -4356,12 +4386,20 @@
   }
 
   function refreshGpuLive() {
+    if (!_gpuLiveReqGuard) _gpuLiveReqGuard = charts.createReqGuard();
+    var seq = _gpuLiveReqGuard.next();
     // Round-4：24h 范围点量大，后端降采样到 ~1000 点/series 控制传输与渲染；
     // 短范围用默认 2000。
     var mp = state.gpuRangeMinutes >= 1440 ? 1000 : 2000;
     return api.get("/api/gpu/live?minutes=" + state.gpuRangeMinutes + "&max_points=" + mp)
-      .then(applyGpuLive)
-      .catch(function (e) { console.warn("gpu live failed:", e.message || e); });
+      .then(function (d) {
+        if (!_gpuLiveReqGuard.isCurrent(seq)) return; // §3：范围已切换，过期响应丢弃
+        applyGpuLive(d);
+      })
+      .catch(function (e) {
+        if (!_gpuLiveReqGuard.isCurrent(seq)) return; // §3：过期失败忽略
+        console.warn("gpu live failed:", e.message || e);
+      });
   }
 
   function refreshGpuDaily() {
@@ -5096,6 +5134,10 @@
     _setCtxTestState: _setCtxTestState,
     // 1.6.0 问题6：Strata 活跃 Slot 纯函数导出仅供 check_frontend 单测
     _strataActiveSlots: _strataActiveSlots,
+    // §12-R2（§3）：暴露 state 供 check_frontend 异步竞态测试（仅供单测）
+    _state: state,
+    _refreshUsageSummaryNow: function () { return refreshUsageSummary(); },
+    _refreshGpuLiveNow: function () { return refreshGpuLive(); },
     // 设置页"服务器"卡复用已有 /api/status 轮询状态
     // （不额外高频探测）。返回 {status:'unknown'|'online'|'offline', url}
     serverConnectionState: function () {

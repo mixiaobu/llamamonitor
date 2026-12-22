@@ -391,6 +391,7 @@
       state.stats = (data && data.stats) || null;
       state.truncated = !!(data && data.truncated);
       state.baselineStats = (data && data.baseline) || null;
+      state.statsServerId = (data && data.server_id) != null ? data.server_id : null; // §12-R2（§4）：报告"服务来源"
       state.lastGoodFilterKey = filterKey();
       state.lastGoodStats = state.stats;
       state.lastGoodTruncated = state.truncated;
@@ -1343,6 +1344,26 @@
     lines.push("- 时间范围：" + rangeLabel());
     lines.push("- 请求数：" + (st ? st.n : 0)
       + (st && st.n ? "（服务端全量聚合" + (state.truncated ? "；已达 50000 行上限，统计基于最近部分" : "") + "）" : ""));
+      // §12-R2（§4）：报告范围元数据——筛选条件 / 服务来源 / 模型 / 配置档案
+      var fparts = [];
+      if (state.filters.finish) fparts.push("finish=" + state.filters.finish);
+      if (state.filters.instance_id) fparts.push("instance=" + state.filters.instance_id);
+      if (state.filters.reuse) fparts.push("reuse=" + state.filters.reuse);
+      if (state.profileFilter) {
+        fparts.push("profile=" + (profileName(state.profileFilter) || ("#" + state.profileFilter)));
+      }
+      lines.push("- 筛选条件：" + (fparts.length ? fparts.join("；") : "无"));
+      lines.push("- 服务来源：" + (state.statsServerId != null ? ("server #" + state.statsServerId) : "当前服务"));
+      var profModels = [];
+      ((st && st.profiles) || []).forEach(function (p) {
+        var cfg = null;
+        state.configs.forEach(function (c) { if (String(c.id) === String(p.profile_id)) cfg = c.config; });
+        var mm = cfg && cfg.model;
+        if (mm && profModels.indexOf(mm) === -1) profModels.push(mm);
+      });
+      lines.push("- 模型：" + (profModels.length ? profModels.join("、") : "—"));
+      lines.push("- 配置档案：" + (((st && st.profiles) || []).length) + " 份"
+        + (state.profileFilter ? "（已筛选当前档案）" : ""));
       lines.push("- 数据说明：只含性能指标，不含请求正文/回答内容；缺失指标不推算、不造默认值。");
       lines.push("- 推理质量列为引擎行为观测（恢复次数 / 重复覆盖率），不是回答正确性判定。");
       lines.push("");
@@ -1795,6 +1816,35 @@
       + cell("草稿接受率", fmtPct(dr.rate));
   }
 
+  /* §12-R2（§4）：全局生效筛选条——筛选控件在请求历史视图内，但影响统计条/
+     报告/对比（所有视图）；此处始终显示生效条件 + 一键清除（旧版切到其他
+     视图后生效筛选不可见，用户忘记自己还在筛选中）。 */
+  function renderFilterActive() {
+    var bar = $("perfFilterActive");
+    if (!bar) return;
+    var parts = [];
+    if (state.filters.finish) parts.push("结束原因=" + state.filters.finish);
+    if (state.filters.instance_id) parts.push("实例=" + state.filters.instance_id);
+    if (state.filters.reuse) {
+      parts.push("缓存复用=" + (state.filters.reuse === "reused" ? "有" : "无"));
+    }
+    if (state.profileFilter) {
+      var pn = profileName(state.profileFilter);
+      parts.push("配置档案=" + (pn || ("#" + state.profileFilter)));
+    }
+    var txt = $("perfFilterActiveText");
+    var clr = $("perfFilterClear");
+    if (!parts.length) {
+      bar.hidden = true;
+      if (clr) clr.hidden = true;
+      if (txt) txt.textContent = "";
+      return;
+    }
+    bar.hidden = false;
+    if (txt) txt.textContent = "当前筛选：" + parts.join(" · ");
+    if (clr) clr.hidden = false;
+  }
+
   /* 1.7：视图切换——只显示当前视图容器（.perf-view[hidden] 兜底见 pages.css） */
   var VIEW_CONTAINERS = {
     compare: "perfViewCompare", timeline: "perfViewTimeline",
@@ -1813,6 +1863,7 @@
     renderUnsupported();
     renderStaleNote(); // 1.6 风险2
     renderStatsStrip(); // 1.7
+    renderFilterActive(); // §12-R2（§4）
     renderConfigs();
     renderCompare();
     renderProfileFilter();
@@ -1872,6 +1923,19 @@
     var inf = $("perfInstanceFilter");
     if (inf) inf.addEventListener("change", function () {
       state.filters.instance_id = inf.value.trim();
+      reloadFiltered();
+    });
+    /* §12-R2（§4）：一键清除全部筛选（同步控件值 + 重新拉取） */
+    var fclr = $("perfFilterClear");
+    if (fclr) fclr.addEventListener("click", function () {
+      state.filters.finish = "";
+      state.filters.instance_id = "";
+      state.filters.reuse = "";
+      state.profileFilter = "";
+      var ff0 = $("perfFinishFilter"); if (ff0) ff0.value = "";
+      var inf0 = $("perfInstanceFilter"); if (inf0) inf0.value = "";
+      var rf0 = $("perfReuseFilter"); if (rf0) rf0.value = "";
+      var pf0 = $("perfProfileFilter"); if (pf0) pf0.value = "";
       reloadFiltered();
     });
     var bl = $("perfBaselineFilter");
@@ -1955,7 +2019,12 @@
   /* 请求级筛选变化：重载请求表 + 统计（基线随 stats 一起返回） */
   function reloadFiltered() {
     return Promise.all([loadRequests(true), loadStats()]).then(function () {
+      // §12-R2（§4）：筛选变化立即同步所有相关区域——统计条此前缺失
+      //（顶部统计条停留在旧筛选值，直到下次自动刷新才恢复）；配置详情/列表同步。
+      renderStatsStrip();
+      renderFilterActive();
       renderRequests();
+      renderConfigs();
       renderCompare();
       renderReport();
       renderStaleNote(); // 1.6 风险2：筛选切换后同步失败域提示

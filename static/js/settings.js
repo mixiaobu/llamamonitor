@@ -18,6 +18,8 @@
   var initialConfig = null;     // Saved State（保存成功/加载后更新）
   var lastPaths = null;
   var gpuPickSignature = null;  // GPU detected 列表签名，未变不重建
+  var _gpuDraftSel = null;      // GPU 选择 Draft（§12-R2 §2）：null=未播种；探测失败/离线不清空
+  var _lastGpuAvailable = true; // GPU 探测可用性（Runtime State）
   var updateStatus = null;
   var lastTestConn = null;      // 最近一次"测试连接"结果（Runtime State）
   var activeSection = "server";
@@ -35,11 +37,15 @@
 
   function readGpuUuids() {
     var box = $("gpuDetected");
-    if (!box) return [];
+    if (!box) return _gpuDraftSel || [];
+    var cbs = box.querySelectorAll("input[type=checkbox]");
+    // §12-R2（§2）：无勾选框（探测失败/未渲染）——回退选择 Draft，不当作"全不选"
+    if (!cbs || !cbs.length) return _gpuDraftSel || [];
     var out = [];
-    box.querySelectorAll("input[type=checkbox]:checked").forEach(function (cb) {
-      out.push(cb.value);
+    cbs.forEach(function (cb) {
+      if (cb.checked) out.push(cb.value);
     });
+    _gpuDraftSel = out;
     return out;
   }
 
@@ -424,7 +430,10 @@
       var c = await api.get("/api/config");
       lastConfigUrl = (c.llama_server && c.llama_server.url) || "";
       fillForm(c);
-      initialConfig = readForm();
+      // §12-R2（§2）：已保存 device_uuids 播种勾选框——探测先于 /api/config，
+      // 彼时 readGpuUuids() 为 []；不播种则仅改主题保存会提交 []（§2 bug①）
+      seedGpuSelection(c);
+      initialConfig = c; // Saved State = 后端生效配置（含 api_key_set/paths）
       settingsDirty = false;
       settingsLoaded = true;
       updateSettingsFooter();
@@ -451,7 +460,13 @@
         // 保存成功后清空输入框，明文密钥不滞留表单；是否已设置看 placeholder
         var akEl = $("setApiKey");
         if (akEl) akEl.value = "";
-        initialConfig = readForm();
+        // §12-R2（§2）：Saved State 按后端生效配置刷新（校验/钳制以后端为准；
+        // 重读失败回退表单快照）
+        try {
+          initialConfig = await api.get("/api/config");
+        } catch (e2) {
+          initialConfig = readForm();
+        }
         settingsDirty = false;
         // §50/§51 + 1.5.0 阶段二：Toast 按生效方式区分——
         // hot_applied/frontend_applied 即时生效；restart_fields 需重启。
@@ -484,19 +499,25 @@
     updateSettingsFooter();
   }
 
-  /* §44：恢复**本页**默认（不重置整个程序所有分类） */
+  /* §44 + §12-R2（§2）：恢复**本页**默认——当前分类字段取默认值，
+     其余分类保持当前表单状态（未保存草稿不被 Saved State 覆盖） */
   async function resetToPageDefaults() {
     var btn = $("btnResetDefaults");
     btn.disabled = true;
     try {
       var d = await api.get("/api/config/defaults");
       var section = activeSection;
+      var snap = snapshotOtherSections(section);
       fillForm(d);
-      // 只恢复当前分类对应字段（保持 defaults），其他分类从 Saved State 还原
-      applySectionDraft(section);
-      if (section === "appearance") {
-        if (LM.app && LM.app.applyTheme) LM.app.applyTheme(d.ui.theme); // 主题即时预览
-      }
+      applySnapshot(snap);
+      // GPU 勾选框：当前分类为 gpu 时才按默认重渲染；其余保持选择
+      if (section === "gpu") seedGpuSelection(d);
+      syncWebScopeFromHost($("setWebHost").value);
+      updateDbPathHint();
+      updateWebHostHint();
+      applyFieldDependencyStates();
+      // 主题预览跟随表单值（本页=默认；他页=草稿/已保存值）
+      if (LM.app && LM.app.applyTheme && $("setTheme")) LM.app.applyTheme($("setTheme").value);
       markDirty();
       validateAll();
       updateSettingsFooter();
@@ -508,8 +529,8 @@
   }
 
   /* 分类 -> 表单字段（id -> {g:后端配置分组, k:组内键}）。
-     恢复本页默认（§44）：当前分类字段保持 defaults（fillForm 已写入），
-     其余分类字段从 initialConfig（Saved State）还原。
+     恢复本页默认（§44 + §12-R2 §2）：当前分类字段保持 defaults（fillForm 已写入），
+     其余分类字段从恢复前的表单快照还原（未保存草稿不丢）。
      注意分类名与后端字段组名不同（server/llama_server、appearance/ui、
      data/database、application/web），必须用此映射而非直接比较分类名。
      数值/文本字段 k 为组内键；特殊字段（主题/范围/勾选/地址）用 resolveFieldValue。 */
@@ -591,51 +612,30 @@
     });
   }
 
-  /* 从 initialConfig（Saved State）读取某表单字段的原始值并写回 DOM */
-  function restoreField(id) {
-    var el = $(id);
-    if (!el) return;
-    for (var sec in SECTION_FIELDS) {
-      if (SECTION_FIELDS[sec][id]) {
-        var spec = SECTION_FIELDS[sec][id];
-        var grp = initialConfig[spec.g];
-        if (!grp) return;
-        var raw = grp[spec.k];
-        switch (id) {
-          case "setDefaultRange": el.value = defaultRangeToValue(raw); break;
-          case "setTheme": el.value = raw; break;
-          case "setWal": el.value = String(!!raw); break;
-          case "setWebHost": el.value = raw; break;
-          case "setGpuEnabled": el.checked = !!raw; break;
-          case "setBackupAuto": el.checked = !!raw; break;
-          case "setUpdatesEnabled": el.checked = !!raw; break;
-          case "setUpdateAutoDownload": el.checked = !!raw; break;
-          case "setSysEnabled": el.checked = !!raw; break;
-          case "setSysAdvanced": el.checked = !(raw === false); break;
-          default: el.value = raw; break;
-        }
-        return;
-      }
-    }
-  }
-
-  function applySectionDraft(section) {
-    if (!initialConfig) return;
-    // fillForm(defaults) 已把全部字段写成默认值；当前分类保持默认，
-    // 其余分类字段从 initialConfig（Saved State）还原 -> "只恢复本页"。
+  /* §12-R2（§2）：恢复默认前快照其他分类的当前表单值（保留未保存草稿），
+     fillForm(defaults) 之后写回——"恢复本页默认"只影响当前分类
+     （修复：采集间隔改 10 未保存，切到服务页恢复默认，被错误回 2——
+     旧实现从 Saved State 还原其他分类，草稿被冲掉）。 */
+  var CHECKBOX_IDS = { setGpuEnabled: 1, setBackupAuto: 1, setUpdatesEnabled: 1, setUpdateAutoDownload: 1, setSysEnabled: 1, setSysAdvanced: 1 };
+  function snapshotOtherSections(section) {
+    var snap = [];
     Object.keys(SECTION_FIELDS).forEach(function (sec) {
       if (sec === section) return;
-      Object.keys(SECTION_FIELDS[sec]).forEach(restoreField);
+      Object.keys(SECTION_FIELDS[sec]).forEach(function (id) {
+        var el = $(id);
+        if (!el) return;
+        snap.push({ id: id, checked: CHECKBOX_IDS[id] ? !!el.checked : null, value: el.value });
+      });
     });
-    // 主题即时预览（仅当外观不是当前分类时还原 saved 主题；当前分类保持默认）
-    if (section !== "appearance" && initialConfig.ui) {
-      var themeEl = $("setTheme");
-      if (themeEl) themeEl.value = initialConfig.ui.theme;
-    }
-    if (initialConfig.web) syncWebScopeFromHost(initialConfig.web.host);
-    updateDbPathHint();
-    updateWebHostHint();
-    applyFieldDependencyStates();
+    return snap;
+  }
+  function applySnapshot(snap) {
+    snap.forEach(function (s) {
+      var el = $(s.id);
+      if (!el) return;
+      if (s.checked !== null) el.checked = s.checked;
+      else el.value = s.value;
+    });
   }
 
   function syncWebScopeFromHost(host) {
@@ -720,6 +720,15 @@
 
   /* ================= GPU 探测（Runtime State，绝不覆盖 Draft） ================= */
 
+  /* §12-R2（§2）：用已保存 device_uuids 播种/重渲染勾选框（force 跳过签名守卫）。
+     loadGpuDetected 先于 /api/config 执行（彼时框空、readGpuUuids()=[]），
+     不播种则"仅改主题保存"会把 [] 提交回后端（§2 bug①）。 */
+  function seedGpuSelection(c) {
+    var saved = c && c.gpu && c.gpu.device_uuids;
+    _gpuDraftSel = saved ? saved.slice() : (_gpuDraftSel || []);
+    renderGpuDetected(_lastDetected, _gpuDraftSel, _lastGpuAvailable, true);
+  }
+
   async function loadGpuDetected() {
     var box = $("gpuDetected");
     if (!box) return;
@@ -733,35 +742,38 @@
       available = false;
     }
     _lastDetected = detected;
-    renderGpuDetected(detected, readGpuUuids(), available);
+    _lastGpuAvailable = available;
+    // §12-R2（§2）：选择以 Draft 为准（未播种回退当前勾选框）——
+    // 重新检测/探测失败不得清空已保存的选择（§108）
+    renderGpuDetected(detected, _gpuDraftSel != null ? _gpuDraftSel : readGpuUuids(), available);
   }
 
   /* §103-§112：标准 Device List（checkbox + 名称 / UUID Secondary Monospace 可复制）
      按 UUID 保存（§105）；重新检测不改变当前选择（§108）。 */
-  function renderGpuDetected(detected, selectedUuids, available) {
+  function renderGpuDetected(detected, selectedUuids, available, force) {
     var box = $("gpuDetected");
     var sig = JSON.stringify((detected || []).map(function (g) { return g.uuid + "|" + g.index + "|" + (g.name || ""); }));
-    if (gpuPickSignature === sig && box.children.length) return; // 签名未变不重建（保留勾选/焦点）
+    if (!force && gpuPickSignature === sig && box.children.length) return; // 签名未变不重建（保留勾选/焦点）
     gpuPickSignature = sig;
-    box.innerHTML = "";
     var countEl = $("gpuDeviceCount");
-    var emptyHint = $("gpuEmptyHint");
-    if (!available) {
-      var note = document.createElement("span");
-      note.className = "na";
-      note.textContent = "未检测到 GPU（nvidia-smi 不可用）。";
-      box.appendChild(note);
-      if (countEl) countEl.textContent = "已检测 0 张";
+    // §12-R2（§2）：探测不可用/空结果——框内已有勾选框时保留（选择 Draft 不丢），
+    // 仅空框时写提示（修复：GPU 离线/检测失败清空选择 → 保存提交 []）
+    var hasChecks = !!box.querySelector("input[type=checkbox]");
+    if (!available || !detected || !detected.length) {
+      if (hasChecks) {
+        if (countEl && !available) countEl.textContent = "GPU 暂不可用，已保留选择";
+      } else {
+        box.innerHTML = "";
+        var note = document.createElement("span");
+        note.className = "na";
+        note.textContent = available ? "未检测到 GPU。" : "未检测到 GPU（nvidia-smi 不可用）。";
+        box.appendChild(note);
+        if (countEl) countEl.textContent = available ? "已检测 0 张" : "GPU 暂不可用";
+      }
+      updateGpuEmptyHint();
       return;
     }
-    if (!detected || !detected.length) {
-      var none = document.createElement("span");
-      none.className = "na";
-      none.textContent = "未检测到 GPU。";
-      box.appendChild(none);
-      if (countEl) countEl.textContent = "已检测 0 张";
-      return;
-    }
+    box.innerHTML = "";
     detected.forEach(function (g) {
       var row = document.createElement("div");
       row.className = "gpu-detected-row";
@@ -795,19 +807,39 @@
   function updateGpuCount(detected) {
     var countEl = $("gpuDeviceCount");
     if (!countEl) return;
-    detected = detected || [];
+    detected = detected || _lastDetected || [];
     var box = $("gpuDetected");
+    var any = box ? box.querySelectorAll("input[type=checkbox]").length : 0;
     var sel = box ? box.querySelectorAll("input[type=checkbox]:checked").length : 0;
-    countEl.textContent = "已检测 " + detected.length + " 张 · 已监控 " + (sel === 0 ? "全部（" + detected.length + "）" : sel) + " 张";
+    var enabled = $("setGpuEnabled") ? $("setGpuEnabled").checked : true;
+    // §12-R2（§2）：三态互斥不矛盾——未启用 / 仅已选 / 空选=全部（与空提示口径一致）
+    if (!enabled) {
+      countEl.textContent = "未启用 GPU 监控";
+      return;
+    }
+    if (!any) {
+      var kept = _gpuDraftSel ? _gpuDraftSel.length : 0;
+      countEl.textContent = detected.length
+        ? "已检测 " + detected.length + " · 监控 " + (kept || "全部") + " 张（选择已保留）"
+        : "已检测 0 张";
+      return;
+    }
+    if (sel === 0) {
+      countEl.textContent = "已检测 " + detected.length + " · 监控全部 " + detected.length + " 张（未选择=全部）";
+    } else {
+      countEl.textContent = "已检测 " + detected.length + " · 监控已选 " + sel + " 张";
+    }
   }
 
   function updateGpuEmptyHint() {
     var hint = $("gpuEmptyHint");
     var box = $("gpuDetected");
     if (!hint || !box) return;
+    var enabled = $("setGpuEnabled") ? $("setGpuEnabled").checked : true;
     var any = box.querySelectorAll("input[type=checkbox]").length;
     var sel = box.querySelectorAll("input[type=checkbox]:checked").length;
-    hint.hidden = !(any && sel === 0);
+    // §12-R2（§2）：启用且有勾选框但未选任何 GPU 时才提示"默认监控全部"
+    hint.hidden = !(enabled && any && sel === 0);
   }
 
   /* ================= 系统 Provider 状态（Runtime State） ================= */
@@ -1585,6 +1617,8 @@
     bind("setWebScope", "change", function () { markDirty(); revalidate(); });
     var gpuBox = $("gpuDetected");
     if (gpuBox) gpuBox.addEventListener("change", function () { markDirty(); });
+    // §12-R2（§2）：GPU 启用开关联动——计数/提示区分"未启用 / 仅已选 / 空选=全部"
+    bind("setGpuEnabled", "change", function () { updateGpuCount(getLastDetected()); updateGpuEmptyHint(); });
     // GPU 全选/全不选/重新检测（§107/§111）
     bind("btnGpuSelectAll", "click", function () {
       var box = $("gpuDetected");
@@ -1633,11 +1667,27 @@
       onDone: function (ok) {
         if (!ok) return;
         guardReentry = true;
+        // §12-R2（§2）：放弃 = 真恢复——表单/GPU 选择/主题预览回到 Saved State、
+        // 清 dirty（修复：放弃后再进页面仍显示旧值、dirty 不清除）
+        discardChanges();
         LM.nav.showPage(dest);
         guardReentry = false;
       },
     });
     return false;
+  }
+
+  /* §12-R2（§2）：表单恢复到 Saved State（initialConfig）并清 dirty */
+  function discardChanges() {
+    if (initialConfig) {
+      fillForm(initialConfig);
+      seedGpuSelection(initialConfig);
+      if (LM.app && LM.app.applyTheme && initialConfig.ui) {
+        LM.app.applyTheme(initialConfig.ui.theme); // 主题预览一并恢复
+      }
+    }
+    settingsDirty = false;
+    updateSettingsFooter();
   }
 
   async function loadAboutVersion(el) {

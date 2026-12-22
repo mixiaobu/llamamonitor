@@ -12,37 +12,105 @@ function mount(file) {
     request_id: 'r'+i, start_ts: 1700000000-i*60, finish:'stop',
     output_tokens: i+1, profile_id: 1, duration_s: 2
   }));
+  // §12-R2（§2）：元素树 + 勾选框选择器支持（settings GPU Device List 需要）
+  const matches = (el, sel) => {
+    if (sel === 'input[type=checkbox]') return el.type === 'checkbox';
+    if (sel === 'input[type=checkbox]:checked') return el.type === 'checkbox' && el.checked;
+    if (sel === '.settings-card') return String(el.className || '').split(/\s+/).includes('settings-card');
+    return false;
+  };
+  const queryAll = (root, sel) => {
+    const out = [];
+    const walk = (n) => { for (const c of (n.children || [])) { if (matches(c, sel)) out.push(c); walk(c); } };
+    walk(root);
+    return out;
+  };
+  const makeEl = (id) => {
+    const el = {
+      id, dataset:{}, hidden:false, checked:false, type:undefined,
+      handlers: {}, children: [], className:'', title:'', disabled:false, placeholder:'',
+      querySelectorAll(sel){ return queryAll(el, sel); },
+      querySelector(sel){ const r = queryAll(el, sel); return r.length ? r[0] : null; },
+      closest(){ return null; },
+      appendChild(c){ el.children.push(c); c.parentElement = el; return c; },
+      insertBefore(c){ el.children.push(c); c.parentElement = el; return c; },
+      remove(){ const p = el.parentElement; if (p) { const i = p.children.indexOf(el); if (i >= 0) p.children.splice(i, 1); } },
+      setAttribute(){}, getAttribute(){ return null; }, scrollIntoView(){},
+      style: { setProperty(k, v) { this[k] = v; } },
+      addEventListener(type,fn){(el.handlers[type] ||= []).push(fn)},
+    };
+    // §12-R2（§2）：真 DOM 语义——value/textContent 恒为字符串（真 DOM 中
+    // 赋数字会被强制转换；stub 原样存数字 → num() 的 .trim() 崩溃）
+    let _value = '', _text = '';
+    Object.defineProperty(el, 'value', {
+      get(){ return _value; },
+      set(v){ _value = (v === null || v === undefined) ? '' : String(v); },
+    });
+    Object.defineProperty(el, 'textContent', {
+      get(){ return _text; },
+      set(v){ _text = (v === null || v === undefined) ? '' : String(v); },
+    });
+    let _html = '';
+    Object.defineProperty(el, 'innerHTML', {
+      get(){ return _html; },
+      set(v){ _html = v; if (v === '') el.children.length = 0; },
+    });
+    // §12-③ 验收：classList 有状态（可读 warn/crit）
+    const cls = new Set();
+    el._cls = cls;
+    el.classList = {
+      add(...xs){xs.forEach(x=>cls.add(x));},
+      remove(...xs){xs.forEach(x=>cls.delete(x));},
+      toggle(x, on){
+        if (on === undefined) { if (cls.has(x)) cls.delete(x); else cls.add(x); }
+        else if (on) cls.add(x); else cls.delete(x);
+      },
+      contains(x){return cls.has(x);},
+    };
+    return el;
+  };
   const element = id => {
     if (id === 'serverConnStatus') return null;
-    if (!controls.has(id)) {
-      // §12-③ 验收：classList 有状态（可读 warn/crit）+ style.setProperty 记录
-      const el = {
-        id, value:'', textContent:'', innerHTML:'', dataset:{}, hidden:false, checked:false,
-        handlers: {}, querySelectorAll(){return []}, closest(){return null},
-        style: { setProperty(k, v) { this[k] = v; } },
-        addEventListener(type,fn){(this.handlers[type] ||= []).push(fn)},
-      };
-      const cls = new Set();
-      el._cls = cls;
-      el.classList = {
-        add(...xs){xs.forEach(x=>cls.add(x));},
-        remove(...xs){xs.forEach(x=>cls.delete(x));},
-        toggle(x, on){
-          if (on === undefined) { if (cls.has(x)) cls.delete(x); else cls.add(x); }
-          else if (on) cls.add(x); else cls.delete(x);
-        },
-        contains(x){return cls.has(x);},
-      };
-      controls.set(id, el);
-    }
+    if (!controls.has(id)) controls.set(id, makeEl(id));
     return controls.get(id);
   };
+  // §12-R2（§2）：settings 数据持久化测试桩——配置存储 + 交互记录
+  const defaultConfig = () => ({
+    llama_server: { url: 'http://127.0.0.1:8765', metrics_path: '/metrics', timeout_seconds: 3, provider: 'auto', api_key_set: false },
+    collector: { poll_interval_seconds: 2, live_retention_hours: 48 },
+    perf: { retention_days: 180 },
+    gpu: { enabled: true, poll_interval_seconds: 2, history_interval_seconds: 2, history_retention_hours: 48, device_uuids: [] },
+    system: { enabled: true, poll_interval_seconds: 2, history_interval_seconds: 2, history_retention_hours: 48, advanced_sensors: true, advanced_sensor_interval_seconds: 2 },
+    web: { host: '127.0.0.1', port: 8765 },
+    database: { path: 'C:\\Users\\t\\AppData\\Local\\LlamaMonitor\\monitor.db', wal: true },
+    ui: { refresh_interval_seconds: 2, daily_default_days: 7, theme: 'system' },
+    logging: { level: 'INFO', max_size_mb: 10, backup_count: 5 },
+    backup: { automatic: true, interval_hours: 24, keep_count: 14 },
+    updates: { check_enabled: true, check_interval_hours: 24, auto_download: false },
+    paths: { config: 'C:\\x\\config.json', database: 'C:\\x\\monitor.db', log_directory: 'C:\\x\\logs', backups: 'C:\\x\\backups' },
+  });
+  const store = { config: defaultConfig(), defaults: defaultConfig(), gpu: { available: true, detected: [] } };
+  const toasts = [], modals = [], pages = [], themes = [], puts = [], guards = {};
+  let hotCalls = 0;
   const segCbs = {};
-  const LM = {fmt:{},ui:{segmented(el,values,init,fn){segCbs[(el&&el.id)||'?']=fn}},api:{
+  // §12-R2（§3）：charts/fmt 桩——charts 带真 createReqGuard+渲染记录；fmt 任意格式化器朴素转换（NA='--'）
+  const chartsCalls = [];
+  const chartsStub = new Proxy({
+    createReqGuard() { let cur = 0; return { next(){ return ++cur; }, isCurrent(s){ return s === cur; } }; },
+  }, { get(t, p) { if (p in t) return t[p]; return function (...args) { chartsCalls.push({ fn: String(p), args }); }; } });
+  const fmtStub = new Proxy({ NA: '--' }, { get(t, p) { if (p in t) return t[p]; return function (v) { return (v == null || v === '') ? '--' : String(v); }; } });
+  const LM = {fmt:fmtStub,charts:chartsStub,ui:{
+    segmented(el,values,init,fn){segCbs[(el&&el.id)||'?']=fn},
+    toast(msg,kind){toasts.push({msg,kind});},
+    modal(opts){modals.push(opts);},
+  },api:{
     async get(path) {
       const u = new URL(path,'http://localhost');
       const q = u.searchParams;
       calls.push(u);
+      if (u.pathname === '/api/config') return JSON.parse(JSON.stringify(store.config));
+      if (u.pathname === '/api/config/defaults') return JSON.parse(JSON.stringify(store.defaults));
+      if (u.pathname === '/api/gpu/status') return JSON.parse(JSON.stringify(store.gpu));
       if (u.pathname === '/api/perf/requests') {
         // 1.6.0 问题1：stub 镜像服务端语义——排序白名单（测试只需
         // output_tokens）+ order + limit 夹取 5000 + 回显夹后 limit
@@ -61,9 +129,41 @@ function mount(file) {
         {id:1,name:'A',config:{spec:2}},{id:2,name:'B',config:{spec:4}}
       ]};
       return {};
-    }
-  }};
-  const document = {getElementById:element,querySelectorAll(){return []},querySelector(){return null}};
+    },
+    async put(path, body) {
+      const u = new URL(path,'http://localhost');
+      calls.push(u);
+      if (u.pathname === '/api/config') {
+        puts.push(JSON.parse(JSON.stringify(body)));
+        // 镜像服务端逐组合并语义
+        for (const g of Object.keys(body)) {
+          if (store.config[g] && body[g] && typeof body[g] === 'object') Object.assign(store.config[g], body[g]);
+        }
+        return { success: true, changed: [], hot_applied: [], frontend_applied: [], restart_fields: [], hot_failed: [] };
+      }
+      return { success: true };
+    },
+    async post(path) { calls.push(new URL(path,'http://localhost')); return {}; },
+    isLocal() { return true; },
+  },
+  nav: { showPage(p){ pages.push(p); }, registerNavGuard(name, fn){ guards[name] = fn; } },
+  app: { applyTheme(t){ themes.push(t); }, applyConfigHot(){ hotCalls++; } },
+  };
+  const docHandlers = {};
+  const document = {
+    // §12-R2（§3）：app/system 挂载——readyState="loading" 推迟 init；addEventListener 记录
+    readyState: "loading",
+    addEventListener(type, fn){ (docHandlers[type] ||= []).push(fn); },
+    getElementById: element,
+    querySelectorAll(){ return []; },
+    // §12-R2（§2）：rail-item 守卫——goToSection 查 .rail-item[data-sec="x"]
+    querySelector(sel){
+      const m = String(sel).match(/\.rail-item\[data-sec="([^"]+)"\]/);
+      return m ? element('railitem-' + m[1]) : null;
+    },
+    createElement(){ return makeEl(''); },
+    createTextNode(t){ return { nodeType: 3, textContent: t }; },
+  };
   vm.runInNewContext(fs.readFileSync('static/js/'+file+'.js','utf8'),{LM,window:{LM},document,console});
   async function change(id,value,type='change') {
     const target = element(id);
@@ -71,7 +171,8 @@ function mount(file) {
     for (const fn of target.handlers[type]||[]) await fn({target});
     await tick();
   }
-  return {LM,calls,element,range:v=>segCbs['perfRange'](v),seg:(id,v)=>segCbs[id](v),change,items};
+  return {LM,calls,element,range:v=>segCbs['perfRange'](v),seg:(id,v)=>segCbs[id](v),change,items,
+    store,toasts,modals,pages,themes,puts,guards,document,hotCalls:()=>hotCalls,chartsCalls,docHandlers};
 }
 
 for (const [id,value] of Object.entries({
@@ -84,6 +185,237 @@ for (const [id,value] of Object.entries({
   await a.change(id,value,'input');
   await a.change(id,value,'change');
   assert.equal(a.LM.settings.isDirty(),true,id+' must enable draft tracking');
+});
+
+/* §12-R2（§2）：设置页 GPU 选择 / dirty / 恢复默认——四修复 */
+const GPU2 = [
+  { uuid: "GPU-aaa", index: 0, name: "RTX A" },
+  { uuid: "GPU-bbb", index: 1, name: "RTX B" },
+];
+
+test('sec2-1: saved device_uuids survive probe failure — save must not submit []', async () => {
+  const a = mount('settings');
+  a.store.gpu = { available: false, detected: [] };
+  a.store.config.gpu.device_uuids = ["GPU-aaa"];
+  a.LM.settings.init();
+  await a.LM.settings.loadSettings();
+  // 探测失败：框内无勾选框——readGpuUuids 回退选择 Draft（不当作"全不选"）
+  assert.equal(a.element('gpuDetected').querySelectorAll('input[type=checkbox]').length, 0);
+  await a.change('btnSaveSettings', '', 'click');
+  const put = a.puts.at(-1);
+  assert.ok(put, 'save must issue PUT /api/config');
+  assert.deepEqual(put.gpu.device_uuids, ["GPU-aaa"], '探测失败+仅改主题不得丢已存选择（旧 bug：提交 []）');
+});
+
+test('sec2-2: GPU count and empty hint agree across three states', async () => {
+  const a = mount('settings');
+  a.store.gpu = { available: true, detected: GPU2 };
+  a.LM.settings.init();
+  await a.LM.settings.loadSettings();
+  const count = () => String(a.element('gpuDeviceCount').textContent);
+  const hintHidden = () => a.element('gpuEmptyHint').hidden;
+  // 态一：空选=监控全部——计数与提示同口径
+  assert.equal(count(), '已检测 2 · 监控全部 2 张（未选择=全部）');
+  assert.equal(hintHidden(), false, '空选必须显示"默认监控全部"提示');
+  // 态二：勾选一张——计数"监控已选 1 张"，提示隐藏
+  const cbs = a.element('gpuDetected').querySelectorAll('input[type=checkbox]');
+  cbs[0].checked = true;
+  for (const fn of cbs[0].handlers.change || []) fn({ target: cbs[0] });
+  assert.equal(count(), '已检测 2 · 监控已选 1 张');
+  assert.equal(hintHidden(), true, '有选择→隐藏全部监控提示');
+  // 态三：关闭 GPU 监控——计数"未启用"，提示隐藏
+  const en = a.element('setGpuEnabled');
+  en.checked = false;
+  for (const fn of en.handlers.change || []) fn({ target: en });
+  assert.equal(count(), '未启用 GPU 监控');
+  assert.equal(hintHidden(), true);
+});
+
+test('sec2-3: discard changes truly restores form/GPU/theme and clears dirty', async () => {
+  const a = mount('settings');
+  a.store.gpu = { available: true, detected: GPU2 };
+  a.store.config.gpu.device_uuids = ["GPU-bbb"];
+  a.store.config.collector.poll_interval_seconds = 5;
+  a.LM.settings.init();
+  await a.LM.settings.loadSettings();
+  // 未保存草稿：poll 5→10、取消勾选 GPU-bbb、主题 light
+  await a.change('setPollInterval', '10', 'input');
+  const bbb = a.element('gpuDetected').querySelectorAll('input[type=checkbox]').find(c => c.value === 'GPU-bbb');
+  bbb.checked = false;
+  for (const fn of bbb.handlers.change || []) fn({ target: bbb });
+  await a.change('setTheme', 'light', 'change');
+  assert.equal(a.LM.settings.isDirty(), true);
+  // 离开守卫 → 放弃更改：表单/GPU 选择/主题预览全部回到 Saved State
+  a.guards.settings('overview');
+  assert.equal(a.modals.length, 1);
+  a.modals[0].onDone(true);
+  assert.equal(a.LM.settings.isDirty(), false, '放弃必须清 dirty（旧 bug：不清除）');
+  assert.equal(String(a.element('setPollInterval').value), '5', '放弃必须恢复采集间隔');
+  const cbs2 = a.element('gpuDetected').querySelectorAll('input[type=checkbox]');
+  assert.equal(cbs2.find(c => c.value === 'GPU-bbb').checked, true, '放弃必须恢复 GPU 选择');
+  assert.equal(a.themes.at(-1), 'system', '放弃必须恢复主题预览');
+});
+
+test('sec2-4: reset page defaults must not clobber other sections\' unsaved drafts', async () => {
+  const a = mount('settings');
+  a.store.gpu = { available: true, detected: GPU2 };
+  a.LM.settings.init();
+  await a.LM.settings.loadSettings();
+  // 采集分类草稿：poll 2→10（默认 2）
+  await a.change('setPollInterval', '10', 'input');
+  // 服务分类恢复默认——采集分类草稿必须保留
+  await a.LM.settings.goToSection('server');
+  await a.LM.settings.resetToDefaults();
+  assert.equal(String(a.element('setPollInterval').value), '10', '他分类草稿不得被覆盖（旧 bug：从 Saved State 还原 → 回 2）');
+  // 采集分类自身恢复默认——本分类字段回默认
+  await a.LM.settings.goToSection('collector');
+  await a.LM.settings.resetToDefaults();
+  assert.equal(String(a.element('setPollInterval').value), '2', '当前分类恢复 → 默认');
+  assert.equal(a.LM.settings.isDirty(), true, '恢复默认也是未保存更改');
+});
+
+/* §12-R2（§3）：异步竞态——人为控制返回顺序（不依赖网络自然顺序） */
+test('sec3-1: usage page range switch — late old response must not clobber (daily guard)', async () => {
+  const a = mount('app');
+  const deferred = [];
+  a.LM.api.get = async (path) => {
+    const u = new URL(path, 'http://localhost');
+    a.calls.push(u);
+    if (u.pathname === '/api/daily') return new Promise((res) => deferred.push({ u, res }));
+    return {};
+  };
+  // 两次请求：seq=1（先发起）、seq=2（后发起）。先回 seq=2，再迟到回 seq=1
+  // ——复现「30 天已切换，7 天响应后到」
+  a.LM.app.refreshDailyNow();
+  a.LM.app.refreshDailyNow();
+  await tick();
+  deferred[1].res({ days: [{ date: '2026-01-30' }], range: { start_date: '2026-01-01', end_date: '2026-01-30' } });
+  await tick();
+  deferred[0].res({ days: [{ date: '2026-01-24' }], range: { start_date: '2026-01-18', end_date: '2026-01-24' } });
+  await tick();
+  // 终态=第二次（30 天）——过期 7 天响应被守卫丢弃（无守卫会被覆盖回 01-24）
+  assert.equal(a.LM.app._state.dailyRangeMeta.end_date, '2026-01-30',
+    '迟到的旧响应不得覆盖新范围（dailyRangeMeta）');
+});
+
+test('sec3-2: system page range switch — late old response must not clobber (live guard)', async () => {
+  const a = mount('system');
+  const deferred = [];
+  a.LM.api.get = async (path) => {
+    const u = new URL(path, 'http://localhost');
+    a.calls.push(u);
+    if (u.pathname === '/api/system/live') return new Promise((res) => deferred.push({ u, res }));
+    return {};
+  };
+  a.LM.system.refreshLive();
+  a.LM.system.refreshLive();
+  await tick();
+  deferred[1].res({ points: [{ ts: 2, cpu: 2 }], summary: { tag: 'second' } });
+  await tick();
+  deferred[0].res({ points: [{ ts: 1, cpu: 1 }], summary: { tag: 'first' } });
+  await tick();
+  // getLive()=第二次 points——过期响应被守卫丢弃（无守卫会被覆盖回 ts:1）
+  assert.deepEqual(a.LM.system.getLive(), [{ ts: 2, cpu: 2 }],
+    '迟到的旧响应不得覆盖新范围数据（systemLive）');
+  assert.equal(a.LM.system.getLiveSummary().tag, 'second');
+});
+
+test('sec3-3: usage summary — late old response must not clobber (summary guard)', async () => {
+  const a = mount('app');
+  const deferred = [];
+  a.LM.api.get = async (path) => {
+    const u = new URL(path, 'http://localhost');
+    a.calls.push(u);
+    if (u.pathname === '/api/usage-summary') return new Promise((res) => deferred.push({ u, res }));
+    return {};
+  };
+  a.LM.app._refreshUsageSummaryNow();
+  a.LM.app._refreshUsageSummaryNow();
+  await tick();
+  deferred[1].res({ total: 30, tag: 'second' });   // 新范围先回
+  await tick();
+  deferred[0].res({ total: 7, tag: 'first' });     // 旧范围迟到
+  await tick();
+  assert.equal(a.LM.app._state.usageSummary.tag, 'second', '迟到的旧响应不得覆盖新范围（usageSummary）');
+});
+
+test('sec3-4: GPU live — late old response must not clobber (gpu guard)', async () => {
+  const a = mount('app');
+  const deferred = [];
+  a.LM.api.get = async (path) => {
+    const u = new URL(path, 'http://localhost');
+    a.calls.push(u);
+    if (u.pathname === '/api/gpu/live') return new Promise((res) => deferred.push({ u, res }));
+    return {};
+  };
+  a.LM.app._refreshGpuLiveNow();
+  a.LM.app._refreshGpuLiveNow();
+  await tick();
+  deferred[1].res({ gpus: [{ uuid: 'G2' }], tag: 'second' });
+  await tick();
+  deferred[0].res({ gpus: [{ uuid: 'G1' }], tag: 'first' });
+  await tick();
+  assert.equal(a.LM.app._state.gpuLive.tag, 'second', '迟到的旧响应不得覆盖新范围（gpuLive）');
+});
+
+/* §12-R2（§4）：分析页筛选——统计条立即同步 + 全局生效筛选条 */
+// buildReport 在 st.n>0 时访问 tokens/decode_tok_s 等子对象——测试 stats 需完整
+const mkStats = (n) => ({
+  n: n, profiles: [], tokens: { output: n, prompt: n }, cache_reuse_rate: 0.5,
+  drafts: { rate: 0.3, coverage: 0.6, offered: n, accepted: 0 },
+  decode_tok_s: { mean: 10, median: 10, p95: 20 },
+  first_token_s: { mean: 1, median: 1, p95: 2 },
+  queue_s: { mean: 0.1, median: 0.1, p95: 0.2 },
+  hit_rate: { mean: 0.4 }, context_buckets: [], correlations: {},
+  anomalies: { finish_counts: {}, zero_output: 0, zero_decode: 0, ttft_outliers_gt_10s: 0, non_stop_finish: 0 },
+});
+test('sec4-1: filter change syncs stats strip immediately (repro: table/report 140 but strip stuck 700)', async () => {
+  const a = mount('perf');
+  a.LM.api.get = async (path) => {
+    const u = new URL(path, 'http://localhost');
+    a.calls.push(u);
+    if (u.pathname === '/api/perf/stats') {
+      const n = u.searchParams.get('finish') === 'length' ? 140 : 700;
+      return { server_id: 1, truncated: false, stats: mkStats(n) };
+    }
+    if (u.pathname === '/api/perf/requests') {
+      const n = u.searchParams.get('finish') === 'length' ? 140 : 700;
+      return { total: n, limit: 200, offset: 0, requests: [] };
+    }
+    if (u.pathname === '/api/perf/configs') return { configs: [] };
+    return {};
+  };
+  a.LM.perf.show();
+  await tick();
+  const strip = () => a.element('perfStatsStrip').innerHTML;
+  assert.ok(strip().includes('700'), '无筛选：样本数 700');
+  await a.change('perfFinishFilter', 'length', 'change');
+  await tick();
+  // 旧 bug：统计条停留在 700，直到下次自动刷新；修复后立即 140
+  assert.ok(strip().includes('140'), '筛选后统计条必须立即同步到 140（旧 bug：仍 700）');
+});
+
+test('sec4-2: active filter bar visible + one-click clear resets', async () => {
+  const a = mount('perf');
+  a.LM.api.get = async (path) => {
+    const u = new URL(path, 'http://localhost');
+    a.calls.push(u);
+    if (u.pathname === '/api/perf/configs') return { configs: [] };
+    if (u.pathname === '/api/perf/requests') return { total: 0, limit: 200, offset: 0, requests: [] };
+    return { server_id: 1, truncated: false, stats: mkStats(10) };
+  };
+  a.LM.perf.show();
+  await tick();
+  assert.equal(a.element('perfFilterActive').hidden, true, '无筛选：筛选条隐藏');
+  await a.change('perfFinishFilter', 'length', 'change');
+  await tick();
+  assert.equal(a.element('perfFilterActive').hidden, false, '有筛选：筛选条可见');
+  assert.ok(a.element('perfFilterActiveText').textContent.includes('结束原因=length'),
+    a.element('perfFilterActiveText').textContent);
+  await a.change('perfFilterClear', '', 'click');
+  await tick();
+  assert.equal(a.element('perfFilterActive').hidden, true, '清除后筛选条隐藏');
+  assert.equal(a.element('perfFinishFilter').value, '', '清除后控件值同步');
 });
 
 test('four pages of 700 records request consecutive offsets',async()=>{
@@ -1028,7 +1360,12 @@ function mountApp() {
   });
   // app.js 加载期引用难以穷举（icons.brand/nav.initCompact/api.isLocal/
   // X.register/…）——LM 本身也是 Proxy：未知命名空间给 noop 函数 Proxy。
-  const LMBase = {fmt:{}, ui: proxyNS(), nav: proxyNS(), charts: proxyNS(),
+  // §12-R2（§3）：charts 必须带真 createReqGuard——proxyNS 对任意方法返回
+  // undefined，代次守卫 _guard.next() 会崩；渲染函数仍 noop Proxy 兜底。
+  const chartsNS = new Proxy({
+    createReqGuard() { let cur = 0; return { next(){ return ++cur; }, isCurrent(s){ return s === cur; } }; },
+  }, { get: function (t, p) { if (p in t) return t[p]; return function () { return undefined; }; } });
+  const LMBase = {fmt:{}, ui: proxyNS(), nav: proxyNS(), charts: chartsNS,
                   icons: proxyNS(), api: apiStub};
   const LM = new Proxy(LMBase, {
     get(target, prop) {

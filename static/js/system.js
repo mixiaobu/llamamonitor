@@ -201,10 +201,15 @@
     if (minutes <= 360) return 1200;
     return 1500;                      // 6h/24h
   }
+  /* §12-R2（§3）：异步竞态守卫——范围切换/轮询的过期响应按代次丢弃。 */
+  var _sysLiveReqGuard = null;
   function refreshLive() {
+    if (!_sysLiveReqGuard) _sysLiveReqGuard = charts.createReqGuard();
+    var seq = _sysLiveReqGuard.next();
     systemRangePoints = _rangePoints(systemRangeMinutes);
     return api.get("/api/system/live?minutes=" + systemRangeMinutes + "&max_points=" + systemRangePoints)
       .then(function (d) {
+        if (!_sysLiveReqGuard.isCurrent(seq)) return; // §3：范围已切换，过期响应丢弃
         systemLive = (d && d.points) || [];
         systemLiveSummary = (d && d.summary) || {};
         charts.renderSysCpuChart("chartSysCpuBox", "chartSysCpu", systemLive, systemLiveSummary);
@@ -213,7 +218,10 @@
         charts.renderSysNetChart("chartSysNetBox", "chartSysNet", systemLive);
         charts.renderSysPowerChart("chartSysPowerBox", "chartSysPower", systemLive, systemLiveSummary);
       })
-      .catch(function (e) { console.warn("system live failed:", e.message || e); });
+      .catch(function (e) {
+        if (!_sysLiveReqGuard.isCurrent(seq)) return; // §3：过期失败忽略
+        console.warn("system live failed:", e.message || e);
+      });
   }
 
   /* ================= 监测组件能耗（估算，daily；1.5.0 B8 起 days=30） ================= */
