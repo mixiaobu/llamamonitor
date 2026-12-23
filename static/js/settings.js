@@ -800,6 +800,38 @@
       }
       box.appendChild(row);
     });
+    // §1.6.1 ③：离线已保存 GPU（在选择草稿、本次未检测到）——按「离线保留」
+    // 渲染（默认勾选=保留选择，可取消勾选移除）；重新上线（被检测到）后自动
+    // 恢复为正常行。修复：部分离线时只改主题保存会丢失离线 UUID。
+    var detUuids = (detected || []).map(function (g) { return g.uuid; });
+    (selectedUuids || []).forEach(function (u) {
+      if (!u || detUuids.indexOf(u) !== -1) return;   // 已按在线渲染
+      var row = document.createElement("div");
+      row.className = "gpu-detected-row";
+      var label = document.createElement("label");
+      var cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.value = u;
+      cb.checked = true;
+      cb.addEventListener("change", function () { markDirty(); updateGpuCount(detected); updateGpuEmptyHint(); });
+      label.appendChild(cb);
+      label.appendChild(document.createTextNode(" GPU · " + u.slice(0, 13) + "… "));
+      var tag = document.createElement("span");
+      tag.className = "na";
+      tag.textContent = "（离线保留）";
+      label.appendChild(tag);
+      row.appendChild(label);
+      var uuid = document.createElement("div");
+      uuid.className = "gpu-row-uuid";
+      uuid.textContent = u;
+      uuid.title = u + "（点击复制）";
+      uuid.addEventListener("click", function (e) {
+        e.stopPropagation();
+        copyText(u, "UUID 已复制");
+      });
+      row.appendChild(uuid);
+      box.appendChild(row);
+    });
     updateGpuCount(detected);
     updateGpuEmptyHint();
   }
@@ -809,25 +841,29 @@
     if (!countEl) return;
     detected = detected || _lastDetected || [];
     var box = $("gpuDetected");
-    var any = box ? box.querySelectorAll("input[type=checkbox]").length : 0;
-    var sel = box ? box.querySelectorAll("input[type=checkbox]:checked").length : 0;
+    var cbs = box ? box.querySelectorAll("input[type=checkbox]") : [];
+    var detUuids = detected.map(function (g) { return g.uuid; });
+    var any = 0, sel = 0, offline = 0;
+    cbs.forEach(function (cb) {
+      any++;
+      if (cb.checked) { sel++; if (detUuids.indexOf(cb.value) === -1) offline++; }
+    });
     var enabled = $("setGpuEnabled") ? $("setGpuEnabled").checked : true;
-    // §12-R2（§2）：三态互斥不矛盾——未启用 / 仅已选 / 空选=全部（与空提示口径一致）
-    if (!enabled) {
-      countEl.textContent = "未启用 GPU 监控";
-      return;
-    }
+    // §1.6.1 ③：离线=在选择草稿、本次未检测到；>0 时计数追加"· 其中 Z 离线"
+    // （§12-R2 §2 三态互斥不矛盾：未启用 / 仅已选 / 空选=全部）
+    var offSuf = offline > 0 ? " · 其中 " + offline + " 离线" : "";
+    if (!enabled) { countEl.textContent = "未启用 GPU 监控"; return; }
     if (!any) {
       var kept = _gpuDraftSel ? _gpuDraftSel.length : 0;
-      countEl.textContent = detected.length
+      countEl.textContent = (detected.length || kept)
         ? "已检测 " + detected.length + " · 监控 " + (kept || "全部") + " 张（选择已保留）"
         : "已检测 0 张";
       return;
     }
     if (sel === 0) {
-      countEl.textContent = "已检测 " + detected.length + " · 监控全部 " + detected.length + " 张（未选择=全部）";
+      countEl.textContent = "已检测 " + detected.length + " · 监控全部 " + detected.length + " 张（未选择=全部）" + offSuf;
     } else {
-      countEl.textContent = "已检测 " + detected.length + " · 监控已选 " + sel + " 张";
+      countEl.textContent = "已检测 " + detected.length + " · 监控已选 " + sel + " 张" + offSuf;
     }
   }
 
@@ -1636,7 +1672,8 @@
     });
     bind("btnGpuRescan", "click", function () {
       // §107-§109：重新检测不改变当前选择（按 UUID），新 GPU 按默认策略
-      loadGpuDetected();
+      // §1.6.1 ③：返回 promise——check_frontend 可 await 重新检测完成
+      return loadGpuDetected();
     });
     // 系统重新检测（§130）
     bind("btnSysRescan", "click", refreshSysSensorsSettings);

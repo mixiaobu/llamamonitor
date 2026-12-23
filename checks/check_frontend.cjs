@@ -274,6 +274,63 @@ test('sec2-4: reset page defaults must not clobber other sections\' unsaved draf
   assert.equal(a.LM.settings.isDirty(), true, '恢复默认也是未保存更改');
 });
 
+/* §1.6.1 ③：显卡部分离线——完整 UUID 草稿权威 + 离线保留 + 计数 + 移除/恢复 */
+test('issue3-gpu-1: partial-offline saved GPU survives theme-only save (draft authoritative)', async () => {
+  const a = mount('settings');
+  a.store.gpu = { available: true, detected: GPU2 };                 // GPU-aaa/GPU-bbb 在线
+  a.store.config.gpu.device_uuids = ["GPU-aaa", "GPU-bbb", "GPU-ccc"]; // GPU-ccc 离线
+  a.LM.settings.init();
+  await a.LM.settings.loadSettings();
+  const cbs = a.element('gpuDetected').querySelectorAll('input[type=checkbox]');
+  const ccc = cbs.find(c => c.value === 'GPU-ccc');
+  assert.ok(ccc, '离线已保存 GPU 必须渲染（离线保留）');
+  assert.equal(ccc.checked, true, '离线已保存 GPU 默认勾选（草稿权威）');
+  assert.equal(String(a.element('gpuDeviceCount').textContent),
+    '已检测 2 · 监控已选 3 张 · 其中 1 离线', '计数须报告离线张数');
+  // 仅改主题保存——GPU-ccc 不得丢失（旧 bug：readGpuUuids 只读已渲染框 → 丢离线 UUID）
+  await a.change('setTheme', 'light', 'change');
+  await a.change('btnSaveSettings', '', 'click');
+  const put = a.puts.at(-1);
+  assert.deepEqual(put.gpu.device_uuids, ["GPU-aaa", "GPU-bbb", "GPU-ccc"],
+    '仅改主题保存不得丢离线 GPU-ccc');
+});
+
+test('issue3-gpu-2: unchecking an offline GPU removes it from the saved selection', async () => {
+  const a = mount('settings');
+  a.store.gpu = { available: true, detected: GPU2 };
+  a.store.config.gpu.device_uuids = ["GPU-aaa", "GPU-bbb", "GPU-ccc"];
+  a.LM.settings.init();
+  await a.LM.settings.loadSettings();
+  const cbs = a.element('gpuDetected').querySelectorAll('input[type=checkbox]');
+  const ccc = cbs.find(c => c.value === 'GPU-ccc');
+  ccc.checked = false;
+  for (const fn of ccc.handlers.change || []) fn({ target: ccc });
+  await a.change('btnSaveSettings', '', 'click');
+  const put = a.puts.at(-1);
+  assert.deepEqual(put.gpu.device_uuids, ["GPU-aaa", "GPU-bbb"],
+    '取消勾选离线 GPU 必须将其从选择移除（可移除）');
+});
+
+test('issue3-gpu-3: offline GPU auto-restores (checked) when it comes back online', async () => {
+  const a = mount('settings');
+  a.store.gpu = { available: true, detected: GPU2 };
+  a.store.config.gpu.device_uuids = ["GPU-aaa", "GPU-bbb", "GPU-ccc"];
+  a.LM.settings.init();
+  await a.LM.settings.loadSettings();
+  assert.equal(String(a.element('gpuDeviceCount').textContent),
+    '已检测 2 · 监控已选 3 张 · 其中 1 离线');
+  // GPU-ccc 重新上线——重新检测（btnGpuRescan→loadGpuDetected，无 settingsLoaded
+  // 守卫；loadSettings 有 `if (settingsLoaded) return;` 二次调用不再重取）
+  a.store.gpu = { available: true, detected: GPU2.concat([{ uuid: "GPU-ccc", index: 2, name: "RTX C" }]) };
+  await a.change('btnGpuRescan', '', 'click');
+  const cbs = a.element('gpuDetected').querySelectorAll('input[type=checkbox]');
+  const ccc = cbs.find(c => c.value === 'GPU-ccc');
+  assert.ok(ccc, 'GPU-ccc 上线后必须渲染');
+  assert.equal(ccc.checked, true, 'GPU-ccc 上线自动恢复勾选（仍在选择草稿）');
+  assert.equal(String(a.element('gpuDeviceCount').textContent),
+    '已检测 3 · 监控已选 3 张', '全部在线后无离线后缀');
+});
+
 /* §12-R2（§3）：异步竞态——人为控制返回顺序（不依赖网络自然顺序） */
 test('sec3-1: usage page range switch — late old response must not clobber (daily guard)', async () => {
   const a = mount('app');
