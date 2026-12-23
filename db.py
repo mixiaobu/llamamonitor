@@ -100,7 +100,7 @@ DB_HEALTH_PROTECTIVE = (DB_HEALTH_CORRUPT, DB_HEALTH_UNAVAILABLE, DB_HEALTH_INCO
 # v9 = 1.3.7（data_gaps 完全重复行清理）
 # v10 = 1.4.0（perf_config_profiles 配置指纹档案 + perf_requests 请求级长期历史）
 # 版本机制见 _connect/_migrate
-CURRENT_SCHEMA_VERSION = 14
+CURRENT_SCHEMA_VERSION = 15
 
 # live_samples 默认保留时长：48 小时（实际值来自配置 collector.live_retention_hours）
 LIVE_SAMPLE_RETENTION_SECONDS = 48 * 3600
@@ -821,6 +821,104 @@ def _migrate_v13_to_v14(conn: sqlite3.Connection) -> None:
         logger.warning("写入 migration 事件失败（不影响迁移本身）", exc_info=True)
 
 
+def _migrate_v14_to_v15(conn: sqlite3.Connection) -> None:
+    """
+    v14 -> v15（§1.6.1 问题2）：修复 1.6.0 迟到结算残留。
+
+    1.6.0 缺陷：热借方经 300s 结算窗口过期后，迟到修正（−reused）失去
+    匹配借方而被挂起为贷方（strata_recon_pending side='credit'），未落回
+    原始采集桶。残留特征（按 provider+server_id）：
+    - 悬挂贷方（amount<0）；
+    - unattr 一对正余额（PROMPT 采集时，应落点）与负余额（END 采集时，
+      1.6.0 实际落点）；
+    - PROMPT/END 跨日时 daily_usage 把修正记到 END 到达日（跨午夜 day1
+      多计 / day2 负数），跨日同时点 daily 虽对但 hourly 分布错。
+
+    修复（幂等/可回滚，user_version 门控只跑一次 + 事务回滚 + 迁移前备份）：
+    悬挂贷方(-A)、正 unattr 桶(+A)、负 unattr 桶(-A) 唯一匹配（归属可唯一
+    确定）时——跨日把修正从到达日移回 PROMPT 采集日（同日 daily 不变），
+    清两 unattr 桶与贷方。匹配不唯一时不伪造、不置零，标记统计异常
+    （state 键 strata:recon:legacy_anomaly:*，原样保留）。
+    """
+    repaired = 0
+    anomalies = 0
+    sources = conn.execute(
+        "SELECT DISTINCT provider, server_id FROM strata_recon_pending"
+        " WHERE side = 'credit' AND amount < 0").fetchall()
+    for _src in sources:
+        _prov, _sid = _src[0], _src[1]
+        _credits = conn.execute(
+            "SELECT id, amount FROM strata_recon_pending"
+            " WHERE provider = ? AND server_id = ? AND side = 'credit'"
+            " AND amount < 0", (_prov, _sid)).fetchall()
+        _uprefix = f"strata:recon:unattr:{_prov}:{_sid}:"
+        _pos, _neg = [], []
+        for _row in conn.execute(
+                "SELECT metric_name, value FROM state"
+                " WHERE metric_name LIKE ?", (_uprefix + "%",)).fetchall():
+            _parts = _row[0][len(_uprefix):].rsplit(":", 3)
+            if len(_parts) != 4 or _parts[3] != "prompt_tokens":
+                continue
+            try:
+                _hv = float(_row[1])
+            except (TypeError, ValueError):
+                continue
+            if _hv > 1e-9:
+                _pos.append((_parts[1], _parts[2], _hv, _row[0]))
+            elif _hv < -1e-9:
+                _neg.append((_parts[1], _parts[2], _hv, _row[0]))
+        # 唯一签名：一贷方、一正桶、一负桶且金额互洽 → 归属可唯一确定
+        if (len(_credits) == 1 and len(_pos) == 1 and len(_neg) == 1
+                and abs(_credits[0][1] + _pos[0][2]) < 1e-6
+                and abs(_credits[0][1] - _neg[0][2]) < 1e-6):
+            _cid, _camt = _credits[0][0], float(_credits[0][1])
+            _A = -_camt                          # 修正量（正数）
+            _tp, _tn = _pos[0][0], _neg[0][0]    # PROMPT 采集日 / END 到达日
+            if _tp != _tn:
+                # 跨日错位：把修正从到达日移回 PROMPT 采集日
+                conn.execute(
+                    "UPDATE daily_usage SET prompt_tokens = prompt_tokens - ?"
+                    " WHERE date = ?", (_A, _tp))
+                conn.execute(
+                    "UPDATE daily_usage SET prompt_tokens = prompt_tokens + ?"
+                    " WHERE date = ?", (_A, _tn))
+                conn.execute(
+                    "UPDATE daily_usage_by_source"
+                    " SET prompt_tokens = prompt_tokens - ?"
+                    " WHERE date = ? AND provider = ? AND server_id = ?",
+                    (_A, _tp, _prov, _sid))
+                conn.execute(
+                    "UPDATE daily_usage_by_source"
+                    " SET prompt_tokens = prompt_tokens + ?"
+                    " WHERE date = ? AND provider = ? AND server_id = ?",
+                    (_A, _tn, _prov, _sid))
+            conn.execute("DELETE FROM state WHERE metric_name IN (?, ?)",
+                         (_pos[0][3], _neg[0][3]))
+            conn.execute("DELETE FROM strata_recon_pending WHERE id = ?", (_cid,))
+            repaired += 1
+        else:
+            # 归属不可唯一确定——不伪造、不置零，标记统计异常（原样保留）
+            conn.execute(
+                "INSERT INTO state(metric_name, value) VALUES(?, ?)"
+                " ON CONFLICT(metric_name) DO UPDATE SET value = excluded.value",
+                (f"strata:recon:legacy_anomaly:{_prov}:{_sid}",
+                 float(len(_credits))))
+            anomalies += 1
+    if repaired or anomalies:
+        logger.info("v14->v15 迟到结算修复：%d 处唯一归属已修复，%d 个服务标记异常",
+                    repaired, anomalies)
+    try:
+        conn.execute(
+            "INSERT INTO monitor_events(timestamp, event_type, severity, source, details_json) "
+            "VALUES(?, 'migration', 'info', 'database', ?)",
+            (int(time.time()), _json_dumps(
+                {"from": 14, "to": 15, "settle_repaired": repaired,
+                 "settle_anomalies": anomalies})),
+        )
+    except Exception:
+        logger.warning("写入 migration 事件失败（不影响迁移本身）", exc_info=True)
+
+
 def _migrate_v8_to_v9(conn: sqlite3.Connection) -> None:
     """
     v8 -> v9（1.3.7 S6）：清理 data_gaps 历史重复行。
@@ -869,6 +967,7 @@ _MIGRATIONS: dict[int, object] = {
     11: _migrate_v11_to_v12,
     12: _migrate_v12_to_v13,
     13: _migrate_v13_to_v14,
+    14: _migrate_v14_to_v15,
 }
 
 
@@ -1743,6 +1842,78 @@ class Database:
             conn.execute(
                 "DELETE FROM strata_recon_pending WHERE provider = ? AND server_id = ?",
                 (flush[0], flush[1]))
+        # §1.6.1 问题1：迟到修正结算——热借方过期（300s 结算窗口只是性能优化）后，
+        # 未匹配修正按持久 unattr 余额（state 表，不随惰性清理退出）结算：采集日/时
+        # FIFO 冲减 unattr+daily+by_source（live 行无 row_id 跳过）；unattr 也不足才
+        # 挂起贷方（守恒：Σdaily = ΣS + Σunattr − Σ挂起贷方）。
+        settle = recon.get("settle_unattr")
+        if settle:
+            _amt = float(settle.get("amount", 0.0))
+            _prov = settle.get("provider")
+            _sid = settle.get("server_id")
+            _ep = str(settle.get("epoch"))
+            if _amt > 1e-9 and _prov is not None:
+                _suprefix = f"strata:recon:unattr:{_prov}:{_sid}:"
+                _buckets = []
+                for _row in conn.execute(
+                        "SELECT metric_name, value FROM state WHERE metric_name LIKE ?",
+                        (_suprefix + "%",)).fetchall():
+                    _parts = _row["metric_name"][len(_suprefix):].rsplit(":", 3)
+                    if len(_parts) != 4:
+                        continue
+                    try:
+                        _epb, _d, _h, _f = (_parts[0], _parts[1],
+                                            int(_parts[2]), _parts[3])
+                    except ValueError:
+                        continue
+                    if (_epb == _ep and _f == "prompt_tokens"
+                            and float(_row["value"]) > 1e-9):
+                        _buckets.append((_d, _h, float(_row["value"])))
+                _buckets.sort(key=lambda b: (b[0], b[1]))
+                for (_d, _h, _bal) in _buckets:
+                    if _amt <= 1e-9:
+                        break
+                    _take = min(_amt, _bal)
+                    _amt -= _take
+                    _ukey = f"{_suprefix}{_ep}:{_d}:{_h}:prompt_tokens"
+                    if abs(_bal - _take) <= 1e-9:
+                        conn.execute("DELETE FROM state WHERE metric_name = ?",
+                                     (_ukey,))       # 归零→删除（有界账本）
+                    else:
+                        conn.execute(
+                            "INSERT INTO state(metric_name, value) VALUES(?, ?)"
+                            " ON CONFLICT(metric_name) DO UPDATE"
+                            " SET value = excluded.value", (_ukey, _bal - _take))
+                    cur = conn.execute(
+                        "UPDATE daily_usage SET prompt_tokens = prompt_tokens - ?"
+                        " WHERE date = ?", (_take, _d))
+                    if cur.rowcount == 0:
+                        conn.execute(
+                            "INSERT INTO daily_usage(date, prompt_tokens)"
+                            " VALUES(?, ?) ON CONFLICT(date) DO UPDATE SET"
+                            " prompt_tokens = prompt_tokens + excluded.prompt_tokens",
+                            (_d, -_take))
+                    cur_src = conn.execute(
+                        "UPDATE daily_usage_by_source"
+                        " SET prompt_tokens = prompt_tokens - ?"
+                        " WHERE date = ? AND provider = ? AND server_id = ?",
+                        (_take, _d, _prov, _sid))
+                    if cur_src.rowcount == 0:
+                        conn.execute(
+                            "INSERT INTO daily_usage_by_source"
+                            "(date, provider, server_id, prompt_tokens)"
+                            " VALUES(?, ?, ?, ?) ON CONFLICT(date, provider,"
+                            " server_id) DO UPDATE SET prompt_tokens ="
+                            " prompt_tokens + excluded.prompt_tokens",
+                            (_d, _prov, _sid, -_take))
+                if _amt > 1e-9:
+                    conn.execute(
+                        "INSERT INTO strata_recon_pending(side, bucket_date,"
+                        " bucket_hour, live_row_id, provider, server_id, amount,"
+                        " created_at, expires_at) VALUES('credit', NULL, NULL,"
+                        " NULL, ?, ?, ?, ?, ?)",
+                        (_prov, _sid, -_amt, now,
+                         now + _SETTLE_WINDOW_SECONDS))
 
     def _book_requests(self, conn, request_records: list, epoch,
                        source, now: float, daily_date: str,

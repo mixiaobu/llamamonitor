@@ -2411,6 +2411,7 @@ class StrataCollector:
             _corrections: list = []
             _append: list = []
             _unattr_delta = 0.0
+            _settle_unattr = 0.0   # §1.6.1 问题1：未匹配修正额 → unattr 结算
             _epoch_flush = bool(normalized.get("epoch_changed"))
             if _epoch_flush:
                 # §12-R2 ①：新累计周期 → 静默结算：旧挂起由 flush_source 清空
@@ -2449,18 +2450,14 @@ class StrataCollector:
                     _remaining -= _take
                 _net_prompt = 0                  # 负轮本轮入账恒 0
                 if _remaining > 1e-9:
-                    # 超额修正（无借方可配/借方耗尽）→ 贷方挂起，等待未来输入
-                    # 到达时匹配（守恒：Σdaily = ΣS + Σunattr − Σ挂起贷方）
-                    _append.append({
-                        "side": "credit",
-                        "amount": -_remaining,
-                        "bucket_date": None,
-                        "bucket_hour": None,
-                        "live_row_id": None,
-                        "provider": _provider,
-                        "server_id": sid,
-                    })
-            if _consume or _corrections or _append or _epoch_flush:
+                    # §1.6.1 问题1：未匹配修正（热借方经 300s 结算窗口过期或不足）
+                    # ——300s 窗口只是热账本性能优化、不是结算时限。交 _apply_recon
+                    # 按持久 unattr 余额（state 表，不随惰性清理退出）结算，修正仍落回
+                    # 原始采集桶；unattr 也不足才挂起贷方（守恒：Σdaily = ΣS + Σunattr
+                    # − Σ挂起贷方）。
+                    _settle_unattr = _remaining
+            if (_consume or _corrections or _append or _epoch_flush
+                    or _settle_unattr > 1e-9):
                 _recon = {}
                 # §1.6.1：修正一律落回原始借方桶的 daily+by_source+unattr
                 # （corrections_daily=True），与 daily_increments 净额锚配套——
@@ -2481,6 +2478,14 @@ class StrataCollector:
                     _recon["append"] = _append
                 if _epoch_flush:
                     _recon["flush_source"] = (_provider, sid)
+                if _settle_unattr > 1e-9:
+                    # §1.6.1 问题1：未匹配修正 → _apply_recon 按 unattr 结算
+                    _recon["settle_unattr"] = {
+                        "amount": _settle_unattr,
+                        "provider": _provider,
+                        "server_id": sid,
+                        "epoch": normalized["counters"].get("totals.since"),
+                    }
             if _unattr_delta > 0:
                 _ukey = f"strata:recon:unattributed:{sid}"
                 _cur_u = self.db.get_state().get(_ukey, 0.0)

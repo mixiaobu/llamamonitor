@@ -60,7 +60,7 @@ class FreshDatabaseTests(unittest.TestCase):
             d = Database(Path(td) / "fresh.db", wal=False)
             try:
                 self.assertEqual(d.get_schema_version(), CURRENT_SCHEMA_VERSION)
-                self.assertEqual(d.get_schema_version(), 14)  # §12-R5：v14（请求级逐字段入账进度 booked_*）
+                self.assertEqual(d.get_schema_version(), 15)  # §1.6.1：v15（迟到结算残留修复迁移）
                 tables = {
                     r[0]
                     for r in d._connect().execute(
@@ -234,11 +234,11 @@ class LegacyMigrationTests(unittest.TestCase):
             try:
                 self.assertEqual(d2.get_schema_version(), CURRENT_SCHEMA_VERSION)
                 # no-op：不再插入额外 migration 事件
-                # （v2 -> v14：2->3/3->4/…/12->13/13->14 共 12 条；1->2 不记事件）
+                # （v2 -> v15：2->3/3->4/…/13->14/14->15 共 13 条；1->2 不记事件）
                 self.assertEqual(
                     d2._connect().execute(
                         "SELECT COUNT(*) FROM monitor_events WHERE event_type='migration'"
-                    ).fetchone()[0], 12,
+                    ).fetchone()[0], 13,
                 )
                 self.assertEqual(_snapshot(p), before)
             finally:

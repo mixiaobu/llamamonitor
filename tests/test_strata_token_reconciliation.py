@@ -25,10 +25,13 @@ reused=5072（+3072）+ output=1212（+512）。
 运行：python -m unittest discover -s tests -p "test_strata_token_reconciliation.py" -v
 """
 
+import os
 import sqlite3
+import tempfile
 import unittest
 from datetime import datetime, timedelta
 
+from db import Database
 from strata_collector import StrataCollector
 from test_strata_collector import StrataCollectorTestBase, T0
 
@@ -427,6 +430,284 @@ class StrataParserNegativeDeltaTests(unittest.TestCase):
         self.assertEqual(result["deltas"]["new_prompt"], -3072.0,
                          "解析器保留负 new_prompt（截断是调用方旧 bug）")
         self.assertEqual(result["deltas"]["reused"], 3072.0)
+
+
+class StrataSettleWindowBoundaryTests(StrataCollectorTestBase):
+    """§1.6.1 问题1：300s 结算窗口边界——热借方过期后迟到修正仍按持久
+    unattr 余额结算，不再丢失到 daily。
+
+    300s 窗口只是热账本性能优化、非结算时限：_apply_recon settle_unattr 按
+    持久 unattr 余额（state 表，不随惰性清理退出）结算未匹配修正，采集日/时
+    FIFO 冲减 unattr+daily+by_source；unattr 也不足才挂起贷方。
+    """
+
+    BASE = (10_000, 2_000, 700)
+    PROMPT = (14_096, 2_000, 700)
+    END = (14_096, 5_072, 1_212)
+    _T0 = datetime(2024, 1, 15, 12, 0, 0)
+
+    def _run_settle(self, gap):
+        """BASE→PROMPT(+4s)→END(+gap 秒)：返回开始日 (prompt,cached,output)。"""
+        start = (self._T0 + timedelta(seconds=5)).timestamp()
+        self.clock.set_wall(self._T0.timestamp())
+        self.set_endpoint("/metrics", _metrics_req(self.BASE, []))
+        self.run_round(advance=0)
+        self.clock.set_wall((self._T0 + timedelta(seconds=4)).timestamp())
+        self.set_endpoint("/metrics", _metrics_req(self.PROMPT, []))
+        self.run_round(advance=0)
+        self.clock.set_wall((self._T0 + timedelta(seconds=4 + gap)).timestamp())
+        self.set_endpoint("/metrics", _metrics_req(self.END, [_req(start=start)]))
+        self.run_round(advance=0)
+        conn = self.db._connect()
+        row = conn.execute(
+            "SELECT prompt_tokens, cached_tokens, output_tokens FROM daily_usage"
+            " WHERE date = '2024-01-15'").fetchone()
+        return tuple(row) if row else None
+
+    def test_boundaries_within_and_beyond_window(self):
+        """298/299s（借方存活）与 300/301/600/3600s（过期）终态全为
+        (1024,3072,512)——300s 不是结算时限。"""
+        for gap in (298, 299, 300, 301, 600, 3600):
+            self.db.close()
+            self.tmp.cleanup()
+            self.setUp()
+            with self.subTest(gap=gap):
+                self.assertEqual(self._run_settle(gap),
+                                 (EXP_PROMPT, EXP_CACHED, EXP_OUTPUT),
+                                 f"gap={gap}s 应结算为 (1024,3072,512)")
+
+    def test_late_settle_clears_residue(self):
+        """迟到（3600s）结算后：unattr prompt 余额归零、pending 无悬挂贷方。"""
+        self._run_settle(3600)
+        conn = self.db._connect()
+        unattr = conn.execute(
+            "SELECT COALESCE(SUM(CAST(value AS REAL)),0) FROM state"
+            " WHERE metric_name LIKE 'strata:recon:unattr:%'"
+            " AND metric_name LIKE '%:prompt_tokens'").fetchone()[0]
+        self.assertAlmostEqual(unattr, 0.0, places=6,
+                               msg="unattr prompt 余额应清零")
+        credits = conn.execute(
+            "SELECT COALESCE(SUM(amount),0) FROM strata_recon_pending"
+            " WHERE side='credit'").fetchone()[0]
+        self.assertAlmostEqual(credits, 0.0, places=6,
+                               msg="足额结算后不应悬挂贷方")
+
+    def test_late_settle_second_request(self):
+        """第一笔迟到（600s）结算后第二笔（逻辑总量 8704）：累计 13312 =
+        (3072,9216,1024)，互不串档。"""
+        start1 = (self._T0 + timedelta(seconds=5)).timestamp()
+        self.clock.set_wall(self._T0.timestamp())
+        self.set_endpoint("/metrics", _metrics_req(self.BASE, []))
+        self.run_round(advance=0)
+        self.clock.set_wall((self._T0 + timedelta(seconds=4)).timestamp())
+        self.set_endpoint("/metrics", _metrics_req(self.PROMPT, []))
+        self.run_round(advance=0)
+        self.clock.set_wall((self._T0 + timedelta(seconds=604)).timestamp())
+        self.set_endpoint("/metrics", _metrics_req(self.END, [_req("r1", start=start1)]))
+        self.run_round(advance=0)
+        # 第二笔：prompt_total=8192（新计算 2048+复用 6144）、output=512
+        # → 逻辑总量 8192+512=8704
+        start2 = (self._T0 + timedelta(seconds=609)).timestamp()
+        self.clock.set_wall((self._T0 + timedelta(seconds=608)).timestamp())
+        self.set_endpoint("/metrics", _metrics_req((22_288, 5_072, 1_212), []))
+        self.run_round(advance=0)
+        self.clock.set_wall((self._T0 + timedelta(seconds=612)).timestamp())
+        self.set_endpoint("/metrics", _metrics_req(
+            (22_288, 11_216, 1_724),
+            [_req("r2", start=start2, p=8192, c=6144, o=512)]))
+        self.run_round(advance=0)
+        conn = self.db._connect()
+        row = conn.execute(
+            "SELECT prompt_tokens, cached_tokens, output_tokens FROM daily_usage"
+            " WHERE date = '2024-01-15'").fetchone()
+        got = tuple(row)
+        self.assertEqual(got, (3072, 9216, 1024))
+        self.assertEqual(sum(got), 13312)
+
+    def test_late_settle_cross_midnight(self):
+        """跨午夜迟到结算：PROMPT 23:59:58 → END 次日 00:09:58（600s），
+        修正仍落回开始日，到达日无 prompt。"""
+        t0 = datetime(2024, 1, 15, 23, 59, 54)
+        start = (t0 + timedelta(seconds=4)).timestamp()   # 23:59:58
+        self.clock.set_wall(t0.timestamp())
+        self.set_endpoint("/metrics", _metrics_req(self.BASE, []))
+        self.run_round(advance=0)
+        self.clock.set_wall((t0 + timedelta(seconds=4)).timestamp())
+        self.set_endpoint("/metrics", _metrics_req(self.PROMPT, []))
+        self.run_round(advance=0)
+        self.clock.set_wall((t0 + timedelta(seconds=604)).timestamp())
+        self.set_endpoint("/metrics", _metrics_req(self.END, [_req(start=start)]))
+        self.run_round(advance=0)
+        conn = self.db._connect()
+        rows = dict(conn.execute(
+            "SELECT date, prompt_tokens FROM daily_usage").fetchall())
+        self.assertEqual(rows.get("2024-01-15"), 1024,
+                         "日1 prompt 应被迟到修正冲回 1024")
+        self.assertFalse(rows.get("2024-01-16"),
+                         "日2 不应落 prompt（修正不落到达日）")
+
+    def test_late_settle_restart(self):
+        """跨重启迟到结算：PROMPT 与 END（600s）之间重建 collector，
+        unattr/借方账本自 DB 恢复，终态一致。"""
+        start = (self._T0 + timedelta(seconds=5)).timestamp()
+        self.clock.set_wall(self._T0.timestamp())
+        self.set_endpoint("/metrics", _metrics_req(self.BASE, []))
+        self.run_round(advance=0)
+        self.clock.set_wall((self._T0 + timedelta(seconds=4)).timestamp())
+        self.set_endpoint("/metrics", _metrics_req(self.PROMPT, []))
+        self.run_round(advance=0)
+        self.collector = StrataCollector(self.cfg, self.db, clock=self.clock)
+        self._install_mocks()
+        self.clock.set_wall((self._T0 + timedelta(seconds=604)).timestamp())
+        self.set_endpoint("/metrics", _metrics_req(self.END, [_req(start=start)]))
+        self.run_round(advance=0)
+        conn = self.db._connect()
+        row = conn.execute(
+            "SELECT prompt_tokens, cached_tokens, output_tokens FROM daily_usage"
+            " WHERE date = '2024-01-15'").fetchone()
+        self.assertEqual(tuple(row), (EXP_PROMPT, EXP_CACHED, EXP_OUTPUT))
+
+    def test_late_ledger_bounded(self):
+        """连续 30 轮迟到结算：pending/unattr 不随轮次累积（有界账本）。"""
+        t = self._T0
+        prompt, reused, output = 10_000, 2_000, 700
+        for i in range(30):
+            start = (t + timedelta(seconds=2)).timestamp()
+            self.clock.set_wall(t.timestamp())
+            self.set_endpoint("/metrics", _metrics_req((prompt, reused, output), []))
+            self.run_round(advance=0)
+            self.clock.set_wall((t + timedelta(seconds=1)).timestamp())
+            self.set_endpoint("/metrics",
+                              _metrics_req((prompt + 4096, reused, output), []))
+            self.run_round(advance=0)
+            self.clock.set_wall((t + timedelta(seconds=601)).timestamp())
+            self.set_endpoint("/metrics", _metrics_req(
+                (prompt + 4096, reused + 3072, output + 512),
+                [_req(f"r{i}", start=start)]))
+            self.run_round(advance=0)
+            prompt, reused, output = prompt + 4096, reused + 3072, output + 512
+            t = t + timedelta(seconds=602)
+        conn = self.db._connect()
+        pend = conn.execute(
+            "SELECT COUNT(*) FROM strata_recon_pending").fetchone()[0]
+        unattr_n = conn.execute(
+            "SELECT COUNT(*) FROM state WHERE metric_name LIKE"
+            " 'strata:recon:unattr:%'").fetchone()[0]
+        self.assertLess(pend, 60, f"pending 应有界（实际 {pend}）")
+        self.assertLess(unattr_n, 60, f"unattr 键应有界（实际 {unattr_n}）")
+
+
+class StrataLegacySettleRepairTests(unittest.TestCase):
+    """§1.6.1 问题2：v1.6.0 迟到结算残留修复（v14→v15 迁移）。
+
+    残留签名以 v1.6.0 worktree（8cbb50e）真实生成实测为准
+    （_dev_local/gen_v160_bad.py）：悬挂贷方(−reused) + 正 unattr 桶
+    （PROMPT 采集时）+ 负 unattr 桶（END 采集时）；PROMPT/END 跨日时
+    daily 把修正记到 END 到达日。修复：唯一匹配→跨日移回 PROMPT 采集日
+    + 清残留；不唯一→标记统计异常（不伪造不置零）。
+    """
+
+    _SID = "10.0.0.1:8000"
+
+    def _bad_db(self, tmp, daily_rows, unattr, credits):
+        path = os.path.join(tmp, "bad.db")
+        db = Database(path, wal=False, retention_seconds=48 * 3600)
+        conn = db._connect()
+        for date, p, c, o in daily_rows:
+            conn.execute(
+                "INSERT INTO daily_usage(date,prompt_tokens,cached_tokens,"
+                "output_tokens) VALUES(?,?,?,?)", (date, p, c, o))
+        up = f"strata:recon:unattr:strata:{self._SID}:1000.0:"
+        for date, hour, val in unattr:
+            conn.execute(
+                "INSERT INTO state(metric_name,value) VALUES(?,?)",
+                (f"{up}{date}:{hour}:prompt_tokens", val))
+        for amt in credits:
+            conn.execute(
+                "INSERT INTO strata_recon_pending(side,bucket_date,bucket_hour,"
+                "live_row_id,provider,server_id,amount,created_at,expires_at)"
+                " VALUES('credit',NULL,NULL,NULL,'strata',?,?,1000.0,1300.0)",
+                (self._SID, amt))
+        conn.execute("PRAGMA user_version = 14")   # 模拟 1.6.0 库
+        conn.commit()
+        db.close()
+        return path
+
+    def _open(self, path):
+        return Database(path, wal=False, retention_seconds=48 * 3600)
+
+    def _state(self, db):
+        conn = db._connect()
+        daily = [(r[0], r[1], r[2], r[3]) for r in conn.execute(
+            "SELECT date,prompt_tokens,cached_tokens,output_tokens"
+            " FROM daily_usage ORDER BY date")]
+        cred = conn.execute(
+            "SELECT COUNT(*) FROM strata_recon_pending"
+            " WHERE side='credit'").fetchone()[0]
+        unattr = conn.execute(
+            "SELECT COUNT(*) FROM state WHERE metric_name LIKE"
+            " 'strata:recon:unattr:%'").fetchone()[0]
+        anom = conn.execute(
+            "SELECT COUNT(*) FROM state WHERE metric_name LIKE"
+            " 'strata:recon:legacy_anomaly:%'").fetchone()[0]
+        db.close()
+        return daily, cred, unattr, anom
+
+    def test_repair_crossmid_moves_correction_back(self):
+        """跨午夜：修正从到达日（day2）移回 PROMPT 采集日（day1）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._bad_db(
+                tmp,
+                daily_rows=[("2024-01-15", 4096, 3072, 512),
+                            ("2024-01-16", -3072, 0, 0)],
+                unattr=[("2024-01-15", 23, 3072.0), ("2024-01-16", 0, -3072.0)],
+                credits=[-3072.0])
+            daily, cred, unattr, anom = self._state(self._open(path))
+            self.assertEqual(daily, [("2024-01-15", 1024, 3072, 512),
+                                     ("2024-01-16", 0, 0, 0)])
+            self.assertEqual((cred, unattr, anom), (0, 0, 0))
+
+    def test_repair_crosshour_daily_unchanged(self):
+        """跨日同时点：daily 本已正确，仅清残留（hourly 分布随之恢复）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._bad_db(
+                tmp,
+                daily_rows=[("2024-01-15", 1024, 3072, 512)],
+                unattr=[("2024-01-15", 12, 3072.0), ("2024-01-15", 13, -3072.0)],
+                credits=[-3072.0])
+            daily, cred, unattr, anom = self._state(self._open(path))
+            self.assertEqual(daily, [("2024-01-15", 1024, 3072, 512)])
+            self.assertEqual((cred, unattr, anom), (0, 0, 0))
+
+    def test_repair_idempotent_reopen(self):
+        """重复升级（重开）不重复扣减：二次打开终态不变。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._bad_db(
+                tmp,
+                daily_rows=[("2024-01-15", 4096, 3072, 512),
+                            ("2024-01-16", -3072, 0, 0)],
+                unattr=[("2024-01-15", 23, 3072.0), ("2024-01-16", 0, -3072.0)],
+                credits=[-3072.0])
+            first = self._state(self._open(path))
+            second = self._state(self._open(path))
+            self.assertEqual(first, second, "重复升级不得重复扣减")
+
+    def test_repair_anomaly_not_unique(self):
+        """两笔同额悬挂贷方→归属不可唯一确定→标记异常，原样保留。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._bad_db(
+                tmp,
+                daily_rows=[("2024-01-15", 4096, 3072, 512),
+                            ("2024-01-16", -3072, 0, 0)],
+                unattr=[("2024-01-15", 23, 3072.0), ("2024-01-16", 0, -3072.0)],
+                credits=[-3072.0, -3072.0])
+            daily, cred, unattr, anom = self._state(self._open(path))
+            self.assertEqual(cred, 2, "异常贷方原样保留（不置零）")
+            self.assertEqual(unattr, 2)
+            self.assertEqual(anom, 1, "应标记统计异常")
+            self.assertEqual(daily, [("2024-01-15", 4096, 3072, 512),
+                                     ("2024-01-16", -3072, 0, 0)],
+                             "异常 daily 不伪造")
 
 
 if __name__ == "__main__":
