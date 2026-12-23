@@ -2724,7 +2724,8 @@ def build_app(
         1.4.0 §5：请求级性能历史 CSV 导出（UTF-8 with BOM，Excel 直接打开）。
 
         - 与 /api/perf/requests 相同的 server/窗口/配置档案筛选，但**不分页**
-          （导出全部匹配行；上限 50000 行防御性截断）；
+          （§1.6.1 ④：limit=None 单条原子查询导出**全部**匹配行——不再 50000
+          截断；并发新增下快照一致、不重不漏）；
         - 时间列输出 ISO-8601 本地时间（与页面一致），另附 epoch 秒原始值；
         - 只含指标数据，绝不含请求正文/回答/思考内容（表里本来就没有）；
         - 1.6 #7：无请求级能力且未显式 server= 时导出仅表头的空 CSV（200）。
@@ -2749,7 +2750,7 @@ def build_app(
             sort_col = sort if sort in _sort_cols else "start_ts"
             sort_order = "asc" if order == "asc" else "desc"
             rows = db.get_perf_requests(
-                server_id, start, end, 50000, 0, pid,
+                server_id, start, end, None, 0, pid,
                 finish=finish or None, instance_id=instance_id or None,
                 reuse=reuse or None, sort=sort_col, order=sort_order)
             # 配置档案 id -> 名称（导出里带上人类可读名，未知档案留空）

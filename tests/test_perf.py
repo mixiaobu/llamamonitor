@@ -1718,6 +1718,45 @@ class TestPerfApi142(unittest.TestCase):
                         params={"sort": "output_tokens", "order": "asc"})
         self.assertIn("r00000", r2.text.splitlines()[1])  # asc：输出最小首行
 
+    def _seed_bulk_range(self, a, b):
+        """§1.6.1 ④：批量灌 request_id r{a:06d}..r{b-1:06d}——CSV 完整性
+        测试（绕过 record_perf_request 逐行开销）。"""
+        conn = self.db._connect()
+        sid = self.collector.server_id
+        conn.executemany(
+            "INSERT OR IGNORE INTO perf_requests(server_id, instance_id,"
+            " request_id, profile_id, start_ts, end_ts, duration_s,"
+            " output_tokens) VALUES(?,?,?,?,?,?,?,?)",
+            [(sid, "i1", f"r{i:06d}", None,
+              T0 + i * 10, T0 + i * 10 + 1, 1.0, i + 1)
+             for i in range(a, b)])
+        conn.commit()
+
+    def test_csv_export_complete_beyond_old_cap(self):
+        """§1.6.1 ④：CSV 导出完整——不再 50000 截断（limit=None 单条原子
+        查询全量）。50001（越界）/100000（规模）完整一致；request_id 不重
+        不漏；导出后新增再导出不重复（并发新增快照一致）。统计/基线端点
+        各自独立（不受导出影响）。"""
+        client = self._client()
+        client.portal.call(lambda: self._seed_bulk_range(0, 50001))
+        lines = [ln for ln in client.get("/api/perf/requests.csv").content.decode(
+            "utf-8-sig").splitlines() if ln]
+        self.assertEqual(len(lines), 50002)   # 表头 + 50001 数据行
+        ids = [ln.split(",")[4] for ln in lines[1:]]   # request_id 列
+        self.assertEqual(len(ids), len(set(ids)), "request_id 不得重复")
+        self.assertEqual(len(set(ids)), 50001, "50001 条不得漏")
+        client.portal.call(lambda: self._seed_bulk_range(50001, 100000))
+        lines = [ln for ln in client.get("/api/perf/requests.csv").content.decode(
+            "utf-8-sig").splitlines() if ln]
+        self.assertEqual(len(lines), 100001)  # 表头 + 100000
+        client.portal.call(lambda: self._seed_bulk_range(100000, 101000))
+        lines = [ln for ln in client.get("/api/perf/requests.csv").content.decode(
+            "utf-8-sig").splitlines() if ln]
+        self.assertEqual(len(lines), 101001)
+        ids = [ln.split(",")[4] for ln in lines[1:]]
+        self.assertEqual(len(ids), len(set(ids)), "新增后再导出不得重复")
+        self.assertEqual(len(set(ids)), 101000)
+
 
 if __name__ == "__main__":
     unittest.main()

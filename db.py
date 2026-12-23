@@ -3752,12 +3752,20 @@ class Database:
                       "decode_tok_s", "first_token_s", "finish"}
         col = sort if sort in _sort_cols else "start_ts"
         direction = "ASC" if str(order).lower() == "asc" else "DESC"
-        rows = conn.execute(
-            "SELECT * FROM perf_requests" + clause +
-            # 1.6 #8：主排序列值相同（同秒并发完成）时以自增 id 作第二排序，
-            # 保证 OFFSET 分页稳定——否则翻页可能跳行/重复
-            f" ORDER BY {col} {direction}, id {direction} LIMIT ? OFFSET ?",
-            (*args, limit, offset)).fetchall()
+        # §1.6.1 ④：limit=None → 不设 LIMIT/OFFSET，单条原子查询取回完整筛选集
+        # （CSV 导出全量；并发新增下快照一致、不重不漏）
+        if limit is None:
+            rows = conn.execute(
+                "SELECT * FROM perf_requests" + clause +
+                f" ORDER BY {col} {direction}, id {direction}",
+                tuple(args)).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM perf_requests" + clause +
+                # 1.6 #8：主排序列值相同（同秒并发完成）时以自增 id 作第二排序，
+                # 保证 OFFSET 分页稳定——否则翻页可能跳行/重复
+                f" ORDER BY {col} {direction}, id {direction} LIMIT ? OFFSET ?",
+                (*args, limit, offset)).fetchall()
         return [dict(r) for r in rows]
 
     def count_perf_requests(self, server_id: str | None, start_ts: float | None,
