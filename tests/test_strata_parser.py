@@ -292,6 +292,44 @@ class EngineInfoTests(unittest.TestCase):
         self.assertIn("version", info)
 
 
+class SpecDecodeDraftingTests(unittest.TestCase):
+    """§1.6.1 ⑤：推测解码——drafting 为机制权威来源（UI 层映射 mtp→MTP /
+    dflash2→DFlash2 / 其他原样 / 缺失→未知，不按 spec/mtp_max 猜机制）；
+    Strata 0.1.89 不报告 live.running → has_running 区分"未知"与"真 0"。"""
+
+    def test_drafting_passthrough(self):
+        # drafting 在 engine 白名单内 → 原样解析（连同 MTP 深度补充事实）
+        info = build_engine_info({"engine": {"drafting": "mtp", "spec": 7,
+                                              "mtp_max": 5, "lookup": 3}}, None)
+        self.assertIsNotNone(info)
+        self.assertEqual(info["drafting"], "mtp")
+        self.assertEqual(info["mtp_max"], 5)
+        self.assertEqual(info["lookup"], 3)
+
+    def test_drafting_dflash2_and_note(self):
+        info = build_engine_info({"engine": {"drafting": "dflash2",
+                                              "drafting_note": "DFlash2 only"}}, None)
+        self.assertEqual(info["drafting"], "dflash2")
+        self.assertIn("drafting_note", info)
+
+    def test_drafting_missing_not_guessed(self):
+        # drafting 缺失 → 不出现（UI 显示"未知"，不得按 spec/mtp_max 猜 MTP）
+        info = build_engine_info({"engine": {"spec": 7, "mtp_max": 5}}, None)
+        self.assertNotIn("drafting", info)
+
+    def test_has_running_missing_vs_zero(self):
+        # Strata 0.1.89 不报告 live.running → has_running=False（UI 显 —，非真 0）
+        missing = build_live_state({"live": {"state": "idle", "queued": 0}}, None)
+        self.assertIsNotNone(missing)
+        self.assertFalse(missing["has_running"], "running 未报告 → has_running=False")
+        self.assertEqual(missing["running"], 0)
+        # 明确报告 running=0 → has_running=True（UI 显 0）
+        explicit = build_live_state({"live": {"state": "idle", "queued": 0,
+                                               "running": 0}}, None)
+        self.assertTrue(explicit["has_running"], "明确 running=0 → has_running=True")
+        self.assertEqual(explicit["running"], 0)
+
+
 class ConversationCacheTests(unittest.TestCase):
     def test_disabled_with_reused_tokens(self):
         # §58：enabled=false 但 reused_tokens 有历史累计值

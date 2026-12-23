@@ -3917,7 +3917,9 @@
       : draftType ? String(eng2.drafting) : "未知";
     if (eng2.spec != null || eng2.mtp_max != null || eng2.lookup != null || eng2.drafting != null) {
       var specParts = [specMech];
-      if (eng2.mtp_max != null) specParts.push("×" + eng2.mtp_max);
+      // §1.6.1 ⑤：mtp_max 是 MTP 专属深度——仅机制为 MTP 时展示；DFlash2/其他/
+      // 未知机制不得把 mtp_max 当作其预测深度（任务：mtp_max 不作 DFlash2 深度）
+      if (specMech === "MTP" && eng2.mtp_max != null) specParts.push("×" + eng2.mtp_max);
       if (eng2.lookup != null) specParts.push("lookup ×" + eng2.lookup);
       var specText = specParts.join(" · ");
       _stText("stEngSpec", specText);
