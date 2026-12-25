@@ -517,6 +517,10 @@ def build_live_state(
     # 统一活动判定（strata_telemetry.unified_activity）只采信存在的字段。
     has_running = isinstance(live, dict) and _lv("running") is not None
     has_outside_slots = isinstance(live, dict) and _lv("outside_slots") is not None
+    # v1.7.0 ④：waiting 同样输出存在性标志——Strata 0.1.89 等旧版不报告
+    # running/waiting，缺失≠真 0；_request_counts 据此回退 None（未知），
+    # 不得补 0 误判"无请求/无等待"。
+    has_waiting = isinstance(live, dict) and _lv("waiting") is not None
 
     # 当前请求进度（live 为权威；status 兜底；生成中才可能有值）
     prompt_tokens = _num_nonneg(_lv("prompt_tokens"))
@@ -565,6 +569,7 @@ def build_live_state(
         "waiting": int(waiting),
         "has_running": has_running,
         "has_outside_slots": has_outside_slots,
+        "has_waiting": has_waiting,
         "queued": int(queued),
         # 1.3.2：官方 vLLM 口径的等待合计 = queued + waiting（num_requests_waiting）。
         # admitting 是准入过程指标，**不**并入该合计（不能再加一次）。

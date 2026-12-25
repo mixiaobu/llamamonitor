@@ -2597,19 +2597,28 @@ class StrataCollector:
         """1.6 阶段六：处理中/等待请求数统一来源——首选 Telemetry work
         计数（新版 /metrics live 可能缺少 running/waiting——不得补 0 误判），
         回退 live running/waiting。live_row 与 _online_snapshot 共用，保证
-        /api/runtime、/api/overview 与 live_samples 三口径一致。"""
+        /api/runtime、/api/overview 与 live_samples 三口径一致。
+
+        v1.7.0 ④：回退路径尊重 parser 存在性标志（has_running/has_waiting）
+        ——字段未上报且 Telemetry 不可用/过期 → None（未知），不得补 0 把
+        "不知道"伪装成"真 0"；无标志的原始 dict（旧路径/测试直赋）按
+        键存在性判定，行为与旧版完全一致。"""
         tele_fresh = (
             self._telemetry_received_mono is not None
             and (self.clock.monotonic() - self._telemetry_received_mono)
             <= TELEMETRY_FRESH_TTL
         )
         work = ((self._telemetry or {}).get("work") or {}) if tele_fresh else {}
+        live = self.live or {}
         processing = work.get("active") if tele_fresh else None
         if processing is None:
-            processing = (self.live or {}).get("running")
+            # v1.7.0 ④：has_* 标志优先；无标志 dict 回退键存在性（兼容旧行为）
+            _has_run = live.get("has_running", live.get("running") is not None)
+            processing = live.get("running") if _has_run else None
         deferred = work.get("queued") if tele_fresh else None
         if deferred is None:
-            deferred = (self.live or {}).get("waiting")
+            _has_wait = live.get("has_waiting", live.get("waiting") is not None)
+            deferred = live.get("waiting") if _has_wait else None
         return processing, deferred
 
     def _online_snapshot(self, metrics: dict) -> dict:
@@ -2666,6 +2675,10 @@ class StrataCollector:
             "busy": live.get("busy"),
             "running": live.get("running"),
             "waiting": live.get("waiting"),
+            # v1.7.0 ④：存在性标志透传——running/waiting 未上报时前端应显
+            # "—"（未知）而非假 0；标志本身恒随 parser 输出（True/False）。
+            "has_running": live.get("has_running"),
+            "has_waiting": live.get("has_waiting"),
             "queued": live.get("queued"),
             "outside_slots": live.get("outside_slots"),
             "tok_s": live.get("tok_s"),

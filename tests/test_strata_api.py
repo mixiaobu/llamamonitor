@@ -396,5 +396,71 @@ class HealthEndpointTests(StrataApiTestBase):
             client.__exit__(None, None, None)
 
 
+class RequestCountsMissingFieldsChainTests(StrataApiTestBase):
+    """v1.7.0 ④ Strata 缺失字段端到端：parser→落库→API 全链。
+
+    旧版 Strata（0.1.89 等）不报告 live.running/waiting——旧链把缺失硬
+    凑成 0：_request_counts 读到假 0 → live_samples 落 0 → /api/status
+    显示"0 请求"（把"未知"当"真 0"）。修复后：parser 输出
+    has_running/has_waiting 存在性标志 → _request_counts 在标志缺失且
+    Telemetry 不可用时回退 None → live_samples 落 NULL → /api/status
+    返回 null（前端显 —）；显式报告 0 时真 0 全链照常透传。
+    """
+
+    _PAYLOADS_NO_COUNTS = {
+        "/metrics": "metrics_no_live_counts.json",
+        "/status": "status_idle.json",
+        "/slots": "slots.json",
+        "/health": "health_ok.json",
+        "/props": "props.json",
+        "/v1/models": "models.json",
+    }
+
+    def test_missing_counts_chain_null_all_the_way(self):
+        client, collector = self._start(
+            provider_payloads=dict(self._PAYLOADS_NO_COUNTS))
+        try:
+            # API 级：/api/status 返回 null（而非假 0）
+            data = client.get("/api/status").json()
+            self.assertTrue(data["server_online"], "health_ok → 服务应在线")
+            self.assertIsNone(
+                data["requests_processing"],
+                "running 未上报 → null（未知），不得补 0")
+            self.assertIsNone(
+                data["requests_deferred"],
+                "waiting 未上报 → null（未知），不得补 0")
+            # strata 块：存在性标志透传（前端据此显 — 的依据）
+            strata = data["strata"]
+            self.assertFalse(strata["has_running"], "running 未上报 → 标志 False")
+            self.assertFalse(strata["has_waiting"], "waiting 未上报 → 标志 False")
+            # 落库级：live_samples NULL（不是 0）
+            latest = collector.db.get_latest_live_sample()
+            self.assertIsNotNone(latest, "首轮采集应已落库")
+            self.assertIsNone(latest["requests_processing"])
+            self.assertIsNone(latest["requests_deferred"])
+            self.assertIsNone(latest["busy_slots"])
+        finally:
+            client.__exit__(None, None, None)
+
+    def test_reported_zero_chain_real_zero(self):
+        # 对照：显式报告 running=0/waiting=0 → 真 0 全链透传（不得被
+        # ④ 修复误伤成 null）
+        client, collector = self._start()  # 默认 metrics_idle.json
+        try:
+            data = client.get("/api/status").json()
+            self.assertTrue(data["server_online"])
+            self.assertEqual(data["requests_processing"], 0, "显式 running=0 → 真 0")
+            self.assertEqual(data["requests_deferred"], 0, "显式 waiting=0 → 真 0")
+            strata = data["strata"]
+            self.assertTrue(strata["has_running"])
+            self.assertTrue(strata["has_waiting"])
+            latest = collector.db.get_latest_live_sample()
+            self.assertIsNotNone(latest)
+            self.assertEqual(latest["requests_processing"], 0)
+            self.assertEqual(latest["requests_deferred"], 0)
+        finally:
+            client.__exit__(None, None, None)
+
+
 if __name__ == "__main__":
     unittest.main()

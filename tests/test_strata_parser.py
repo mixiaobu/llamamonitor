@@ -329,6 +329,20 @@ class SpecDecodeDraftingTests(unittest.TestCase):
         self.assertTrue(explicit["has_running"], "明确 running=0 → has_running=True")
         self.assertEqual(explicit["running"], 0)
 
+    def test_has_waiting_missing_vs_zero(self):
+        # v1.7.0 ④：Strata 0.1.89 不报告 live.waiting → has_waiting=False
+        # （UI 显 —，而非真 0）；_request_counts 据此回退 None，不得补 0
+        # 把"不知道"伪装成"无等待"。
+        missing = build_live_state({"live": {"state": "idle", "queued": 0}}, None)
+        self.assertIsNotNone(missing)
+        self.assertFalse(missing["has_waiting"], "waiting 未报告 → has_waiting=False")
+        self.assertEqual(missing["waiting"], 0)
+        # 明确报告 waiting=0 → has_waiting=True（UI 显 0）
+        explicit = build_live_state({"live": {"state": "idle", "queued": 0,
+                                               "waiting": 0}}, None)
+        self.assertTrue(explicit["has_waiting"], "明确 waiting=0 → has_waiting=True")
+        self.assertEqual(explicit["waiting"], 0)
+
 
 class ConversationCacheTests(unittest.TestCase):
     def test_disabled_with_reused_tokens(self):

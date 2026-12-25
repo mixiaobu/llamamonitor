@@ -459,6 +459,32 @@ class RequestCountsConsistencyTests(StrataCollectorTestBase):
         self.assertEqual(snap["requests_processing"], 2)
         self.assertEqual(snap["requests_deferred"], 1)
 
+    def test_request_counts_respects_presence_flags(self):
+        # v1.7.0 ④：parser 输出缺失 running/waiting（has_*=False）且
+        # Telemetry 不可用 → (None, None)——不得补 0 把"未知"伪装成"真 0"
+        self.run_round()
+        self.collector._telemetry = None
+        self.collector._telemetry_received_mono = None
+        self.collector.live = {"state": "idle", "running": 0, "waiting": 0,
+                               "has_running": False, "has_waiting": False}
+        self.assertEqual(self.collector._request_counts(), (None, None),
+                         "字段未上报 → (None, None) 未知")
+        # 显式报告 0（has_*=True）→ 真 0 照常透传
+        self.collector.live = {"state": "idle", "running": 0, "waiting": 0,
+                               "has_running": True, "has_waiting": True}
+        self.assertEqual(self.collector._request_counts(), (0, 0))
+        # 无标志的原始 dict → 按键存在性判定（旧行为不变，兼容测试直赋）
+        self.collector.live = {"running": 7, "waiting": 3}
+        self.assertEqual(self.collector._request_counts(), (7, 3))
+        self.collector.live = {"state": "idle"}
+        self.assertEqual(self.collector._request_counts(), (None, None))
+        # Telemetry 新鲜时优先于标志（work 计数仍在 → 照常采用）
+        self.collector.live = {"state": "idle", "running": 0, "waiting": 0,
+                               "has_running": False, "has_waiting": False}
+        self.collector._telemetry = {"work": {"active": 2, "queued": 1}}
+        self.collector._telemetry_received_mono = self.clock.monotonic()
+        self.assertEqual(self.collector._request_counts(), (2, 1))
+
 
 if __name__ == "__main__":
     unittest.main()
