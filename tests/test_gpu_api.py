@@ -218,6 +218,39 @@ class GpuApiTests(unittest.TestCase):
         # detected 全集也是三张（设置页勾选数据源）
         self.assertEqual(len(d["detected"]), 3)
 
+    def test_redetect_contract_full_uuid_identity_stable(self):
+        """v1.7.0 ⑤ 后端契约：重检测流程携带完整 UUID 身份，未变时稳定。
+
+        前端合并前提（settings.js loadGpuDetected/renderGpuDetected）：
+        - detected 为 nvidia-smi 全集，每条携带完整 uuid（展示层截 13 字符
+          只是显示，checkbox value/合并必须用完整 UUID）+ index + name +
+          memory_total_mb，未监控卡也在（前端据此打"未监控"标记）；
+        - gpu_uuids_monitored = 已保存 device_uuids（草稿合并基线）；
+        - 硬件未变时连续两次检测 detected 完全一致——前端签名守卫
+          gpuPickSignature 据此判定"不重建、保留未保存勾选"。
+        """
+        two_row = GPU_ROW + "\n" + "1, GPU-API-2, Other GPU, 512, 4096, 5, 58, 30, 20.0, 50.0, 30, 1200, 5000, P8, 3, 16, 4, 16, 566.36, 0x0"
+        client, _, db, gpu = self._start(gpu="auto", device_uuids=["GPU-API-1"],
+                                         row=two_row)
+        self.assertTrue(gpu.available)
+        d1 = client.get("/api/gpu/status").json()
+        # 完整 UUID 身份：detected 全集含两张卡，uuid 未截断
+        self.assertEqual([x["uuid"] for x in d1["detected"]],
+                         ["GPU-API-1", "GPU-API-2"])
+        for entry in d1["detected"]:
+            for field in ("index", "uuid", "name", "memory_total_mb"):
+                self.assertIn(field, entry, f"detected 条目缺 {field}")
+        self.assertEqual(d1["detected"][1]["index"], 1)
+        self.assertEqual(d1["detected"][1]["name"], "Other GPU")
+        self.assertEqual(d1["detected"][1]["memory_total_mb"], 4096.0)
+        # 合并基线：gpu_uuids_monitored = 已保存 device_uuids
+        self.assertEqual(d1["gpu_uuids_monitored"], ["GPU-API-1"])
+        # 硬件未变 → 重检测稳定：两次 detected 完全一致（前端签名守卫
+        # 据此不重建 → 未保存勾选不被覆盖）
+        d2 = client.get("/api/gpu/status").json()
+        self.assertEqual(d2["detected"], d1["detected"])
+        self.assertEqual(d2["gpu_uuids_monitored"], d1["gpu_uuids_monitored"])
+
     # ---------- /api/gpu/live + 降采样 ----------
 
     def test_live_grouped_and_downsampled(self):

@@ -1652,13 +1652,20 @@
     // 访问范围 change（含联动 host）
     bind("setWebScope", "change", function () { markDirty(); revalidate(); });
     var gpuBox = $("gpuDetected");
-    if (gpuBox) gpuBox.addEventListener("change", function () { markDirty(); });
+    // v1.7.0 ⑤：勾选变化立即把完整 UUID 草稿同步进 _gpuDraftSel（委托监听，
+    // 在线行 + 离线保留行都覆盖）——此前只 markDirty，草稿停留在旧值，
+    // 「重新检测」重建列表时用陈旧草稿覆盖未保存的勾选（丢失）。
+    if (gpuBox) gpuBox.addEventListener("change", function () {
+      _gpuDraftSel = readGpuUuids();
+      markDirty();
+    });
     // §12-R2（§2）：GPU 启用开关联动——计数/提示区分"未启用 / 仅已选 / 空选=全部"
     bind("setGpuEnabled", "change", function () { updateGpuCount(getLastDetected()); updateGpuEmptyHint(); });
     // GPU 全选/全不选/重新检测（§107/§111）
     bind("btnGpuSelectAll", "click", function () {
       var box = $("gpuDetected");
       box.querySelectorAll("input[type=checkbox]").forEach(function (cb) { cb.checked = true; });
+      _gpuDraftSel = readGpuUuids(); // v1.7.0 ⑤：程序化勾选不触发 change 事件——显式同步草稿
       updateGpuCount(getLastDetected());
       updateGpuEmptyHint();
       markDirty();
@@ -1666,6 +1673,7 @@
     bind("btnGpuSelectNone", "click", function () {
       var box = $("gpuDetected");
       box.querySelectorAll("input[type=checkbox]").forEach(function (cb) { cb.checked = false; });
+      _gpuDraftSel = readGpuUuids(); // v1.7.0 ⑤：同上——全不选也是用户操作，立即进草稿
       updateGpuCount(getLastDetected());
       updateGpuEmptyHint();
       markDirty();
