@@ -22,7 +22,17 @@
   var _lastGpuAvailable = true; // GPU 探测可用性（Runtime State）
   var updateStatus = null;
   var lastTestConn = null;      // 最近一次"测试连接"结果（Runtime State）
-  var activeSection = "server";
+  // v1.7 Iris：场景分组（通用/数据源/检测与采样/推理过程/模型/Strata/GPU/关于）。
+  // activeSection 恒为新分组名；旧分组名经 SECTION_ALIASES 映射（历史入口/托盘桥接）。
+  var activeSection = "general";
+  var SECTION_ALIASES = { server: "source", collector: "detect", system: "detect", appearance: "general", application: "general", data: "general", updates: "about" };
+  var SECTION_TITLES = { general: "通用", source: "数据源", detect: "检测与采样", inference: "推理过程", model: "模型", strata: "Strata", gpu: "GPU", about: "关于" };
+  // 移动端两级页状态：mobileDetail=null → 一级分组列表；否则为当前分组详情。
+  var mobileDetail = null;
+  var settingsMQ = null;        // 与 mobile.css 相同断点（≤760px 或 横屏且高≤480px）
+  try { settingsMQ = window.matchMedia("(max-width: 760px), (orientation: landscape) and (max-height: 480px)"); } catch (e) { settingsMQ = null; }
+  function isMobileView() { return !!(settingsMQ && settingsMQ.matches); }
+  var saveOkTimer = null;       // 「✓ 已保存」按钮闪烁计时器（保存成功反馈）
   var remoteMode = false;
   var aboutInfo = null;         // About 缓存（版本/schema/数据目录/安装方式）
   var sysProviderState = null;  // 高级传感器 Provider Runtime State
@@ -212,6 +222,7 @@
   /* ================= Dirty（Draft vs Saved） ================= */
 
   function markDirty() {
+    clearSaveFlash(); // 用户再次编辑 → 取消「✓ 已保存」反馈（v1.7 保存成功反馈）
     if (!settingsDirty) {
       settingsDirty = true;
       updateSettingsFooter();
@@ -223,6 +234,38 @@
     var saveBtn = $("btnSaveSettings");
     if (badge) badge.hidden = !settingsDirty;
     if (saveBtn) saveBtn.disabled = !settingsDirty;
+  }
+
+  /* v1.7 保存成功反馈：按钮短暂变「✓ 已保存」+ 成功色（.btn-saved，pages.css），
+     SAVE_FLASH_MS 后自动恢复；期间用户再编辑（markDirty）立即取消。 */
+  var SAVE_FLASH_MS = 2500;
+  function flashSaveOk() {
+    var btn = $("btnSaveSettings");
+    if (!btn) return;
+    clearSaveFlash();
+    btn.classList.add("btn-saved");
+    btn.textContent = "✓ 已保存";
+    saveOkTimer = setTimeout(function () {
+      saveOkTimer = null;
+      btn.classList.remove("btn-saved");
+      if (btn.textContent === "✓ 已保存") btn.textContent = "保存更改";
+    }, SAVE_FLASH_MS);
+  }
+  function clearSaveFlash() {
+    if (saveOkTimer) { clearTimeout(saveOkTimer); saveOkTimer = null; }
+    var btn = $("btnSaveSettings");
+    if (btn) {
+      btn.classList.remove("btn-saved");
+      if (btn.textContent === "✓ 已保存") btn.textContent = "保存更改";
+    }
+  }
+
+  /* v1.7 失败保留原值：保存失败时把表单回退到 Saved State（initialConfig，
+     含 GPU 勾选/主题预览），避免表单与后端半程不一致；上一次保存的
+     「即时生效/待重启」明细（saveResultDetail）保持不变。 */
+  function revertToSaved() {
+    if (initialConfig) discardChanges();
+    else loadSettings();
   }
 
   function updateDbPathHint() {
@@ -453,9 +496,11 @@
     btn.disabled = true;
     var oldLabel = btn.textContent;
     btn.textContent = "保存中...";
+    var savedOk = false;
     try {
       var data = await api.put("/api/config", readForm());
       if (data && data.success) {
+        savedOk = true;
         // 1.6 #5：API Key 只写不回显（空 = 保持现值，见 PUT /api/config 语义）——
         // 保存成功后清空输入框，明文密钥不滞留表单；是否已设置看 placeholder
         var akEl = $("setApiKey");
@@ -490,13 +535,19 @@
         // 到轮询器与新鲜度阈值（免刷新页面；失败静默保留旧值）。
         if (LM.app && LM.app.applyConfigHot) LM.app.applyConfigHot();
       } else {
-        ui.toast("保存失败：" + ((data && data.error && data.error.message) || "配置无效"), "err");
+        // v1.7 失败保留原值：后端拒绝（校验失败等）→ 表单回退到上次保存的值
+        ui.toast("保存失败：" + ((data && data.error && data.error.message) || "配置无效")
+          + "。表单已回退到上次保存的值。", "err");
+        revertToSaved();
       }
     } catch (e) {
-      ui.toast("保存失败：" + (e.message || e), "err");
+      // v1.7 失败保留原值：请求异常（网络/5xx）→ 表单回退，不半程生效
+      ui.toast("保存失败：" + (e.message || e) + "。表单已回退到上次保存的值。", "err");
+      revertToSaved();
     }
-    btn.textContent = oldLabel;
+    if (!savedOk) btn.textContent = oldLabel; // 成功路径交给 flashSaveOk 的「✓ 已保存」
     updateSettingsFooter();
+    if (savedOk) flashSaveOk();
   }
 
   /* §44 + §12-R2（§2）：恢复**本页**默认——当前分类字段取默认值，
@@ -528,21 +579,23 @@
     btn.disabled = false;
   }
 
-  /* 分类 -> 表单字段（id -> {g:后端配置分组, k:组内键}）。
-     恢复本页默认（§44 + §12-R2 §2）：当前分类字段保持 defaults（fillForm 已写入），
-     其余分类字段从恢复前的表单快照还原（未保存草稿不丢）。
-     注意分类名与后端字段组名不同（server/llama_server、appearance/ui、
-     data/database、application/web），必须用此映射而非直接比较分类名。
+  /* 场景分组 -> 表单字段（id -> {g:后端配置分组, k:组内键}）。
+     v1.7 Iris：键 = 新场景分组名（general/source/detect/inference/model/strata/gpu/about）；
+     旧分组名经 SECTION_ALIASES 映射后再查此表（showSection/goToSection 已归一）。
+     恢复本页默认（§44 + §12-R2 §2）：当前分组字段保持 defaults（fillForm 已写入），
+     其余分组字段从恢复前的表单快照还原（未保存草稿不丢）。
+     注意分组名与后端字段组名不同（source/llama_server、general/ui、general/database、
+     general/web 等），必须用此映射而非直接比较分组名。
      数值/文本字段 k 为组内键；特殊字段（主题/范围/勾选/地址）用 resolveFieldValue。 */
   var SECTION_FIELDS = {
-    server: { setServerUrl: { g: "llama_server", k: "url" }, setMetricsPath: { g: "llama_server", k: "metrics_path" }, setTimeoutSec: { g: "llama_server", k: "timeout_seconds" }, setProvider: { g: "llama_server", k: "provider" }, setApiKey: { g: "llama_server", k: "api_key" } },
-    collector: { setPollInterval: { g: "collector", k: "poll_interval_seconds" }, setLiveRetention: { g: "collector", k: "live_retention_hours" }, setPerfRetention: { g: "perf", k: "retention_days" } },
-    appearance: { setRefreshInterval: { g: "ui", k: "refresh_interval_seconds" }, setDefaultRange: { g: "ui", k: "daily_default_days" }, setTheme: { g: "ui", k: "theme" } },
+    source: { setServerUrl: { g: "llama_server", k: "url" }, setMetricsPath: { g: "llama_server", k: "metrics_path" }, setTimeoutSec: { g: "llama_server", k: "timeout_seconds" }, setProvider: { g: "llama_server", k: "provider" }, setApiKey: { g: "llama_server", k: "api_key" } },
+    detect: { setPollInterval: { g: "collector", k: "poll_interval_seconds" }, setLiveRetention: { g: "collector", k: "live_retention_hours" }, setSysEnabled: { g: "system", k: "enabled" }, setSysPoll: { g: "system", k: "poll_interval_seconds" }, setSysHistory: { g: "system", k: "history_interval_seconds" }, setSysRetention: { g: "system", k: "history_retention_hours" }, setSysAdvanced: { g: "system", k: "advanced_sensors" }, setSysAdvPoll: { g: "system", k: "advanced_sensor_interval_seconds" } },
+    inference: { setPerfRetention: { g: "perf", k: "retention_days" } },
+    general: { setRefreshInterval: { g: "ui", k: "refresh_interval_seconds" }, setDefaultRange: { g: "ui", k: "daily_default_days" }, setTheme: { g: "ui", k: "theme" }, setWebHost: { g: "web", k: "host" }, setWebPort: { g: "web", k: "port" }, setDbPath: { g: "database", k: "path" }, setWal: { g: "database", k: "wal" }, setLogLevel: { g: "logging", k: "level" }, setMaxLogSize: { g: "logging", k: "max_size_mb" }, setLogBackupCount: { g: "logging", k: "backup_count" }, setBackupAuto: { g: "backup", k: "automatic" }, setBackupInterval: { g: "backup", k: "interval_hours" }, setBackupKeep: { g: "backup", k: "keep_count" } },
     gpu: { setGpuEnabled: { g: "gpu", k: "enabled" }, setGpuPoll: { g: "gpu", k: "poll_interval_seconds" }, setGpuHistory: { g: "gpu", k: "history_interval_seconds" }, setGpuRetention: { g: "gpu", k: "history_retention_hours" } },
-    system: { setSysEnabled: { g: "system", k: "enabled" }, setSysPoll: { g: "system", k: "poll_interval_seconds" }, setSysHistory: { g: "system", k: "history_interval_seconds" }, setSysRetention: { g: "system", k: "history_retention_hours" }, setSysAdvanced: { g: "system", k: "advanced_sensors" }, setSysAdvPoll: { g: "system", k: "advanced_sensor_interval_seconds" } },
-    data: { setDbPath: { g: "database", k: "path" }, setWal: { g: "database", k: "wal" }, setLogLevel: { g: "logging", k: "level" }, setMaxLogSize: { g: "logging", k: "max_size_mb" }, setLogBackupCount: { g: "logging", k: "backup_count" }, setBackupAuto: { g: "backup", k: "automatic" }, setBackupInterval: { g: "backup", k: "interval_hours" }, setBackupKeep: { g: "backup", k: "keep_count" } },
-    application: { setWebHost: { g: "web", k: "host" }, setWebPort: { g: "web", k: "port" } },
-    updates: { setUpdatesEnabled: { g: "updates", k: "check_enabled" }, setUpdateInterval: { g: "updates", k: "check_interval_hours" }, setUpdateAutoDownload: { g: "updates", k: "auto_download" } }
+    about: { setUpdatesEnabled: { g: "updates", k: "check_enabled" }, setUpdateInterval: { g: "updates", k: "check_interval_hours" }, setUpdateAutoDownload: { g: "updates", k: "auto_download" } },
+    model: {},
+    strata: {}
   };
 
   /* 1.6 步骤三（任务书 §设置）：配置路径（g.k）→ 表单项目类级名称。
@@ -1422,6 +1475,12 @@
         }
       } catch (e) { /* 不显示安装方式 */ }
     }
+    // v1.7：设置页「关于」分组 →「版本与诊断」卡同步同一份数据
+    // （关于页元素常驻 DOM，直接回读，避免重复请求）
+    var sv = $("setAboutVersion"), sSchema = $("setAboutSchema"), sDir = $("setAboutDataDir");
+    if (sv) sv.textContent = ver;
+    if (sSchema) sSchema.textContent = $("aboutSchema").textContent;
+    if (sDir) sDir.textContent = $("aboutDataDir").textContent;
   }
 
   function copyText(text, successMsg) {
@@ -1450,9 +1509,11 @@
   }
 
   /* §249-§253：复制诊断信息（不复制 Prompt/模型路径/API Key 等敏感信息，§252；
-     远程模式只复制 Version/Platform/Schema/Status，不复制本地文件路径，§291） */
-  async function copyDiagInfo() {
-    var out = $("aboutCopyResult");
+     远程模式只复制 Version/Platform/Schema/Status，不复制本地文件路径，§291）
+     v1.7：outId 可选——关于页默认 #aboutCopyResult；设置页「版本与诊断」卡传
+     #aboutCopyResult2（两处独立结果位）。 */
+  async function copyDiagInfo(outId) {
+    var out = $(outId || "aboutCopyResult");
     var lines = ["TokenMonitor " + (aboutInfo ? aboutInfo.version : $("aboutVersion").textContent)];
     lines.push("Platform: Windows x64");
     lines.push("Database Schema: " + $("aboutSchema").textContent);
@@ -1489,10 +1550,29 @@
 
   var lastConfigUrl = "";
 
-  /* ================= 分区定位（rail） ================= */
+  /* ================= 分区定位（rail / 移动端两级页） ================= */
+
+  /* v1.7 Iris 移动端两级页：isMobileView()（断点同 mobile.css：≤760px 或
+     横屏且高≤480px）时 #page-settings 附加 .m-list（一级：分组列表，rail 即列表，
+     pane 隐藏）或 .m-detail（二级：分组详情，rail 隐藏，顶部 .settings-mobile-bar
+     返回条）。桌面/平板不加类，行为与旧版一致（左侧 rail + 右侧 pane）。 */
+  function renderMobileLevel() {
+    var page = $("page-settings");
+    if (!page) return;
+    var mob = isMobileView();
+    page.classList.toggle("m-list", mob && !mobileDetail);
+    page.classList.toggle("m-detail", mob && !!mobileDetail);
+    var titleEl = $("settingsMobileTitle");
+    if (titleEl) titleEl.textContent = mobileDetail ? (SECTION_TITLES[mobileDetail] || "") : "";
+  }
 
   function showSection(name) {
+    // 旧分组名归一（历史入口/托盘桥接等可能仍传 server/system/data/...）
+    if (SECTION_ALIASES[name]) name = SECTION_ALIASES[name];
+    if (!SECTION_TITLES[name]) name = "general";
     activeSection = name;
+    if (isMobileView()) mobileDetail = name; // 移动端：定位分组 = 进入该组详情
+    renderMobileLevel();
     var pane = document.querySelector(".settings-pane");
     if (pane) {
       pane.querySelectorAll(".settings-card").forEach(function (c) {
@@ -1506,13 +1586,20 @@
         b.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
     });
-    if (name === "server") updateServerConnStatus();
-    if (name === "system") refreshSysSensorsSettings();
-    if (name === "data") refreshDataInfo();
+    if (name === "source") updateServerConnStatus();   // 旧 "server"
+    if (name === "detect") refreshSysSensorsSettings(); // 旧 "system"
+    if (name === "general") refreshDataInfo();          // 旧 "data"（数据维护并入通用）
+  }
+
+  /* 移动端 二级 → 一级：返回分组列表（activeSection 保留，返回同组更快） */
+  function backToMobileList() {
+    mobileDetail = null;
+    renderMobileLevel();
   }
 
   function goToSection(name) {
-    if (!name || !document.querySelector('.rail-item[data-sec="' + name + '"]')) name = "server";
+    if (SECTION_ALIASES[name]) name = SECTION_ALIASES[name];
+    if (!name || !document.querySelector('.rail-item[data-sec="' + name + '"]')) name = "general";
     showSection(name);
   }
 
@@ -1583,7 +1670,9 @@
       if (LM.nav && LM.nav.showPage) LM.nav.showPage("settings");
       goToSection("updates");
     });
-    bind("btnCopyDiag", "click", copyDiagInfo);
+    bind("btnCopyDiag", "click", function () { copyDiagInfo(); });
+    // v1.7 关于分组「版本与诊断」卡：同款复制（独立结果位 aboutCopyResult2）
+    bind("btnAboutCopyDiag2", "click", function () { copyDiagInfo("aboutCopyResult2"); });
     bind("btnAboutOpenData", "click", function () { openFolderTarget("data"); });
     bind("btnAboutCopyDataDir", "click", function () {
       var t = $("aboutDataDir").textContent;
@@ -1686,13 +1775,21 @@
     // 系统重新检测（§130）
     bind("btnSysRescan", "click", refreshSysSensorsSettings);
 
-    // rail 点击
+    // rail 点击（桌面：切换分组；移动一级列表：进入分组详情）
     document.querySelectorAll(".settings-rail .rail-item").forEach(function (b) {
       b.addEventListener("click", function () {
         goToSection(b.getAttribute("data-sec"));
       });
     });
-    showSection("server");
+    // v1.7 移动端二级顶部返回条 → 返回分组列表
+    bind("btnSettingsBack", "click", backToMobileList);
+    // 断点切换（移动 ↔ 桌面/平板）：重算两级状态类
+    if (settingsMQ) {
+      var onMQChange = function () { renderMobileLevel(); };
+      if (settingsMQ.addEventListener) settingsMQ.addEventListener("change", onMQChange);
+      else if (settingsMQ.addListener) settingsMQ.addListener(onMQChange);
+    }
+    showSection("general");
   }
 
   var _lastDetected = [];
@@ -1733,6 +1830,9 @@
     }
     settingsDirty = false;
     updateSettingsFooter();
+    // v1.7：回退到 Saved State 后重跑校验——清掉用户无效输入留下的标红
+    // （保存失败 revertToSaved / 未保存守卫「放弃更改」两条路径都受益）
+    validateAll();
   }
 
   async function loadAboutVersion(el) {

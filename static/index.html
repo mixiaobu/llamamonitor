@@ -178,44 +178,39 @@
           </div>
         </div>
 
-        <!-- 1.6 阶段三（指标条去重）：三个最重要数字横向一排——Prompt TPS /
-             Decode TPS / 上下文已用（「今日 Token 总量」与今日用量 hero 同源
-             重复，移除）。data-phase 驱动活动阶段突出（renderOvInference 同步写入）。 -->
-        <div class="card ov-metrics-strip" id="ovMetricsStrip" data-phase="unknown">
-          <div class="stat ov-tps-stat" data-role="prompt">
-            <div class="stat-label">Prompt TPS <span class="info-tip-slot" data-tip="Prompt 处理（输入读入）速率；有输入任务时突出显示。"></span></div>
-            <div class="stat-value mid" id="ovPromptTps">--</div>
-            <div class="stat-sub dim" id="ovPromptTpsSub" hidden></div>
-          </div>
-          <div class="stat ov-tps-stat" data-role="decode">
-            <div class="stat-label">Decode TPS <span class="info-tip-slot" data-tip="生成（输出 Token）速率；生成时突出显示。"></span></div>
-            <div class="stat-value mid" id="ovDecodeTps">--</div>
-            <div class="stat-sub dim" id="ovDecodeTpsSub" hidden></div>
-          </div>
-          <div class="stat ov-ctx-stat">
-            <div class="stat-label">上下文已用 / 上限 <span class="info-tip-slot" data-tip="条形为占比；主值 hover 显示精确 Token 数。"></span></div>
-            <div class="stat-value mid" id="ovCurrentContext">--</div>
-            <div class="ov-ctx-bar" aria-hidden="true"><div class="ov-ctx-bar-fill" id="ovContextBarFill" data-level="low" style="width:0%"></div></div>
-            <div class="stat-sub dim" id="ovCurrentContextSub" hidden></div>
-          </div>
-        </div>
-
         <!-- 首行主区（单卡共用左右边线；两栏由内容区域宽度决定，窄屏单栏上下排）：
-             左 60% = 吞吐趋势（1.6 阶段四：Prompt/Decode TPS 时序图，阶段徽章入
-             面板头）；右 40% = 今日用量（总量/实际计算大数字 + 输入/缓存复用/输出/复用率） -->
+             左 60% = 当前推理状态（1.7 起替代原吞吐趋势图——阶段徽章 + Prompt/Decode
+             TPS + 上下文已用三格；图表能力已转入推理性能页）；右 40% = 今日用量
+             （总量/实际计算大数字 + 输入/缓存复用/输出/复用率） -->
         <div class="card ov-main-wrap">
           <div class="ov-main-left" id="ovInferencePanel" data-phase="unknown">
             <div class="ov-panel-head">
-              <span class="ov-panel-title">吞吐趋势
+              <span class="ov-panel-title">当前推理状态
                 <span class="ov-phase-badge" id="ovPhaseBig">状态未知</span>
               </span>
               <span class="ov-stat-window" id="ovStatWindow" title="统计窗口口径：当前数字由什么窗口算出；无法确定实时值时不拿窗口均值顶替"></span>
-              <span class="ov-tps-range" id="ovThroughputRange"></span>
               <a class="link" href="#" data-goto="performance">查看 <span class="arr">→</span></a>
             </div>
-            <div class="chart-box ov-trend-box" id="ovTpsBox">
-              <div class="chart" id="ovTps" data-chart="ovTps"></div>
-              <div class="chart-empty-overlay"></div>
+            <!-- 1.7：关键指标条（Prompt TPS / Decode TPS / 上下文已用）自上方独立
+                 卡片移入本面板，替代原吞吐趋势图；data-phase 驱动活动阶段突出
+                 （renderOvInference 同步写入 ovInferencePanel 与本元素）。 -->
+            <div class="ov-metrics-strip" id="ovMetricsStrip" data-phase="unknown">
+              <div class="stat ov-tps-stat" data-role="prompt">
+                <div class="stat-label">Prompt TPS <span class="info-tip-slot" data-tip="Prompt 处理（输入读入）速率；有输入任务时突出显示。"></span></div>
+                <div class="stat-value mid" id="ovPromptTps">--</div>
+                <div class="stat-sub dim" id="ovPromptTpsSub" hidden></div>
+              </div>
+              <div class="stat ov-tps-stat" data-role="decode">
+                <div class="stat-label">Decode TPS <span class="info-tip-slot" data-tip="生成（输出 Token）速率；生成时突出显示。"></span></div>
+                <div class="stat-value mid" id="ovDecodeTps">--</div>
+                <div class="stat-sub dim" id="ovDecodeTpsSub" hidden></div>
+              </div>
+              <div class="stat ov-ctx-stat">
+                <div class="stat-label">上下文已用 / 上限 <span class="info-tip-slot" data-tip="条形为占比；主值 hover 显示精确 Token 数。"></span></div>
+                <div class="stat-value mid" id="ovCurrentContext">--</div>
+                <div class="ov-ctx-bar" aria-hidden="true"><div class="ov-ctx-bar-fill" id="ovContextBarFill" data-level="low" style="width:0%"></div></div>
+                <div class="stat-sub dim" id="ovCurrentContextSub" hidden></div>
+              </div>
             </div>
           </div>
           <div class="ov-main-right">
@@ -647,63 +642,95 @@
           </div>
         </div>
 
-        <!-- B. Token 吞吐率（范围选择器 + 窗口加权平均 + 图） -->
+        <!-- B. 吞吐与延迟（1.7 Iris：双图共享同一时间轴、独立纵轴——上吞吐 / 下延迟；
+             顶部范围选择器统一驱动两图；缺数据不外推：断线/「—」即无采样） -->
         <div class="section">
           <div class="section-header">
-            <span class="sh-title">Token 吞吐率</span>
+            <span class="sh-title">吞吐与延迟 <span class="info-tip-slot" data-tip="两张图共享同一时间轴、独立纵轴：上=吞吐（Prompt/Decode tok/s），下=延迟/首 Token（TTFT/ITL/E2E P50，对数轴，仅 Strata）。范围选择器同时作用于两图。缺数据不外推：断线/「—」即无采样。"></span></span>
             <span class="sh-actions">
               <div class="seg" id="perfThroughputRange" role="group" aria-label="吞吐时间范围"></div>
             </span>
           </div>
           <div class="section-body">
             <div class="perf-window-avg" id="perfWindowAvg"></div>
-            <div class="card chart-box" id="chartTpsBox">
-              <div class="chart" id="chartTps" data-chart="chartTps" style="height:280px"></div>
-              <div class="chart-empty-overlay"></div>
+            <div class="perf-chart-pair">
+              <div class="perf-chart-cell">
+                <div class="card-title">吞吐（tok/s）</div>
+                <div class="card chart-box" id="chartTpsBox">
+                  <div class="chart" id="chartTps" data-chart="chartTps" style="height:280px"></div>
+                  <div class="chart-empty-overlay"></div>
+                </div>
+              </div>
+              <div class="perf-chart-cell">
+                <div class="card-title">延迟 / 首 Token（TTFT · ITL · E2E P50） <span class="info-tip-slot" data-tip="基于 vLLM 延迟 histogram（Prometheus 分桶）按窗口聚合的 P50 时序（对数 Y 轴）。无样本桶断线（不外推）；ITL 为逐请求平均间隙估计值（decode_s / (output-1)），非逐 token 实测。llama.cpp 无 histogram 导出。"></span></div>
+                <div class="card chart-box" id="chartLatTrendBox">
+                  <div class="chart" id="chartLatTrend" data-chart="chartLatTrend" style="height:220px"></div>
+                  <div class="chart-empty-overlay"></div>
+                </div>
+              </div>
             </div>
-            <div class="perf-history-link" id="perfHistoryLink" hidden">
+            <div class="perf-history-link" id="perfHistoryLink" hidden>
               <a class="link" href="#" data-goto="history">查看监控历史 <span class="arr">→</span></a>
             </div>
           </div>
         </div>
 
-        <!-- G2. 延迟分布（TTFT / ITL / E2E 的 P50/P95；1.3.2；histogram 分桶）
-             1.6 步骤三：前置到吞吐区之后——主区先看阶段/吞吐/延迟（任务书）。 -->
-        <div class="section js-strata-only" id="stLatencySection">
-          <div class="section-header">
-            <span class="sh-title">延迟分布 <span class="info-tip-slot" data-tip="基于 vLLM 延迟 histogram（Prometheus 分桶）按窗口聚合的 P50/P95。无样本时显示 --（不是 0ms）。ITL 为逐请求平均间隙估计值（decode_s / (output-1)），非逐 token 实测。"></span></span>
-            <span class="sh-actions">
-              <div class="seg" id="stLatencyRange" role="group" aria-label="延迟统计范围"></div>
-            </span>
-          </div>
+        <!-- B2. 高级分析（1.7 Iris 折叠区：延迟分位数 / 并发趋势 / 长上下文 vs 短窗口基线；
+             缺数据不外推——断线/「—」/空态均表示无数据） -->
+        <details class="section perf-advanced" id="perfAdvanced">
+          <summary class="perf-adv-summary">
+            <span class="sh-title">高级分析</span>
+            <span class="sh-sub">延迟分位数 · 并发趋势 · 长上下文基线</span>
+            <span class="perf-adv-chevron" aria-hidden="true">▸</span>
+          </summary>
           <div class="section-body">
-            <div class="card">
-              <div class="stat-grid strata-latency-grid">
-                <div class="stat">
-                  <div class="stat-label">TTFT P50 <span class="info-tip-slot" data-tip="Time To First Token：首 Token 延迟中位数。"></span></div>
-                  <div class="stat-value mid" id="stLatTtftP50">--</div>
-                  <div class="stat-hint" id="stLatTtftP95"></div>
+            <!-- 延迟分位数（TTFT/ITL/E2E P50/P95；1.3.2 histogram 分桶；仅 Strata） -->
+            <div class="adv-block js-strata-only">
+              <div class="perf-subhead">延迟分位数（TTFT / ITL / E2E）</div>
+              <div class="card">
+                <div class="stat-grid strata-latency-grid">
+                  <div class="stat">
+                    <div class="stat-label">TTFT P50 <span class="info-tip-slot" data-tip="Time To First Token：首 Token 延迟中位数。"></span></div>
+                    <div class="stat-value mid" id="stLatTtftP50">--</div>
+                    <div class="stat-hint" id="stLatTtftP95"></div>
+                  </div>
+                  <div class="stat">
+                    <div class="stat-label">ITL P50（估计） <span class="info-tip-slot" data-tip="Inter-Token Latency：Token 间延迟中位数（逐请求平均间隙估计值，非逐 token 实测）。"></span></div>
+                    <div class="stat-value mid" id="stLatItlP50">--</div>
+                    <div class="stat-hint" id="stLatItlP95"></div>
+                  </div>
+                  <div class="stat">
+                    <div class="stat-label">E2E P50 <span class="info-tip-slot" data-tip="端到端请求延迟（从收到请求到完成）中位数。"></span></div>
+                    <div class="stat-value mid" id="stLatE2eP50">--</div>
+                    <div class="stat-hint" id="stLatE2eP95"></div>
+                  </div>
                 </div>
-                <div class="stat">
-                  <div class="stat-label">ITL P50（估计） <span class="info-tip-slot" data-tip="Inter-Token Latency：Token 间延迟中位数（逐请求平均间隙估计值，非逐 token 实测）。"></span></div>
-                  <div class="stat-value mid" id="stLatItlP50">--</div>
-                  <div class="stat-hint" id="stLatItlP95"></div>
-                </div>
-                <div class="stat">
-                  <div class="stat-label">E2E P50 <span class="info-tip-slot" data-tip="端到端请求延迟（从收到请求到完成）中位数。"></span></div>
-                  <div class="stat-value mid" id="stLatE2eP50">--</div>
-                  <div class="stat-hint" id="stLatE2eP95"></div>
-                </div>
-              </div>
-              <div class="stat-hint" id="stLatSampleHint"></div>
-              <!-- 1.5.0 B3：延迟趋势（TTFT/ITL/E2E P50 时序；对数 Y 轴；无样本桶断线） -->
-              <div class="chart-box" id="chartLatTrendBox" style="margin-top:12px">
-                <div class="chart" id="chartLatTrend" data-chart="chartLatTrend" style="height:220px"></div>
-                <div class="chart-empty-overlay"></div>
+                <div class="stat-hint" id="stLatSampleHint"></div>
               </div>
             </div>
+            <!-- 并发趋势（处理中/等待；与吞吐图同源采样；双后端可用） -->
+            <div class="adv-block">
+              <div class="perf-subhead">并发趋势（处理中 / 等待请求）</div>
+              <div class="card chart-box" id="chartConcBox">
+                <div class="chart" id="chartConc" data-chart="chartConc" style="height:200px"></div>
+                <div class="chart-empty-overlay"></div>
+              </div>
+              <div class="stat-hint">与吞吐图同源采样（同一时间轴）；缺口即无采样，不外推。</div>
+            </div>
+            <!-- 长上下文 vs 短窗口基线（/api/perf/stats context_buckets；仅 Strata 有请求级 prompt 长度聚合） -->
+            <div class="adv-block js-strata-only">
+              <div class="perf-subhead">长上下文 vs 短窗口基线（按 Prompt 长度分桶）</div>
+              <div class="table-wrap mobile-card-table">
+                <table class="table-full adv-bucket-table">
+                  <thead><tr><th class="al">区间</th><th>样本</th><th>Decode 均值</th><th>中位</th><th>P95</th><th>首 Token 均值</th><th>接受率</th><th>缓存读取率</th></tr></thead>
+                  <tbody id="perfAdvBuckets"><tr><td colspan="8">—</td></tr></tbody>
+                </table>
+              </div>
+              <div class="stat-hint" id="perfAdvBucketsHint">加载中…</div>
+            </div>
+            <div class="stat-hint adv-note">缺失数据不外推：图表断线、「—」与空态均表示该窗口无数据，不做插值或推算。</div>
           </div>
-        </div>
+        </details>
 
         <!-- C. 运行时状态（实时；4 项；活跃 Slot 由顶部 KPI 唯一展示，1.6 步骤三去重） -->
         <div class="section">
@@ -1076,7 +1103,7 @@
               </span>
             </div>
             <div class="section-body">
-              <div class="stat-hint" id="perfConfigsHint">「设A / 设B」选择两份档案对比（A=基准，B=对比）；点击行查看详情；「名称 / 备注」可内联编辑。</div>
+              <div class="stat-hint" id="perfConfigsHint">「设A / 设B」选择两份档案对比（A=绿·基准，B=蓝·对比）；点击行查看详情；「名称 / 备注」可内联编辑。</div>
               <!-- 1.6 阶段二：配置管理表格 + 右侧详情面板（替代双列卡片） -->
               <div class="perf-cfg-layout">
                 <div id="perfConfigs" class="perf-config-table"></div>
@@ -1178,11 +1205,13 @@
                 <div class="stat">
                   <div class="stat-label">CPU 利用率</div>
                   <div class="stat-value mid" id="sysCpuUsage">--</div>
+                  <div class="sys-gauge" aria-hidden="true"><i id="sysCpuGauge"></i></div>
                   <div class="stat-sub dim" id="sysCpuUsageSub"></div>
                 </div>
                 <div class="stat">
                   <div class="stat-label">内存使用率</div>
                   <div class="stat-value mid" id="sysMemUsage">--</div>
+                  <div class="sys-gauge" aria-hidden="true"><i id="sysMemGauge"></i></div>
                   <div class="stat-sub dim" id="sysMemDetail"></div>
                 </div>
                 <div class="stat">
@@ -1203,6 +1232,23 @@
                   <div class="stat-value mid" id="sysUptime">--</div>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 1.7 Iris：进程（任务管理器式；按 CPU/内存排序 + 可展开详情行）。
+             后端暂无 /api/system/processes——JS 探测失败时渲染优雅空态，接入后自动展示。 -->
+        <div class="section" id="procSection">
+          <div class="section-header">
+            <span class="sh-title">进程</span>
+            <span class="sh-actions">
+              <span class="sh-sub" id="procHint"></span>
+              <div class="seg" id="procSort" role="group" aria-label="进程排序方式"></div>
+            </span>
+          </div>
+          <div class="section-body">
+            <div class="card proc-list-card">
+              <div class="proc-list" id="procList" aria-live="polite"></div>
             </div>
           </div>
         </div>
@@ -1453,10 +1499,17 @@
           </div>
         </div>
 
-        <!-- 2. GPU 概览（卡片网格；主 4 指标 + VRAM 进度条 + 次要指标，高度一致） -->
+        <!-- 2. 1.7 Iris：设备选择器（单选 chip；选中设备驱动「当前设备」卡与全部图表） -->
+        <div class="gpu-toolbar" id="gpuToolbar">
+          <div class="seg" id="gpuPick" role="group" aria-label="GPU 设备选择"></div>
+          <span class="stat-hint" id="gpuRangeHint"></span>
+        </div>
+
+        <!-- 3. 当前设备（1.7 Iris 单设备聚焦：仅渲染选择器选中设备的卡片；
+             主 4 指标 + VRAM 进度条 + 次要指标 + 高级信息折叠） -->
         <div class="section">
           <div class="section-header">
-            <span class="sh-title">GPU 概览</span>
+            <span class="sh-title">当前设备</span>
           </div>
           <div class="section-body">
             <div class="gpu-grid" id="gpuCards">
@@ -1465,17 +1518,11 @@
           </div>
         </div>
 
-        <!-- 3. GPU 过滤器条（图表区上方单独一行，统一 chip 风格） -->
-        <div class="gpu-toolbar">
-          <div class="seg" id="gpuPick" role="group" aria-label="GPU 过滤"></div>
-          <span class="stat-hint" id="gpuRangeHint"></span>
-        </div>
-
-        <!-- 4. 利用率与显存（全宽图表卡；同一 GPU 同色，实线=利用率 / 虚线=显存占用率） -->
+        <!-- 4. 显存与利用率趋势（1.7 Iris：单设备；实线=利用率 / 虚线=显存占用率） -->
         <div class="section">
           <div class="section-header">
-            <span class="sh-title">利用率与显存</span>
-
+            <span class="sh-title">显存与利用率趋势</span>
+            <span class="sh-actions"><span class="sh-sub" id="gpuSelChartNote"></span></span>
           </div>
           <div class="section-body">
             <div class="card chart-box" id="chartGpuUtilBox">
@@ -1542,14 +1589,43 @@
           </div>
         </div>
 
-        <!-- 8. GPU 进程（只读；WDDM 下 VRAM 可能为「不可用」；无内部滚动，页面外层滚动） -->
+        <!-- 8. 运行模型（1.7 Iris：GPU compute 进程 = 选中设备上正在运行的模型/实例进程；
+             只读；WDDM 下 VRAM 可能为「不可用」；无内部滚动，页面外层滚动） -->
         <div class="section">
           <div class="section-header">
-            <span class="sh-title">GPU 进程</span>
+            <span class="sh-title">运行模型（GPU 进程）</span>
+            <span class="sh-actions"><span class="sh-sub" id="gpuProcHint"></span></span>
           </div>
           <div class="section-body">
             <div class="gpu-proc" id="gpuProc">
               <!-- JS 渲染：desktop 表格（无内部滚动）/ mobile 卡片；>20 进程折叠 + 显示全部 -->
+            </div>
+          </div>
+        </div>
+
+        <!-- 9. 最近请求（1.7 Iris：/api/perf/requests 最近 20 条；服务级数据，不区分 GPU 设备） -->
+        <div class="section">
+          <div class="section-header">
+            <span class="sh-title">最近请求</span>
+            <span class="sh-actions"><span class="sh-sub" id="gpuReqHint">服务级数据（不区分 GPU 设备）</span></span>
+          </div>
+          <div class="section-body">
+            <div class="gpu-proc gpu-req" id="gpuReqWrap">
+              <!-- JS 渲染：desktop 表格 / mobile 卡片（复用 .gpu-proc-table 样式）；空态或错误提示 -->
+            </div>
+          </div>
+        </div>
+
+        <!-- 10. 设备级事件（1.7 Iris：/api/events?category=GPU 最近 20 条；
+             后端事件按采集域（GPU）分类，不按单卡细分——见 hint 说明） -->
+        <div class="section">
+          <div class="section-header">
+            <span class="sh-title">设备级事件</span>
+            <span class="sh-actions"><span class="sh-sub" id="gpuEventsHint">GPU 采集域事件（不按单卡细分）</span></span>
+          </div>
+          <div class="section-body">
+            <div class="gpu-proc gpu-events" id="gpuEventsWrap">
+              <!-- JS 渲染：事件表格（复用 .gpu-proc-table 样式）；空态或错误提示 -->
             </div>
           </div>
         </div>
@@ -1647,7 +1723,85 @@
           </div>
         </div>
 
-        <!-- D. 采集缺口（今日口径 = 概览「今日采集缺口」；范围口径 = 本表随 Range 变化）。
+        <!-- D. 事件列表（v1.7 Iris 重设计：筛选 = 日期（顶部 Range）/分类（含「配置变更」）/级别/
+             来源（提供商）/服务器/模型/关键词；点行展开事件详情（端点/模型/变化旧→新/原始 JSON）；
+             清空需确认。会话/缓存命中类型/端点暂未写入事件详情 -> 维度说明条。
+             desktop 表 / mobile Timeline；Presentation Layer：后端给 display_*（§128-184） -->
+        <div class="section" id="eventsSection">
+          <div class="section-header">
+            <span class="sh-title">事件列表</span>
+            <span class="sh-actions">
+              <span class="sh-sub" id="eventsCountLabel">当前范围 · -- 条已加载</span>
+              <button class="btn subtle small" id="btnClearEvents" type="button" title="删除全部监控事件记录（采集缺口 / 采样 / 统计不受影响）">清空事件</button>
+            </span>
+          </div>
+          <div class="section-body">
+            <div class="ev-filterbar" id="evFilterBar">
+              <div class="gfb-group">
+                <span class="gfb-label">分类</span>
+                <select class="gfb-select" id="evCategoryFilter" aria-label="按分类筛选">
+                  <option value="">全部事件</option>
+                </select>
+              </div>
+              <div class="gfb-group">
+                <span class="gfb-label">级别</span>
+                <select class="gfb-select" id="evSeverityFilter" aria-label="按级别筛选">
+                  <option value="">全部</option>
+                  <option value="warning">警告与错误</option>
+                </select>
+              </div>
+              <div class="gfb-group">
+                <span class="gfb-label">来源</span>
+                <select class="gfb-select" id="evSourceFilter" aria-label="按来源（提供商）筛选" title="提供商 / 来源：llama.cpp / Strata / 系统 / GPU 等">
+                  <option value="">全部来源</option>
+                  <option value="collector">llama.cpp 采集器</option>
+                  <option value="strata">Strata 采集器</option>
+                  <option value="application">TokenMonitor</option>
+                  <option value="system">系统</option>
+                  <option value="gpu">GPU</option>
+                  <option value="database">数据库</option>
+                  <option value="backup">备份</option>
+                  <option value="update">更新</option>
+                </select>
+              </div>
+              <div class="gfb-group">
+                <span class="gfb-label">服务器</span>
+                <select class="gfb-select" id="evServerFilter" aria-label="按服务器筛选" title="仅匹配详情中记录了该服务器地址的事件">
+                  <option value="">全部服务器</option>
+                </select>
+              </div>
+              <div class="gfb-group">
+                <span class="gfb-label">模型</span>
+                <select class="gfb-select" id="evModelFilter" aria-label="按模型筛选" title="仅匹配详情中记录了该模型的事件">
+                  <option value="">全部模型</option>
+                </select>
+              </div>
+              <div class="gfb-group gfb-search">
+                <input type="search" class="gfb-input" id="evSearch" placeholder="搜索事件 / 详情…" aria-label="搜索事件">
+              </div>
+            </div>
+            <p class="caption ev-dim-note">筛选维度：日期（顶部时间范围）/ 分类 / 级别 / 来源（提供商）/ 服务器 / 模型 / 关键词。「会话 / 缓存命中类型 / 端点」暂未作为事件属性记录：端点地址可在事件详情查看，缓存命中类型见性能页请求表，会话可用关键词搜索近似。</p>
+            <div id="eventsEmpty" class="card empty-state" hidden>
+              <div class="empty-title">当前范围暂无事件</div>
+              <div class="empty-desc">尝试放宽时间范围或清除筛选条件。</div>
+            </div>
+            <!-- desktop：table；mobile：<988 显示 timeline（JS 切换） -->
+            <div class="table-wrap table-flat card-like" id="eventsTableWrap">
+              <table class="table-full table-events">
+                <thead><tr>
+                  <th>时间</th><th>事件</th><th>来源</th><th>详情</th>
+                </tr></thead>
+                <tbody id="eventsTbody"></tbody>
+              </table>
+            </div>
+            <ul class="ev-timeline" id="evTimeline" hidden></ul>
+            <div class="load-more-row" id="evMoreRow" hidden>
+              <button class="btn subtle events-more" id="evMoreBtn" type="button">显示更多</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- E. 采集缺口（今日口径 = 概览「今日采集缺口」；范围口径 = 本表随 Range 变化）。
              Filter Bar + 表格/卡片 + 显示更多；inline 展开详情。 -->
         <div class="section" id="gapsSection">
           <div class="section-header">
@@ -1695,48 +1849,6 @@
           </div>
         </div>
 
-        <!-- E. 监控事件（Presentation Layer + Filter/Search；desktop 表 / mobile Timeline） -->
-        <div class="section" id="eventsSection">
-          <div class="section-header">
-            <span class="sh-title">监控事件</span>
-            <span class="sh-actions"><span class="sh-sub" id="eventsCountLabel">当前范围 · -- 条已加载</span></span>
-          </div>
-          <div class="section-body">
-            <div class="ev-filterbar" id="evFilterBar">
-              <div class="gfb-group">
-                <select class="gfb-select" id="evCategoryFilter" aria-label="按分类筛选">
-                  <option value="">全部事件</option>
-                </select>
-              </div>
-              <div class="gfb-group">
-                <select class="gfb-select" id="evSeverityFilter" aria-label="按级别筛选">
-                  <option value="">全部</option>
-                  <option value="warning">警告与错误</option>
-                </select>
-              </div>
-              <div class="gfb-group gfb-search">
-                <input type="search" class="gfb-input" id="evSearch" placeholder="搜索事件 / 详情…" aria-label="搜索事件">
-              </div>
-            </div>
-            <div id="eventsEmpty" class="card empty-state" hidden>
-              <div class="empty-title">当前范围暂无事件</div>
-            </div>
-            <!-- desktop：table；mobile：<988 显示 timeline（JS 切换） -->
-            <div class="table-wrap table-flat card-like" id="eventsTableWrap">
-              <table class="table-full table-events">
-                <thead><tr>
-                  <th>时间</th><th>事件</th><th>来源</th><th>详情</th>
-                </tr></thead>
-                <tbody id="eventsTbody"></tbody>
-              </table>
-            </div>
-            <ul class="ev-timeline" id="evTimeline" hidden></ul>
-            <div class="load-more-row" id="evMoreRow" hidden>
-              <button class="btn subtle events-more" id="evMoreBtn" type="button">显示更多</button>
-            </div>
-          </div>
-        </div>
-
         <!-- F. 数据导出（遵守当前时间范围；UTF-8 BOM） -->
         <div class="section">
           <div class="section-header">
@@ -1767,19 +1879,27 @@
         </div>
 
         <div class="settings-shell">
+        <!-- v1.7 Iris：设置按场景分组（通用/数据源/检测与采样/推理过程/模型/Strata/GPU/关于）。
+             桌面=左侧分组导航+右侧面板；移动（≤760px）=两级页：分组列表 → 分组详情（.settings-mobile-bar 返回）。
+             rail-desc 仅移动端分组列表可见（桌面由 pages.css 隐藏）。 -->
         <div class="settings-rail" role="tablist" aria-label="设置分类">
-          <button class="rail-item" type="button" data-sec="server" aria-current="true">连接</button>
-          <button class="rail-item" type="button" data-sec="collector">采集</button>
-          <button class="rail-item" type="button" data-sec="appearance">外观</button>
-          <button class="rail-item" type="button" data-sec="gpu">显卡</button>
-          <button class="rail-item" type="button" data-sec="system">系统</button>
-          <button class="rail-item" type="button" data-sec="data">数据</button>
-          <button class="rail-item" type="button" data-sec="application">应用</button>
-          <button class="rail-item" type="button" data-sec="updates">更新</button>
+          <button class="rail-item" type="button" data-sec="general" aria-current="true">通用<span class="rail-desc">外观 · 应用 · 存储与备份 · 数据维护</span></button>
+          <button class="rail-item" type="button" data-sec="source">数据源<span class="rail-desc">推理服务器连接</span></button>
+          <button class="rail-item" type="button" data-sec="detect">检测与采样<span class="rail-desc">指标采集 · 系统监控</span></button>
+          <button class="rail-item" type="button" data-sec="inference">推理过程<span class="rail-desc">推理性能分析数据</span></button>
+          <button class="rail-item" type="button" data-sec="model">模型<span class="rail-desc">模型信息（只读）</span></button>
+          <button class="rail-item" type="button" data-sec="strata">Strata<span class="rail-desc">后端与 Strata 专属监控</span></button>
+          <button class="rail-item" type="button" data-sec="gpu">GPU<span class="rail-desc">GPU 监控</span></button>
+          <button class="rail-item" type="button" data-sec="about">关于<span class="rail-desc">版本 · 更新 · 诊断</span></button>
         </div>
         <div class="settings-pane">
+          <!-- 移动端两级页：分组详情顶部的返回条（桌面 display:none；仅 .m-detail 时显示） -->
+          <div class="settings-mobile-bar" id="settingsMobileBar">
+            <button class="btn subtle small" type="button" id="btnSettingsBack">‹ 返回分组</button>
+            <span class="settings-mobile-title" id="settingsMobileTitle"></span>
+          </div>
 
-          <div class="settings-card" id="sec-server" data-sec="server">
+          <div class="settings-card" id="sec-server" data-sec="source">
             <h2>推理服务器</h2>
             <p class="settings-desc">连接推理后端的监控端点（llama.cpp 或 Strata）。TokenMonitor 仅读取监控接口，不代理或修改推理请求。</p>
             <!-- 连接状态（复用 /api/status 既有轮询与用户测试连接结果，不额外高频探测；
@@ -1813,6 +1933,10 @@
               </div>
               <div class="field-error" id="setServerUrlErr" hidden></div>
             </div>
+            <!-- v1.7 Iris：高级连接选项默认折叠（服务地址与测试连接保持可见） -->
+            <details class="adv-group">
+              <summary>高级连接选项</summary>
+              <div class="adv-group-body">
             <div class="setting-row">
               <div class="setting-info"><div class="setting-title">Metrics 路径 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">llama.cpp 的 Prometheus 指标路径（默认 /metrics）；Strata 自动读取 /metrics（JSON）+ /status，此路径留空或 /metrics 均可。</div></div>
               <div class="setting-control">
@@ -1837,6 +1961,8 @@
               </div>
               <div class="field-error" id="setApiKeyErr" hidden></div>
             </div>
+              </div>
+            </details>
             <div class="setting-row">
               <div class="setting-info"><div class="setting-title">测试连接</div><div class="setting-desc">使用当前表单值测试，不保存设置。自动模式会报告识别到的后端。</div></div>
               <div class="setting-control">
@@ -1846,7 +1972,7 @@
             </div>
           </div>
 
-          <div class="settings-card" id="sec-collector" data-sec="collector">
+          <div class="settings-card" id="sec-collector" data-sec="detect">
             <h2>指标采集</h2>
             <p class="settings-desc">采集监控指标的周期与历史保留（Strata 与 llama.cpp 后端共用）。</p>
             <div class="setting-row">
@@ -1869,19 +1995,9 @@
               </div>
               <div class="field-error" id="setLiveRetentionErr" hidden></div>
             </div>
-            <div class="setting-row">
-              <div class="setting-info"><div class="setting-title">性能分析保留 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">性能分析请求明细与配置变更事件的保留天数（每小时快照清理超期记录）。</div></div>
-              <div class="setting-control">
-                <div class="input-suffix">
-                  <input class="input w-s" id="setPerfRetention" type="number" min="1" max="3650" step="1" inputmode="numeric" aria-label="性能分析保留天数">
-                  <span class="suffix">天</span>
-                </div>
-              </div>
-              <div class="field-error" id="setPerfRetentionErr" hidden></div>
-            </div>
           </div>
 
-          <div class="settings-card" id="sec-appearance" data-sec="appearance">
+          <div class="settings-card" id="sec-appearance" data-sec="general">
             <h2>外观</h2>
             <p class="settings-desc">主题、界面刷新与统计页默认范围。</p>
             <div class="setting-row">
@@ -1938,6 +2054,10 @@
                 </div>
                 <div class="field-error" id="setGpuPollErr" hidden></div>
               </div>
+              <!-- v1.7 Iris：高级采样设置折叠（历史写入间隔 / 短期历史保留） -->
+              <details class="adv-group">
+                <summary>高级采样设置</summary>
+                <div class="adv-group-body">
               <div class="setting-row">
                 <div class="setting-info"><div class="setting-title">历史写入间隔 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">将 GPU 实时采样写入短期历史的间隔（采样更频繁，按此周期落库；1.5.0 D2）。</div></div>
                 <div class="setting-control">
@@ -1958,6 +2078,8 @@
                 </div>
                 <div class="field-error" id="setGpuRetentionErr" hidden></div>
               </div>
+                </div>
+              </details>
               <div class="setting-row">
                 <div class="setting-info"><div class="setting-title">监控的 GPU <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">未选择时监控所有已检测到的 GPU。</div></div>
                 <div class="setting-control gpu-device-list" id="gpuDeviceList">
@@ -1976,7 +2098,7 @@
             </div>
           </div>
 
-          <div class="settings-card" id="sec-system" data-sec="system">
+          <div class="settings-card" id="sec-system" data-sec="detect">
             <h2>系统监控</h2>
             <p class="settings-desc">采集本机 CPU / 内存 / 磁盘 / 网络与硬件传感器（只读）。基础指标不依赖高级传感器。</p>
             <!-- 系统监控状态（只读，Runtime State：来自 /api/system/sensors，绝不覆盖 Draft） -->
@@ -2013,6 +2135,10 @@
                 </div>
                 <div class="field-error" id="setSysPollErr" hidden></div>
               </div>
+              <!-- v1.7 Iris：高级采样设置折叠（历史写入间隔 / 短期历史保留） -->
+              <details class="adv-group">
+                <summary>高级采样设置</summary>
+                <div class="adv-group-body">
               <div class="setting-row">
                 <div class="setting-info"><div class="setting-title">历史写入间隔 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">将实时系统采样写入短期历史的间隔（采样更频繁，按此周期落库）。</div></div>
                 <div class="setting-control">
@@ -2033,6 +2159,8 @@
                 </div>
                 <div class="field-error" id="setSysRetentionErr" hidden></div>
               </div>
+                </div>
+              </details>
             </div>
             <div class="setting-row">
               <div class="setting-info"><div class="setting-title">启用高级硬件传感器 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">读取温度 / 功耗 / 风扇等硬件传感器（LibreHardwareMonitor）。</div></div>
@@ -2054,8 +2182,36 @@
             </div>
           </div>
 
+          <!-- ================= v1.7 Iris：场景分组新增卡（推理过程 / 模型 / Strata） ================= -->
+          <div class="settings-card" id="sec-inference" data-sec="inference">
+            <h2>推理过程</h2>
+            <p class="settings-desc">推理过程指标（吞吐 / TTFT / ITL / E2E 延迟 / Slot 与阶段状态）按「检测与采样 → 指标采集」的采样间隔采集，展示于「推理性能」页；此处仅保留推理性能分析数据的存储设置。</p>
+            <div class="setting-row">
+              <div class="setting-info"><div class="setting-title">性能分析保留 <span class="eff-badge eff-badge-hot" title="保存后立即生效，无需重启">即时生效</span></div><div class="setting-desc">性能分析请求明细与配置变更事件的保留天数（每小时快照清理超期记录）。</div></div>
+              <div class="setting-control">
+                <div class="input-suffix">
+                  <input class="input w-s" id="setPerfRetention" type="number" min="1" max="3650" step="1" inputmode="numeric" aria-label="性能分析保留天数">
+                  <span class="suffix">天</span>
+                </div>
+              </div>
+              <div class="field-error" id="setPerfRetentionErr" hidden></div>
+            </div>
+          </div>
+
+          <div class="settings-card" id="sec-model" data-sec="model">
+            <h2>模型</h2>
+            <p class="settings-desc">模型信息（别名 / 文件大小 / 量化 / 训练上下文 / 并行 Slot / 模型文件）来自推理服务的只读接口（/props · /v1/models · /slots），展示于「推理性能」页「模型与运行环境」段；Router 模式同样只读监控第一个已加载实例。</p>
+            <p class="settings-desc">TokenMonitor 不加载、不卸载、不修改模型——此分类暂无本地设置项，后续版本的模型相关设置将出现在此卡。</p>
+          </div>
+
+          <div class="settings-card" id="sec-strata" data-sec="strata">
+            <h2>Strata</h2>
+            <p class="settings-desc">推理后端在「数据源 → 推理服务器」中选择（自动识别 / llama.cpp / Strata）。当后端为 Strata（或自动识别为 Strata）时，额外采集：会话缓存与 Draft 接受率、最近请求、后端硬件（PCIe 趋势）与引擎运行详情——展示于「推理性能」页的 Strata 专属段。</p>
+            <p class="settings-desc">Strata 专属参数（缓存 / Draft / 遥测开关）由 Strata 服务端配置驱动，TokenMonitor 只读展示；后续版本的 Strata 设置项将出现在此卡。</p>
+          </div>
+
           <!-- 数据：存储 + 备份 + 数据维护（一个逻辑 Group 一个 Surface） -->
-          <div class="settings-card" id="sec-storage" data-sec="data">
+          <div class="settings-card" id="sec-storage" data-sec="general">
             <h2>存储</h2>
             <p class="settings-desc">数据库文件位置与存储选项。</p>
             <div class="setting-row">
@@ -2084,7 +2240,7 @@
             </details>
           </div>
 
-          <div class="settings-card" id="sec-backup" data-sec="data">
+          <div class="settings-card" id="sec-backup" data-sec="general">
             <h2>备份</h2>
             <p class="settings-desc">定期创建一致性数据库备份，备份文件保存在本机备份目录。</p>
             <div class="setting-row">
@@ -2121,7 +2277,7 @@
             </div>
           </div>
 
-          <div class="settings-card" id="sec-data" data-sec="data">
+          <div class="settings-card" id="sec-data" data-sec="general">
             <h2>数据维护</h2>
             <p class="settings-desc">查看数据库状态、立即备份与一致性检查。</p>
             <div id="dataInfo" class="kv-list" style="margin-bottom:var(--spacing-md)"></div>
@@ -2134,7 +2290,7 @@
             <div class="backup-list" id="backupList"></div>
           </div>
 
-          <div class="settings-card" id="sec-application" data-sec="application">
+          <div class="settings-card" id="sec-application" data-sec="general">
             <h2>应用</h2>
             <p class="settings-desc">启动与后台、Web 访问、日志与快捷位置。</p>
             <div id="appInfo" class="kv-list" style="margin-bottom:var(--spacing-md)"></div>
@@ -2179,7 +2335,10 @@
               <div class="field-error" id="setWebPortErr" hidden></div>
             </div>
 
-            <h3 class="group-title">日志</h3>
+            <!-- v1.7 Iris：高级日志设置折叠（级别 / 文件上限 / 轮转数量） -->
+            <details class="adv-group">
+              <summary>高级日志设置</summary>
+              <div class="adv-group-body">
             <div class="setting-row">
               <div class="setting-info"><div class="setting-title">日志级别 <span class="eff-badge" title="更改后需要重启 TokenMonitor 生效">需重启</span></div><div class="setting-desc">DEBUG 仅用于问题诊断，可能生成更多日志。</div></div>
               <div class="setting-control">
@@ -2208,6 +2367,8 @@
               </div>
               <div class="field-error" id="setLogBackupCountErr" hidden></div>
             </div>
+              </div>
+            </details>
 
             <h3 class="group-title">快捷位置</h3>
             <div class="setting-row">
@@ -2226,7 +2387,7 @@
             </div>
           </div>
 
-          <div class="settings-card" id="sec-updates" data-sec="updates">
+          <div class="settings-card" id="sec-updates" data-sec="about">
             <h2>软件更新</h2>
             <p class="settings-desc">通过 GitHub Releases 检查和安装更新。更新安装始终由你明确触发（不会自动安装）。</p>
             <div class="kv-list" style="margin-bottom:var(--spacing-md)">
@@ -2242,6 +2403,10 @@
                 <label class="switch"><input type="checkbox" id="setUpdatesEnabled" aria-label="自动检查更新"><span class="track"></span></label>
               </div>
             </div>
+            <!-- v1.7 Iris：高级更新选项折叠（检查间隔 / 自动下载） -->
+            <details class="adv-group">
+              <summary>高级更新选项</summary>
+              <div class="adv-group-body">
             <div class="setting-row">
               <div class="setting-info"><div class="setting-title">检查间隔</div></div>
               <div class="setting-control">
@@ -2258,6 +2423,8 @@
                 <label class="switch"><input type="checkbox" id="setUpdateAutoDownload" aria-label="自动下载"><span class="track"></span></label>
               </div>
             </div>
+              </div>
+            </details>
             <div class="btn-row" style="margin-top:var(--spacing-md)">
               <button class="btn primary" id="btnUpdateCheck">检查更新</button>
               <button class="btn" id="btnUpdateDownload" disabled>下载更新</button>
@@ -2280,8 +2447,23 @@
             </div>
           </div>
 
+          <!-- v1.7 Iris：「关于」分组新增——版本与诊断（与「关于」页同源：/api/version + /api/update/status） -->
+          <div class="settings-card" id="sec-aboutinfo" data-sec="about">
+            <h2>版本与诊断</h2>
+            <p class="settings-desc">与「关于」页同源；完整关于页还包含平台、许可证与数据目录操作。</p>
+            <div class="kv-list" style="margin-bottom:var(--spacing-md)">
+              <span class="k">当前版本</span><span class="v" id="setAboutVersion">--</span>
+              <span class="k">数据库 Schema</span><span class="v" id="setAboutSchema">--</span>
+              <span class="k">数据目录</span><span class="v" id="setAboutDataDir">--</span>
+            </div>
+            <div class="btn-row">
+              <button class="btn" id="btnAboutCopyDiag2" type="button">复制诊断信息</button>
+              <span class="inline-result" id="aboutCopyResult2"></span>
+            </div>
+          </div>
+
           <!-- 危险区（数据分类最底部，与常规设置视觉分离；仅红边框/标题/按钮） -->
-          <div class="settings-card danger-zone" id="sec-danger" data-sec="data">
+          <div class="settings-card danger-zone" id="sec-danger" data-sec="general">
             <h2>危险操作</h2>
             <p class="settings-desc">以下操作不可撤销，确认后立即生效。</p>
             <div class="setting-row">
@@ -2392,15 +2574,46 @@
               <details class="about-details">
                 <summary>工作方式与隐私</summary>
                 <ul class="about-privacy">
+                  <li>数据流：推理服务器（llama.cpp / Strata）→ 本机采集器 → 本机 SQLite → 本地 API → 界面，全链路不出本机。</li>
                   <li>TokenMonitor 通过 HTTP GET 读取 llama.cpp / Strata 监控接口（启动时自动识别后端），不代理或修改推理请求。</li>
                   <li>监控数据保存在本机。</li>
                   <li>TokenMonitor 不保存 Prompt 正文。</li>
                   <li>只有检查软件更新时，才会访问配置的 GitHub Releases。</li>
                 </ul>
               </details>
+              <!-- v1.7 Iris：设计语言说明（与 tokens.css 头注释同源：第五版方案 / Win11 式外壳 / 四原则） -->
+              <details class="about-details">
+                <summary>Iris 设计说明</summary>
+                <p class="about-iris-intro">本版本（v1.7）采用「Iris（鸢尾）」设计语言——第五版视觉方案：外壳参照 Windows 11 系统应用风格（左侧导航 + 右内容区），内容区使用蓝色品牌主色、冷灰背景白卡片、细线边框、克制阴影与等宽数字；所有视觉元素走同一套设计令牌（design tokens），深浅主题只切换颜色映射。</p>
+                <ul class="about-privacy">
+                  <li>令牌为唯一来源：组件样式只引用变量、不写死颜色值，新页面与新组件复用同一套令牌。</li>
+                  <li>动作只出现在页头与分区头右侧，保持内容区干净。</li>
+                  <li>所有卡片同构：标题区 / 内容区 / 可选底部说明区。</li>
+                  <li>页面按「页头 → 分区 → 卡片」组织，次要信息收纳进详情或抽屉。</li>
+                </ul>
+              </details>
+              <!-- v1.7 Iris：开源依赖（与发行包根目录 THIRD_PARTY_NOTICES.txt 口径一致） -->
+              <details class="about-details">
+                <summary>开源依赖</summary>
+                <ul class="dep-list">
+                  <li><span class="dep-name">FastAPI</span> 0.141.1 · MIT — Web 框架与本地 API</li>
+                  <li><span class="dep-name">Uvicorn</span> 0.53.0 · BSD-3-Clause — ASGI 服务器</li>
+                  <li><span class="dep-name">Starlette</span> 1.6.0 · BSD-3-Clause — FastAPI 底层 ASGI 工具集</li>
+                  <li><span class="dep-name">httpx</span> 0.28.1 · BSD-3-Clause — 监控接口 HTTP 客户端</li>
+                  <li><span class="dep-name">psutil</span> 7.2.2 · BSD-3-Clause — 系统与进程指标</li>
+                  <li><span class="dep-name">pydantic</span> 2.13.5 · MIT — 配置与数据校验</li>
+                  <li><span class="dep-name">pywebview</span> 6.2.1 · BSD-3-Clause — 桌面窗口（HTML 应用宿主）</li>
+                  <li><span class="dep-name">pystray</span> 0.19.5 · LGPL-3.0 — 系统托盘（动态链接使用，不影响主程序许可）</li>
+                  <li><span class="dep-name">Pillow</span> 12.3.0 · Pillow License — 托盘图标渲染</li>
+                  <li><span class="dep-name">cryptography</span> 50.0.1 · Apache-2.0 / BSD-3-Clause — 更新包校验</li>
+                  <li><span class="dep-name">Apache ECharts</span> · Apache-2.0 — 图表（前端内置，无其他前端框架依赖）</li>
+                  <li><span class="dep-name">LibreHardwareMonitorLib</span> 0.9.2 · BSD-3-Clause — 硬件传感器桥（自研 C# 只读桥，.NET Framework 4.8）</li>
+                </ul>
+                <p class="about-dep-note">完整许可文本见发行包 / 仓库根目录的 THIRD_PARTY_NOTICES.txt；开发构建另使用 PyInstaller（GPLv2-or-later，不进入运行时）。</p>
+              </details>
               <details class="about-details">
                 <summary>许可</summary>
-                <p class="about-license">TokenMonitor 以 MIT 许可发布：可免费使用、修改与分发，须保留版权与许可声明。完整条文见仓库 <a href="https://github.com/mixiaobu/llamamonitor/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">LICENSE</a> 文件。</p>
+                <p class="about-license">TokenMonitor 由 <a href="https://github.com/mixiaobu" target="_blank" rel="noopener noreferrer">mixiaobu</a> 开发维护，以 MIT 许可发布：可免费使用、修改与分发，须保留版权与许可声明。完整条文见仓库 <a href="https://github.com/mixiaobu/llamamonitor/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">LICENSE</a> 文件。</p>
               </details>
             </div>
           </div>

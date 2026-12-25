@@ -286,31 +286,77 @@
     color: var(--text-secondary);
   }
 
-  /* ---------- Settings：单行横向 category tabs（禁多行 wrap） ---------- */
+  /* ---------- Settings：v1.7 Iris 两级页（分组列表 → 分组详情） ----------
+     一级（#page-settings.m-list）：rail = 分组列表（卡片式行 + 副标题 + chevron），
+     pane 隐藏；二级（#page-settings.m-detail）：rail 隐藏，pane 显示分组详情，
+     顶部 .settings-mobile-bar 提供「返回分组」。.m-list/.m-detail 由 settings.js
+     按本文件同一断点（matchMedia）切换，桌面/平板不受影响。 */
   .settings-shell { display: block; }
-  .settings-rail {
-    position: sticky;
-    top: 0;
-    z-index: var(--z-sticky);
+  #page-settings.m-list .settings-pane { display: none; }
+  #page-settings.m-detail .settings-rail { display: none; }
+  /* 一级：分组列表（替代旧横向 tabs） */
+  #page-settings.m-list .settings-rail {
+    position: static;
     display: flex;
-    flex-direction: row;
-    flex-wrap: nowrap;       /* 禁多行（规格 47） */
-    overflow-x: auto;
-    gap: 2px;
-    background: var(--bg-base);
-    padding: var(--spacing-xs) 0 var(--spacing-sm);
-    margin: 0 calc(-1 * var(--page-pad));
-    padding-left: var(--page-pad);
-    padding-right: var(--page-pad);
-    scrollbar-width: none;   /* 横滚 tabs 不出滚动条，手势滚动可用 */
+    flex-direction: column;
+    gap: var(--spacing-sm);
+    background: none;
+    padding: 0;
+    margin: 0;
+    overflow: visible;
   }
-  .settings-rail::-webkit-scrollbar { display: none; }
-  .settings-rail .rail-item {
-    flex: none;
-    width: auto;            /* 横向 tab：取消纵向 rail 的 width:100% */
-    min-height: 44px;        /* Round-7 §22：Touch Target >=44px */
-    padding: var(--spacing-sm) var(--spacing-md);
-    min-width: var(--touch-target);
+  #page-settings.m-list .settings-rail .rail-item {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    width: 100%;
+    min-height: 56px;        /* Touch Target >=44，列表行放宽至 56 */
+    padding: var(--spacing-md) calc(var(--spacing-lg) + 16px) var(--spacing-md) var(--spacing-lg);
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-card);
+    text-align: left;
+    white-space: normal;     /* 副标题允许换行（桌面 rail 的 nowrap 不适用） */
+    overflow: visible;
+  }
+  #page-settings.m-list .settings-rail .rail-item::after {
+    content: "›";
+    position: absolute;
+    right: var(--spacing-lg);
+    top: 50%;
+    transform: translateY(-52%);
+    font-size: var(--font-size-title);
+    line-height: 1;
+    color: var(--text-muted);
+  }
+  #page-settings.m-list .settings-rail .rail-item[aria-current="true"] {
+    background: var(--bg-subtle-active);
+  }
+  #page-settings.m-list .settings-rail .rail-desc {
+    display: block;          /* 桌面默认隐藏（pages.css），此处显示分组副标题 */
+    font-size: var(--font-size-caption);
+    color: var(--text-secondary);
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+  /* 二级：分组详情顶部返回条（基础 display:none 在 pages.css） */
+  #page-settings.m-detail .settings-mobile-bar { display: flex; }
+  #page-settings.m-detail .settings-mobile-bar .btn {
+    min-height: 40px;
+    padding-left: var(--spacing-md);
+    padding-right: var(--spacing-md);
+  }
+  .settings-mobile-title {
+    font-size: var(--font-size-subtitle);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text-primary);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .settings-pane { margin-top: var(--spacing-sm); }
 

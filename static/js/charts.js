@@ -903,6 +903,106 @@
     }, true);
   }
 
+  /* 1.7 Iris：并发趋势（处理中 / 等待请求）——与吞吐图同源采样
+     （/api/throughput samples 的 requests_processing / requests_deferred），
+     单 Y 轴（整数请求数）。缺数据不外推：gap 断点插 null + connectNulls=false；
+     孤立点散点叠加与 renderDualTpsChart 同规则（1.6 阶段一·修复4）。 */
+  function renderConcurrencyChart(containerId, id, samples, opts) {
+    var c = chart(id);
+    if (!c) return;
+    opts = opts || {};
+    var p = pal(), col = colors();
+    var pts = samples || [];
+    var actPts = pts.filter(function (s) {
+      return s.requests_processing != null || s.requests_deferred != null;
+    });
+    if (actPts.length === 0) {
+      setEmpty(containerId, true, "暂无并发采样", "");
+      return;
+    }
+    setEmpty(containerId, false);
+    var breaks = _gapBreaks(pts, opts.pollIntervalSec, opts.gaps, opts.downsampled);
+    function seriesData(field) {
+      var data = [];
+      for (var i = 0; i < pts.length; i++) {
+        var ts = Math.round(pts[i].timestamp * 1000);
+        if (breaks[i]) data.push([ts, null]);
+        data.push([ts, pts[i][field] == null ? null : Number(pts[i][field])]);
+      }
+      return data;
+    }
+    function mkSeries(name, field, color) {
+      var data = seriesData(field);
+      // 与 renderDualTpsChart 同规则：稀疏点才显示 symbol
+      var fvals = data.filter(function (d) { return d[1] != null; }).length;
+      return {
+        name: name, type: "line",
+        symbol: "circle", symbolSize: 5,
+        showSymbol: fvals <= 7,
+        emphasis: { focus: "series" },
+        lineStyle: { width: 2, color: color },
+        itemStyle: { color: color },
+        connectNulls: false,
+        data: data,
+      };
+    }
+    function mkScatter(name, field, color) {
+      var iso = _isolatedPoints(seriesData(field));
+      if (!iso.length) return null;
+      return {
+        name: name, type: "scatter",
+        symbol: "circle", symbolSize: 7,
+        itemStyle: { color: color },
+        z: 5,
+        data: iso,
+      };
+    }
+    var tsIndex = {};
+    pts.forEach(function (s) { tsIndex[s.timestamp] = s; });
+    function dot(color) {
+      return "<span style='display:inline-block;width:8px;height:8px;border-radius:50%;background:" +
+        color + ";margin-right:6px'></span>";
+    }
+    function row(marker, name, val) {
+      return "<div style='display:flex;justify-content:space-between;gap:16px'>" +
+        "<span>" + marker + name + "</span><span style='font-variant-numeric:tabular-nums'>" +
+        (val == null ? "--" : F.formatInt(val)) + "</span></div>";
+    }
+    function concTooltip(params) {
+      if (!params || !params.length) return "";
+      var ts0 = Math.round(((params[0] && params[0].value) ? params[0].value[0] : 0) / 1000);
+      var src = tsIndex[ts0] || {};
+      var lines = "<div style='font-weight:600;margin-bottom:4px'>" + F.formatHM(ts0) + "</div>";
+      lines += row(dot(col.tpsPrompt), "处理中请求", src.requests_processing);
+      lines += row(dot(col.power), "等待请求", src.requests_deferred);
+      return lines;
+    }
+    c.setOption({
+      animation: false,
+      tooltip: Object.assign(baseTooltip(), { trigger: "axis", formatter: concTooltip }),
+      legend: mobileLegend(p, ["处理中请求", "等待请求"]),
+      grid: { left: 8, right: 8, top: 30, bottom: 4, containLabel: true },
+      xAxis: _gpuTimeAxis(p, id, pts),
+      yAxis: {
+        type: "value", name: "请求数",
+        nameTextStyle: { color: p.axis, fontSize: 10, align: "left" },
+        min: 0,
+        // 整数轴：~15% headroom 且至少留 2 的刻度空间（与 dualY 同规则）
+        max: function (v) { return v && v.max ? Math.max(2, Math.ceil(v.max * 1.15)) : undefined; },
+        minInterval: 1,
+        axisLabel: baseAxisLabel(p, { formatter: function (v) { return F.formatInt(v); } }),
+        splitLine: { lineStyle: { color: p.split } },
+      },
+      series: [
+        mkSeries("处理中请求", "requests_processing", col.tpsPrompt),
+        mkSeries("等待请求", "requests_deferred", col.power),
+      ].concat([
+        mkScatter("处理中请求", "requests_processing", col.tpsPrompt),
+        mkScatter("等待请求", "requests_deferred", col.power),
+      ].filter(Boolean)),
+    }, true);
+  }
+
   /* ================================================================
   1.3.2 图表：PCIe 吞吐趋势（Strata 主机；RX/TX MB/s，15s 采样落库）
   points: /api/strata/hardware-trend 的 {timestamp, pcie_rx_mb, pcie_tx_mb, ...}
@@ -1902,6 +2002,8 @@
     setEmpty: setEmpty,
     renderTpsChart: renderTpsChart,
     renderDualTpsChart: renderDualTpsChart,
+    // 1.7 Iris：并发趋势（性能页高级区；处理中/等待请求）
+    renderConcurrencyChart: renderConcurrencyChart,
     renderMtpChart: renderMtpChart,
     renderMtpPosChart: renderMtpPosChart,
     renderEnergyTrendChart: renderEnergyTrendChart,

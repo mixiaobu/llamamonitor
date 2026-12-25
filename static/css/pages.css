@@ -682,6 +682,58 @@ tr[data-cfg-row].cfg-selected td { background: var(--accent-subtle); }
   border-color: var(--accent);
   color: var(--accent);
 }
+/* 1.7 Iris：A=绿（基准）/ B=蓝（对比）语义着色 —— 未选中 = 彩色文字 + 淡彩描边；
+   选中 = 同色 subtle 底 + 实色描边（--success/--info，覆盖上方 .perf-ab-on 的 --accent） */
+.perf-ab.perf-ab-a {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 45%, transparent);
+}
+.perf-ab.perf-ab-b {
+  color: var(--info);
+  border-color: color-mix(in srgb, var(--info) 45%, transparent);
+}
+.perf-ab.perf-ab-a.perf-ab-on {
+  background: var(--success-subtle);
+  border-color: var(--success);
+  color: var(--success);
+}
+.perf-ab.perf-ab-b.perf-ab-on {
+  background: var(--info-subtle);
+  border-color: var(--info);
+  color: var(--info);
+}
+/* 对比首行 A/B 标签 + 对比表 A/B 列头（与按钮同色语义） */
+.cmp-ab-tag {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-control);
+  font-weight: 600;
+  font-size: var(--font-size-caption);
+  text-align: center;
+}
+.cmp-a-tag {
+  background: var(--success-subtle);
+  color: var(--success);
+  border: 1px solid color-mix(in srgb, var(--success) 45%, transparent);
+}
+.cmp-b-tag {
+  background: var(--info-subtle);
+  color: var(--info);
+  border: 1px solid color-mix(in srgb, var(--info) 45%, transparent);
+}
+.cmp-vs { color: var(--text-muted); font-weight: 400; }
+th.cmp-col-a { color: var(--success); }
+th.cmp-col-b { color: var(--info); }
+/* 对比表分组行（基础/速度/延迟/缓存命中/推测解码/KV 容量） */
+.cmp-group-row td {
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-weight: 600;
+  font-size: var(--font-size-caption);
+  padding-top: var(--spacing-sm);
+  padding-bottom: var(--spacing-xs);
+}
 .perf-cfg-detail {
   border: 1px solid var(--border-default);
   border-radius: var(--radius-card);
@@ -1382,6 +1434,40 @@ tr[data-cfg-row].cfg-selected td { background: var(--accent-subtle); }
   min-width: 0;
 }
 .settings-pane .settings-card[hidden] { display: none; }
+/* ---------- v1.7 Iris：设置场景分组（通用/数据源/检测与采样/推理过程/模型/Strata/GPU/关于） ---------- */
+/* rail-desc（分组副标题）仅移动端分组列表显示（mobile.css 两级页），桌面/平板隐藏 */
+.settings-rail .rail-desc { display: none; }
+/* 组内卡片显示顺序（flex order）：同一时刻只有一组的卡片可见，全局序数互不干扰。
+   通用：外观→应用→存储→备份→数据维护→危险操作；检测与采样：指标采集→系统监控；
+   关于：软件更新→版本与诊断。其余分组各一张卡。 */
+.settings-pane .settings-card[data-sec="source"] { order: 10; }
+.settings-pane .settings-card[data-sec="detect"][id="sec-collector"] { order: 20; }
+.settings-pane .settings-card[data-sec="detect"][id="sec-system"] { order: 21; }
+.settings-pane .settings-card[data-sec="general"][id="sec-appearance"] { order: 30; }
+.settings-pane .settings-card[data-sec="general"][id="sec-application"] { order: 31; }
+.settings-pane .settings-card[data-sec="general"][id="sec-storage"] { order: 32; }
+.settings-pane .settings-card[data-sec="general"][id="sec-backup"] { order: 33; }
+.settings-pane .settings-card[data-sec="general"][id="sec-data"] { order: 34; }
+.settings-pane .settings-card[data-sec="general"][id="sec-danger"] { order: 39; }
+.settings-pane .settings-card[data-sec="inference"] { order: 40; }
+.settings-pane .settings-card[data-sec="model"] { order: 41; }
+.settings-pane .settings-card[data-sec="strata"] { order: 42; }
+.settings-pane .settings-card[data-sec="gpu"] { order: 43; }
+.settings-pane .settings-card[data-sec="about"][id="sec-updates"] { order: 50; }
+.settings-pane .settings-card[data-sec="about"][id="sec-aboutinfo"] { order: 51; }
+/* 移动端两级页的「返回分组」条：桌面隐藏，≤760px 且处于分组详情（.m-detail）时
+   由 mobile.css 显示（JS 依据同一断点切换 .m-list/.m-detail） */
+.settings-mobile-bar {
+  display: none;
+  align-items: center;
+  gap: var(--spacing-md);
+}
+/* 保存成功反馈（saveSettings 成功时加 .btn-saved，2.5s 后移除） */
+#btnSaveSettings.btn-saved {
+  background: var(--success-subtle);
+  color: var(--success);
+  border-color: var(--success);
+}
 /* §17-§21：Compact（内容 < ~720px）：分类切为顶部横向 Tabs（单行不换行、可横滚、
    当前项可见），不再 8 项纵向占高 / 多行 wrap。
    实测 rail 模式下内容 ≈ 视口宽 − 310（rail168 + gap24 + 页面/容器边距），
@@ -1963,6 +2049,11 @@ details.core-heat[open] summary::before { content: "▾ "; }
   margin-top: var(--spacing-sm);
   flex-wrap: wrap;
 }
+/* 1.7 Iris：最近请求 / 设备级事件——包装器双类 gpu-proc gpu-req / gpu-proc gpu-events，
+   完整复用上面的桌面表格 + mobile.css 的 mobile 卡片行样式；此处仅修正：
+   两表末列是文本列（结束原因 / 来源），表头保持左对齐（默认末列表头右对齐）。 */
+.gpu-req .gpu-proc-table thead th:last-child,
+.gpu-events .gpu-proc-table thead th:last-child { text-align: left; }
 
 /* Settings 页：系统监控传感器只读列表（复用 .sensor-row） */
 #sysMonSensorList {
@@ -2356,6 +2447,106 @@ details.core-heat[open] summary::before { content: "▾ "; }
   color: var(--text-muted);
 }
 
+/* ---- 1.7 Iris：系统页概览迷你仪表条（CPU/内存 % 下方的细进度条） ----
+ * <i> 宽度由 system.js _gauge() 驱动（warn ≥85% / crit ≥95% 变色）。 */
+.sys-gauge {
+  margin-top: 6px;
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text-disabled) 25%, transparent);
+  overflow: hidden;
+}
+.sys-gauge > i {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: 2px;
+  background: var(--accent);
+  transition: width .3s ease;
+}
+.sys-gauge > i.warn { background: var(--warning); }
+.sys-gauge > i.crit { background: var(--error); }
+
+/* ---- 1.7 Iris：系统页进程列表（任务管理器式） ----
+ * 表格语义与 .gpu-proc-table 一致（无内部滚动，页面外层滚动；td ellipsis）。
+ * 可展开详情行沿用 .slot-detail-row / .slot-detail-grid 模式（sd-k/sd-v 版式）。
+ * 缺失值 .na → 弱化色（F.NA = "--"）。mobile 卡片化见下方 Round-3 响应式块。 */
+.proc-list-card { padding: 0; overflow: hidden; }
+.proc-list { min-width: 0; }
+.proc-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: var(--font-size-caption);
+}
+.proc-table thead th {
+  text-align: left;
+  color: var(--text-secondary);
+  font-weight: var(--font-weight-semibold);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+.proc-table thead th.num { text-align: right; }
+.proc-table tbody td {
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  max-width: 0;  /* 让 ellipsis 生效（与 .gpu-proc-table 同机制） */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.proc-table tbody td:first-child { max-width: 340px; }
+.proc-table tbody td.tnum,
+.proc-table tbody td.num { text-align: right; white-space: nowrap; }
+.proc-table tbody td.na { color: var(--text-disabled); }
+.proc-name { min-width: 0; }
+.proc-exp {
+  font: inherit;
+  border: none;
+  background: none;
+  cursor: pointer;
+  color: var(--text-secondary);
+  padding: 0 4px 0 0;
+  line-height: 1;
+}
+.proc-exp:hover { color: var(--accent); }
+.proc-detail-row td {
+  background: color-mix(in srgb, var(--bg-elevated) 40%, transparent);
+  padding: 10px 14px;
+  white-space: normal;
+  max-width: none;   /* 覆盖 td 的 ellipsis 收缩技巧 */
+  overflow: visible;
+}
+.proc-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 4px 18px;
+}
+.proc-detail-grid .sd-k {
+  color: var(--text-secondary);
+  font-size: var(--font-size-caption);
+  display: inline-block;
+  min-width: 84px;
+}
+.proc-detail-grid .sd-v {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.proc-detail-grid .sd-v.na { color: var(--text-disabled); }
+.proc-detail-cmd {
+  margin-top: var(--spacing-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+.proc-detail-children {
+  margin-top: var(--spacing-xs);
+  font-size: var(--font-size-caption);
+  color: var(--text-secondary);
+}
+
 /* ============================================================
    Round-3 系统页 响应式
    ============================================================ */
@@ -2373,12 +2564,60 @@ details.core-heat[open] summary::before { content: "▾ "; }
   .kv-grid { grid-template-columns: 1fr; }
   .sh-actions .select { max-width: 150px; }
   .core-heat-grid { grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); }
+  /* 1.7 Iris：进程表 mobile 转 Process Cards（与 mobile.css 的 .gpu-proc 卡同模式：
+     行 = 2 列 definition grid；卡头 = 进程名 + 展开按钮；隐藏第 5 列「详情」按钮，
+     展开统一走卡头箭头；td::before 显示 data-label 字段名）。 */
+  .proc-table { width: 100%; }
+  .proc-table thead { display: none; }
+  .proc-table tbody tr.proc-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-card);
+    margin: 0 0 var(--spacing-md);
+    padding: 0;
+    break-inside: avoid;
+  }
+  .proc-table tbody tr.proc-row:last-child { margin-bottom: 0; }
+  .proc-table tbody tr.proc-row > td:first-child {
+    display: block;
+    grid-column: 1 / -1;
+    max-width: 100%;
+    font-weight: var(--font-weight-semibold);
+    font-size: var(--font-size-body);
+    color: var(--text-primary);
+    padding: var(--spacing-sm) var(--spacing-md);
+    border-bottom: 1px solid var(--border-subtle);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .proc-table tbody tr.proc-row > td:nth-child(5) { display: none; }
+  .proc-table tbody tr.proc-row > td:not(:first-child):not(:nth-child(5)) {
+    max-width: none;
+    overflow: visible;
+    padding: var(--spacing-xs) var(--spacing-md);
+    white-space: normal;
+    font-size: var(--font-size-body);
+    border: none;
+  }
+  .proc-table tbody tr.proc-row > td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--text-secondary);
+    font-size: var(--font-size-caption);
+    margin-bottom: 1px;
+  }
+  .proc-table tbody tr.proc-row > td:first-child::before { content: ""; display: none; }
 }
 
 /* ============================================================
    Round-5 History 页（监控历史）
    A. Page Header+Range → B. 监测完整性 → C. 完整性趋势 →
-   D. 采集缺口 → E. 监控事件 → F. 数据导出。
+   D. 事件列表 → E. 采集缺口 → F. 数据导出。
+   （v1.7 Iris：事件列表提前为 D 并扩充筛选/详情/清空；采集缺口后移为 E）
    ============================================================ */
 /* B. 监测完整性 Summary（6 项；desktop 6 列 / 988 3×2 / mobile 2 列，§31-33） */
 .integrity-grid {
@@ -2421,7 +2660,7 @@ details.core-heat[open] summary::before { content: "▾ "; }
 .history-trend-box .chart { height: 280px; }
 @media (max-width: 760px), (orientation: landscape) and (max-height: 480px) { .history-trend-box .chart { height: 240px; } }
 
-/* D. 采集缺口 Filter Bar（§90-91） */
+/* D/E. Filter Bar（采集缺口 + 事件列表共用，§90-91） */
 .gap-filterbar, .ev-filterbar {
   display: flex;
   flex-wrap: wrap;
@@ -2465,7 +2704,7 @@ details.core-heat[open] summary::before { content: "▾ "; }
 /* 显示更多（§114-119：无固定高度内部滚动，仅页面外层滚动） */
 .load-more-row { text-align: center; margin-top: var(--spacing-md); }
 
-/* E. 监控事件（desktop 表 + mobile Timeline） */
+/* D. 事件列表（desktop 表 + mobile Timeline；v1.7 Iris 详情展开/维度说明/清空按钮） */
 .ev-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ev-sev { display: inline-flex; vertical-align: middle; margin-right: 6px; width: 15px; height: 15px; }
 .ev-sev svg { width: 100%; height: 100%; }
@@ -2477,6 +2716,26 @@ details.core-heat[open] summary::before { content: "▾ "; }
 .ev-row:hover td { background: color-mix(in srgb, var(--text-secondary) 6%, transparent); }
 .ev-detail-row td { background: color-mix(in srgb, var(--text-secondary) 4%, transparent); }
 .ev-detail { color: var(--text-secondary); }
+/* v1.7 Iris：事件列表维度说明条（会话/缓存命中类型/端点未入库的 graceful 说明） */
+.ev-dim-note { margin: 0 0 var(--spacing-md); color: var(--text-secondary); }
+/* v1.7 Iris：事件详情展开行——键值行（端点/模型/变化旧→新/Schema/请求）+ 原始 JSON 折叠 */
+.evd-row { display: flex; gap: var(--spacing-sm); padding: 1px 0; }
+.evd-k { flex: none; width: 76px; color: var(--text-secondary); }
+.evd-v { flex: 1; min-width: 0; word-break: break-all; color: var(--text-primary); }
+.evd-raw-key { font-family: var(--font-mono); font-size: var(--font-size-micro); color: var(--text-secondary); }
+.evd-url { font-family: var(--font-mono); }
+.evd-json { margin-top: var(--spacing-sm); }
+.evd-json summary { cursor: pointer; font-size: var(--font-size-caption); color: var(--text-secondary); }
+.evd-json code {
+  display: block; margin-top: 4px; padding: var(--spacing-sm);
+  background: color-mix(in srgb, var(--text-secondary) 6%, transparent);
+  border-radius: var(--radius-micro);
+  font-family: var(--font-mono); font-size: var(--font-size-micro);
+  white-space: pre-wrap; word-break: break-all;
+}
+/* v1.7 Iris：事件筛选栏 5 个下拉（分类/级别/来源/服务器/模型）——服务器 URL/模型路径
+   可能很长，限宽防撑爆筛选栏；min-width:0 允许窄屏收缩（配合 @560 换行） */
+.ev-filterbar .gfb-select { max-width: 220px; min-width: 0; }
 /* mobile Timeline（§174-176：时间 + ●marker + 事件名 + detail，每项 60-90px） */
 .ev-timeline { list-style: none; margin: 0; padding: 0; }
 .ev-tl-item { display: flex; gap: var(--spacing-md); padding: var(--spacing-sm) 0; border-bottom: 1px solid var(--border-subtle); }
@@ -2652,9 +2911,6 @@ details.core-heat[open] summary::before { content: "▾ "; }
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--spacing-md) var(--spacing-lg);
-  /* 1.6 阶段四：md→sm、下边距 section-gap→md——1366×768 首屏预算 */
-  padding: var(--spacing-sm) var(--spacing-xl);
-  margin-bottom: var(--spacing-md);
 }
 .ov-metrics-strip .stat { min-width: 0; }
 .ov-metrics-strip .stat-value.mid {
@@ -3297,6 +3553,36 @@ details.core-heat[open] summary::before { content: "▾ "; }
 }
 .about-privacy li { margin-bottom: var(--spacing-xs); }
 
+/* v1.7 Iris：关于页——Iris 设计说明引言 + 开源依赖列表 */
+.about-iris-intro {
+  margin: 0 0 var(--spacing-sm);
+  color: var(--text-secondary);
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-relaxed);
+}
+.dep-list {
+  margin: 0;
+  padding-left: var(--spacing-lg);
+  color: var(--text-secondary);
+  font-size: var(--font-size-body);
+  line-height: 1.7;
+}
+.dep-list li { margin-bottom: var(--spacing-xs); }
+.dep-name { color: var(--text-primary); font-weight: var(--font-weight-semibold); }
+.about-dep-note {
+  margin: var(--spacing-sm) 0 0;
+  color: var(--text-muted);
+  font-size: var(--font-size-caption);
+  line-height: 1.6;
+}
+.about-dep-note code {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-micro);
+  background: color-mix(in srgb, var(--text-secondary) 8%, transparent);
+  border-radius: var(--radius-micro);
+  padding: 1px 4px;
+}
+
 /* Update：Release 元信息（版本/发布时间） */
 .release-meta {
   color: var(--text-muted);
@@ -3386,3 +3672,74 @@ details.core-heat[open] summary::before { content: "▾ "; }
 /* 延迟分布：P95 提示行（无样本时整段隐藏，由 JS 控制 display） */
 .strata-latency-grid .stat-hint { min-height: 14px; }
 #stLatSampleHint { margin-top: var(--spacing-sm); }
+
+/* ===== 1.7 Iris：性能页 双图共享时间轴 + 高级分析折叠区（page-performance） ===== */
+
+/* 双图对：共享时间 X 轴、独立 Y 轴 —— 上下堆叠（吞吐 280px / 延迟 220px），
+   窄屏自动单列（grid 1fr）；单元格标题与图盒间距沿用卡片规范 */
+.perf-chart-pair {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--spacing-md);
+}
+.perf-chart-cell { min-width: 0; }
+.perf-chart-cell .card-title { margin-bottom: var(--spacing-sm); }
+
+/* 高级分析折叠区（details.section）：卡片式容器 + summary 行（标题 + 副题 + chevron）。
+   chevron 交互镜像 .gpu-adv / .adv-group（::before ▸，[open] 旋转 90deg） */
+details.perf-advanced {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--bg-card);
+  padding: 0;
+  overflow: hidden;
+}
+.perf-advanced > .perf-adv-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-md);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  min-height: 44px;
+}
+.perf-advanced > .perf-adv-summary::-webkit-details-marker { display: none; }
+.perf-advanced > .perf-adv-summary:hover { background: var(--bg-card-hover); }
+.perf-adv-summary .sh-title {
+  font-size: var(--font-size-subtitle);
+  font-weight: var(--font-weight-semibold);
+  color: var(--text-primary);
+  flex: none;
+}
+.perf-adv-summary .sh-sub {
+  font-size: var(--font-size-caption);
+  color: var(--text-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.perf-adv-chevron {
+  margin-left: auto;
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--font-size-caption);
+  transition: transform var(--transition-fast);
+}
+.perf-advanced[open] > .perf-adv-summary .perf-adv-chevron { transform: rotate(90deg); }
+.perf-advanced[open] > .perf-adv-summary { border-bottom: 1px solid var(--border-subtle); }
+.perf-advanced > .section-body { padding: var(--spacing-md); }
+
+/* 折叠区内分块（延迟分位数 / 并发趋势 / 长上下文基线） */
+.adv-block { margin-bottom: var(--spacing-lg); }
+.adv-block:last-child { margin-bottom: 0; }
+.adv-block .perf-subhead { margin-top: 0; }
+.adv-bucket-table { font-variant-numeric: tabular-nums; }
+.adv-note { margin-top: var(--spacing-md); }
+
+@media (max-width: 760px), (orientation: landscape) and (max-height: 480px) {
+  /* 移动端：summary 只留标题（副题省略），分桶表降为 caption 字号防溢出 */
+  .perf-adv-summary .sh-sub { display: none; }
+  .adv-bucket-table { font-size: var(--font-size-caption); }
+}

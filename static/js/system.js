@@ -92,13 +92,15 @@
 
         /* --- 系统概览（§22-§33：6 项；CPU 频率已移入 CPU 区） --- */
         setText("sysCpuUsage", cpu.usage_percent == null ? F.NA : F.formatPercent(cpu.usage_percent, 0));
+        _gauge("sysCpuGauge", cpu.usage_percent);
         // CPU 利用率次值：峰值/当前频率（§46 概览不显频率；这里给当前频率小字，属 CPU 区职责，概览保持纯负载）
         if (mem.usage_percent != null) {
           var used = mem.used_bytes != null ? F.formatMemory(mem.used_bytes) : F.NA;
           var total = mem.total_bytes != null ? F.formatMemory(mem.total_bytes) : F.NA;
           setText("sysMemUsage", F.formatPercent(mem.usage_percent, 0));
           setSub("sysMemDetail", used + " / " + total);
-        } else { setText("sysMemUsage", F.NA); setSub("sysMemDetail", ""); }
+          _gauge("sysMemGauge", mem.usage_percent);
+        } else { setText("sysMemUsage", F.NA); setSub("sysMemDetail", ""); _gauge("sysMemGauge", null); }
         _dual("sysDiskR", "sysDiskW", disk.read_bps, disk.write_bps, "读", "写");
         _dual("sysNetR", "sysNetW", net.rx_bps, net.tx_bps, "收", "发");
         var compW = componentPower(pw);
@@ -165,6 +167,17 @@
     var eR = $(idR), eW = $(idW);
     if (eR) { eR.textContent = "↓ " + (r == null ? "--" : F.formatBytes(r) + "/s"); eR.classList.toggle("dim", r == null); }
     if (eW) { eW.textContent = "↑ " + (w == null ? "--" : F.formatBytes(w) + "/s"); eW.classList.toggle("dim", w == null); }
+  }
+  /* 1.7 Iris 任务管理器式：概览 CPU/内存下方细进度条。缺失（null）不画条（0 宽），
+     ≥85% warn / ≥95% crit 标色（与 ctxLevel 阈值语义一致）。 */
+  function _gauge(id, pct) {
+    var el = $(id);
+    if (!el) return;
+    if (pct == null || isNaN(Number(pct))) { el.style.width = "0%"; return; }
+    var p = Math.max(0, Math.min(100, Number(pct)));
+    el.style.width = p.toFixed(1) + "%";
+    el.classList.toggle("warn", p >= 85 && p < 95);
+    el.classList.toggle("crit", p >= 95);
   }
   /* 能力自适应（§36-§37/§1001/§14）：value 非 null 才显示；null 时隐藏 stat 主体（不长期 --）。
      保留 stat 占位（避免布局跳动），数值行淡显。
@@ -794,6 +807,163 @@
       .catch(function (e) { console.warn("llama slots failed:", e.message || e); });
   }
 
+  /* ================= 1.7 Iris：进程列表（任务管理器式） =================
+   后端现状（2026-12 核实）：无 /api/system/processes 端点，采集器也无进程级
+   采样（唯一进程数据 = 显卡页 GPU compute processes）。本模块按约定 schema
+   预置完整 UI：探测成功即渲染（CPU/内存排序 + 可展开详情行）；探测失败渲染
+   优雅空态 + 重试，后端接入后前端零改动自动生效。
+   约定 schema：
+     {available:true, processes:[{pid, name, cpu_percent, memory_bytes,
+        username?, cmdline?, create_time?, threads?, ppid?, cpu_time_s?, children?}]}
+   展开状态按 pid 记忆（排序切换/重绘后保持）。 */
+  var procSortKey = "cpu";      // "cpu" | "mem"（任务管理器默认 CPU 降序）
+  var procExpanded = {};        // pid key -> bool
+  var procProbeFailed = false;  // 本次进页探测失败标记（重试/再进页复位）
+  var procLastData = null;      // 最近一次成功响应（排序切换时重绘用）
+
+  function _procEmpty(icon, title, desc, withRetry) {
+    var box = $("procList");
+    if (!box) return;
+    box.innerHTML = "";
+    var wrap = document.createElement("div");
+    wrap.className = "empty-state";
+    var ic = document.createElement("div");
+    ic.className = "empty-icon";
+    ic.innerHTML = LM.icons.get(icon);
+    var t = document.createElement("div");
+    t.className = "empty-title";
+    t.textContent = title;
+    var d = document.createElement("div");
+    d.className = "empty-desc";
+    d.textContent = desc;
+    wrap.appendChild(ic); wrap.appendChild(t); wrap.appendChild(d);
+    if (withRetry) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn subtle small";
+      btn.style.marginTop = "var(--spacing-sm)";
+      btn.textContent = "重试";
+      btn.addEventListener("click", function () { procProbeFailed = false; refreshProcesses(); });
+      wrap.appendChild(btn);
+    }
+    box.appendChild(wrap);
+  }
+
+  /* 详情行（slot-detail-grid 同款 chips 版式）：缺失值一律 F.NA（--），不当 0。 */
+  function _procDetailHTML(p) {
+    function kv(label, val) {
+      var na = val === F.NA;
+      return '<span class="sd-k">' + label + '</span><span class="sd-v' + (na ? " na" : "") + '">' + _esc(val) + "</span>";
+    }
+    var chips = [
+      kv("PID", p.pid != null ? String(p.pid) : F.NA),
+      kv("用户名", p.username || F.NA),
+      kv("线程数", p.threads != null ? String(p.threads) : F.NA),
+      kv("父进程 PID", p.ppid != null ? String(p.ppid) : F.NA),
+      kv("启动时间", p.create_time != null ? F.formatClock(p.create_time) : F.NA),
+      kv("CPU 时间", p.cpu_time_s != null ? F.formatDuration(p.cpu_time_s) : F.NA),
+    ];
+    var html = '<div class="proc-detail-grid">' + chips.join("") + "</div>";
+    if (p.cmdline) {
+      html += '<div class="proc-detail-cmd" title="' + _esc(p.cmdline) + '">' + _esc(p.cmdline) + "</div>";
+    }
+    if (Array.isArray(p.children) && p.children.length) {
+      html += '<div class="proc-detail-children">子进程：' + p.children.map(function (c) {
+        return _esc((c && (c.name || ("PID " + c.pid))) || "?");
+      }).join("、") + "</div>";
+    }
+    return html;
+  }
+
+  function renderProcesses(d) {
+    var box = $("procList");
+    if (!box) return;
+    var hint = $("procHint");
+    box.innerHTML = "";
+    var procs = (d && d.processes) || [];
+    if (!d || d.available === false || !procs.length) {
+      if (hint) { hint.textContent = ""; hint.hidden = true; }
+      _procEmpty("emptyDb",
+        d && d.available === false ? "进程采集不可用" : "暂无进程数据",
+        "后端未提供进程级数据（无 /api/system/processes 端点）。任务管理器样式界面已就绪——后端接入进程采样后将自动在此展示。",
+        true);
+      return;
+    }
+    /* 排序：当前 procSortKey 降序（null 排最后，-1 语义与 GPU 进程表一致）。 */
+    var key = procSortKey === "mem" ? "memory_bytes" : "cpu_percent";
+    var sorted = procs.slice().sort(function (a, b) {
+      var an = a[key] == null ? -1 : Number(a[key]);
+      var bn = b[key] == null ? -1 : Number(b[key]);
+      if (bn !== an) return bn - an;
+      return (b.pid || 0) - (a.pid || 0);
+    });
+    if (hint) {
+      hint.textContent = "共 " + sorted.length + " 个进程 · 按" + (procSortKey === "mem" ? "内存" : "CPU") + "降序";
+      hint.hidden = false;
+    }
+    var head = "<thead><tr>" +
+      "<th>进程</th><th class=\"num\">PID</th>" +
+      "<th class=\"num\">CPU</th><th class=\"num\">内存</th>" +
+      "<th class=\"num\">详情</th></tr></thead>";
+    var body = "<tbody>";
+    sorted.forEach(function (p, idx) {
+      var rowKey = p.pid != null ? "p" + p.pid : "i" + idx;      // 展开状态记忆键
+      var name = p.name || F.NA;
+      var cpuTxt = p.cpu_percent != null ? F.formatPercent(p.cpu_percent, 1) : F.NA;
+      var memTxt = p.memory_bytes != null ? F.formatMemory(p.memory_bytes) : F.NA;
+      var open = !!procExpanded[rowKey];
+      var detailId = "procDetail" + idx;
+      body += '<tr class="proc-row">' +
+        '<td data-label="进程"><span class="proc-name">' +
+          '<button type="button" class="proc-exp" data-target="' + detailId + '" data-proc-key="' + rowKey + '" aria-expanded="' + (open ? "true" : "false") + '" aria-label="' + (open ? "收起进程详情" : "展开进程详情") + '">' + (open ? "▾" : "▸") + "</button>" +
+          _esc(name) + "</span></td>" +
+        '<td class="tnum" data-label="PID">' + _esc(p.pid != null ? String(p.pid) : F.NA) + "</td>" +
+        '<td class="tnum' + (p.cpu_percent == null ? " na" : "") + '" data-label="CPU">' + cpuTxt + "</td>" +
+        '<td class="tnum' + (p.memory_bytes == null ? " na" : "") + '" data-label="内存">' + memTxt + "</td>" +
+        '<td class="num" data-label="详情"><button type="button" class="slot-detail-btn proc-exp2" data-target="' + detailId + '" data-proc-key="' + rowKey + '" aria-expanded="' + (open ? "true" : "false") + '">' + (open ? "收起" : "详情") + "</button></td></tr>";
+      body += '<tr class="proc-detail-row" id="' + detailId + '"' + (open ? "" : " hidden") + '><td colspan="5">' + _procDetailHTML(p) + "</td></tr>";
+    });
+    body += "</tbody>";
+    var wrap = document.createElement("div");
+    wrap.className = "proc-table-wrap";
+    wrap.innerHTML = '<table class="proc-table">' + head + body + "</table>";
+    box.appendChild(wrap);
+    /* 展开/收起（slot-detail-btn 模式）：名称列箭头 + 详情按钮 驱动同一行。 */
+    box.querySelectorAll("[data-proc-key]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var row = document.getElementById(btn.getAttribute("data-target"));
+        if (!row) return;
+        var open = row.hidden;                 // 当前隐藏 → 即将展开
+        row.hidden = !open;
+        var k = btn.getAttribute("data-proc-key");
+        if (k != null) procExpanded[k] = open;
+        box.querySelectorAll('[data-target="' + btn.getAttribute("data-target") + '"]').forEach(function (b) {
+          b.setAttribute("aria-expanded", open ? "true" : "false");
+          if (b.classList.contains("proc-exp")) b.textContent = open ? "▾" : "▸";
+          else b.textContent = open ? "收起" : "详情";
+        });
+      });
+    });
+  }
+
+  function refreshProcesses() {
+    var box = $("procList");
+    if (!box || procProbeFailed) return Promise.resolve();
+    return api.get("/api/system/processes")
+      .then(function (d) {
+        procProbeFailed = false;
+        procLastData = d;
+        renderProcesses(d);
+      })
+      .catch(function (e) {
+        // 404 = 后端未接入（预期内）；网络错误同样降级空态——页面已有采集状态徽章，不再 toast
+        procProbeFailed = true;
+        procLastData = null;
+        renderProcesses(null);
+        console.warn("system processes unavailable:", e.message || e);
+      });
+  }
+
   /* ================= 初始化 ================= */
   var initialized = false;
 
@@ -822,6 +992,17 @@
           }).catch(function () { btn.disabled = false; });
         });
       }
+      /* 1.7 Iris：进程排序切换（CPU/内存，默认 CPU 降序）。 */
+      var procSortEl = $("procSort");
+      if (procSortEl) {
+        ui.segmented(procSortEl, [
+          { value: "cpu", label: "CPU" },
+          { value: "mem", label: "内存" },
+        ], procSortKey, function (v) {
+          procSortKey = v;
+          renderProcesses(procLastData);
+        });
+      }
     }
     // 每次进页刷新（切回保证最新）。
     // refreshStatus 完成后重绘 Heat Grid（lastCpu 此时才有 per-core）+ 网络区
@@ -835,6 +1016,10 @@
     refreshSensors();
     refreshNetworkInterfaces().then(function () { _renderNetIface(); });
     refreshInventory(false);
+    /* 1.7 Iris：每次进页重新探测进程接口（复位失败标记——后端热接入后
+       无需刷新页面即可生效；失败只探测一次，不随 2s 轮询重复 404）。 */
+    procProbeFailed = false;
+    refreshProcesses();
   }
 
   window.LM = window.LM || {};
@@ -850,6 +1035,9 @@
     refreshLlamaInfo: refreshLlamaInfo,
     refreshLlamaSlots: refreshLlamaSlots,
     renderSlotsOnly: renderSlotsOnly,
+    /* 1.7 Iris：进程列表（任务管理器式） */
+    refreshProcesses: refreshProcesses,
+    renderProcesses: renderProcesses,
     _slotContextCell: _slotContextCell, // §12-③ 验收：Slot 表上下文单元格
     renderCoreHeat: renderCoreHeat,
     getLive: function () { return systemLive; },

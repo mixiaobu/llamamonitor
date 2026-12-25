@@ -153,7 +153,7 @@ class DashboardApiTests(unittest.TestCase):
                 # docs/UI_TERMINOLOGY.md 统一为 新术语
                 "Token 总量",
                 "缓存复用率",
-                "Token 吞吐率",
+                "吞吐与延迟",
                 "Draft Token 接受率",
                 'id="usageRange"',
                 "/static/echarts.min.js",

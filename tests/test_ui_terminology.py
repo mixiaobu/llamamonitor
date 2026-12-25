@@ -103,24 +103,25 @@ class UiTerminologyTests(unittest.TestCase):
         self.assertNotIn("备份数量", self.html)
 
     def test_settings_rail_frozen_categories(self):
-        """Round-7 §5/§222：设置内部分类 rail 固定 8 项两字分类，顺序冻结
-        连接→采集→外观→显卡→系统→数据→应用→更新（旧名 服务器/GPU/系统监控/
-        数据与备份 不得残留为 rail 项）。"""
+        """v1.7 Iris：设置场景分组 rail 固定 8 项，顺序冻结
+        通用→数据源→检测与采样→推理过程→模型→Strata→GPU→关于
+        （Round-7 旧分组 连接/采集/外观/显卡/系统/数据/应用/更新 不得残留为 rail 项）。"""
         html = self.html
         rail = html[html.index('class="settings-rail"'):html.index('class="settings-pane"')]
-        cats = re.findall(r'<button class="rail-item"[^>]*data-sec="(\w+)"[^>]*>([^<]+)</button>', rail)
+        # v1.7：rail-item 含 .rail-desc 副标题 span，标签文本取到第一个 < 为止
+        cats = re.findall(r'<button class="rail-item"[^>]*data-sec="(\w+)"[^>]*>([^<]+)<', rail)
         self.assertEqual([c[1] for c in cats],
-                         ["连接", "采集", "外观", "显卡", "系统", "数据", "应用", "更新"],
-                         "设置分类 rail 顺序/名称必须冻结")
+                         ["通用", "数据源", "检测与采样", "推理过程", "模型", "Strata", "GPU", "关于"],
+                         "设置场景分组 rail 顺序/名称必须冻结")
         self.assertEqual([c[0] for c in cats],
-                         ["server", "collector", "appearance", "gpu", "system", "data", "application", "updates"],
-                         "设置分类 data-sec key 保持稳定（后端/深链接依赖）")
-        for legacy in ["服务器", "GPU", "系统监控", "数据与备份"]:
+                         ["general", "source", "detect", "inference", "model", "strata", "gpu", "about"],
+                         "设置场景分组 data-sec key 保持稳定（后端/深链接依赖）")
+        for legacy in ["服务器", "系统监控", "数据与备份", "连接", "采集", "外观", "显卡", "系统", "数据", "应用", "更新"]:
             for _, label in cats:
-                self.assertNotEqual(label, legacy, "rail 残留旧分类名：%s" % legacy)
-        # 分类内容标题
-        # 1.3.0：连接卡标题 llama-server -> 推理服务器（双后端：llama.cpp / Strata）
-        for title in ["推理服务器", "指标采集", "GPU 监控", "系统监控", "软件更新"]:
+                self.assertNotEqual(label, legacy, "rail 残留旧分组名：%s" % legacy)
+        # 分组内容标题（v1.7 新增 推理过程/模型/Strata/版本与诊断）
+        for title in ["推理服务器", "指标采集", "GPU 监控", "系统监控", "软件更新",
+                      "推理过程", "模型", "Strata", "版本与诊断"]:
             self.assertIn(">%s</h2>" % title, html, "设置分区缺少内容标题：%s" % title)
 
     def test_new_terms_present(self):
@@ -1160,13 +1161,13 @@ class PerfPageReorderContractTests(unittest.TestCase):
     def test_phase_throughput_latency_order(self):
         # 任务书 :81：主区先看实时阶段/吞吐/延迟——G 在 B 前、G2 在 B 后 C 前
         # （以 id 锚定，避免页头说明文字里的「延迟分布」误匹配）
-        anchors = ('id="stPhase"', 'id="perfThroughputRange"', 'id="stLatencySection"',
+        anchors = ('id="stPhase"', 'id="perfThroughputRange"', 'id="chartLatTrend"',
                    "<!-- C. 运行时状态", 'id="llmSlotList"')
         pos = [self.perf_html.index(a) for a in anchors]
         self.assertEqual(pos, sorted(pos), f"性能页区块顺序应为 {anchors}")
         # 前置段挂 js-strata-only（provider 切换显隐），且恰为两段
-        self.assertEqual(self.perf_html.count('class="section js-strata-only"'), 2)
-        self.assertIn('<div class="section js-strata-only" id="stLatencySection">', self.perf_html)
+        self.assertEqual(self.perf_html.count('class="adv-block js-strata-only"'), 2)
+        self.assertIn('<div class="section js-strata-only">', self.perf_html)
 
     def test_request_numbers_shown_once(self):
         # 任务书 :81：重复的活动请求与排队数字只显示一次——G 段不再有
@@ -1227,7 +1228,8 @@ class Step3SettingsAboutContractTests(unittest.TestCase):
         self.assertIn('bind("btnAboutUpdate", "click"', self.js)
         self.assertIn('goToSection("updates");', self.js)
         # 目录/Schema/安装方式 + 隐私 + 许可收纳进 <details>
-        self.assertEqual(self.html.count('class="about-details"'), 3)
+        # v1.7：关于页新增「Iris 设计说明」「开源依赖」两个 details（about 页智能体），3 → 5
+        self.assertEqual(self.html.count('class="about-details"'), 5)
         self.assertIn("<summary>目录、Schema 与安装方式</summary>", self.html)
         self.assertIn("<summary>工作方式与隐私</summary>", self.html)
         self.assertIn("<summary>许可</summary>", self.html)

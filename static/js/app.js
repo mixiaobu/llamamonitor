@@ -45,6 +45,7 @@
     gpuLive: null,         // /api/gpu/live（当前范围）
     gpuRangeMinutes: 60,
     gpuVisible: {},
+    gpuSelectedUuid: null, // 1.7 Iris：单设备聚焦——当前选中设备 uuid（驱动当前设备卡/趋势图/进程表）
     gpuAdvOpen: {},        // Round-4：高级信息 details 展开态（uuid -> bool；重建卡片保留）
     gpuProcShowAll: false, // Round-4：GPU 进程 >20 默认折叠，true=显示全部
     gpuPickSig: null,      // UI-002：detected 签名
@@ -84,6 +85,8 @@
     histGapSource: "", histGapRisk: "", histGapExpanded: {}, histGapBucket: null,
     histEvents: [], histEventsCursor: null, histEventsHasMore: false, histEventsLoading: false,
     histEventCategory: "", histEventSeverity: "", histEventSearch: "",
+    histEventSource: "", histEventServer: "", histEventModel: "", // v1.7 Iris：来源（提供商）/服务器/模型筛选
+    histFacetsRange: "", // v1.7 Iris：服务器/模型 facets 缓存标记（range params）
   };
 
   /* 用量页控件句柄（loadConfig 创建后写入；setDailyRangeMode 回写选中态用） */
@@ -142,19 +145,6 @@
           });
         }
       },
-      // 1.6 阶段四：概览吞吐趋势图主题重绘（与性能页 chartTps 同构建器，独立 state）
-      ovTps: function () {
-        if (state.ovThroughputData) {
-          charts.renderTpsChart("ovTpsBox", "ovTps", state.ovThroughputData.samples || [], {
-            pollIntervalSec: state.pollIntervalSec,
-            lastActivityTs: state.ovThroughputData.last_activity_ts,
-            availableMinutes: state.ovThroughputData.available_minutes,
-            requestedMinutes: state.ovThroughputData.minutes,
-            gaps: state.ovThroughputData.gaps,
-            downsampled: !!(state.ovThroughputData.downsample && state.ovThroughputData.downsample.applied),
-          });
-        }
-      },
       chartMtp: function () {
         if (state.mtpData) charts.renderMtpChart("chartMtpBox", "chartMtp", state.mtpData.days || []);
       },
@@ -164,6 +154,8 @@
       chartLatTrend: function () {
         charts.renderLatencyTrendChart("chartLatTrendBox", "chartLatTrend", state.strataLatency);
       },
+      // 1.7 Iris：并发趋势（性能页高级分析区；与吞吐图同源采样、同窗口）
+      chartConc: function () { renderConcChart(); },
       chartGpuUtil: function () { charts.renderGpuUtilChart("chartGpuUtilBox", "chartGpuUtil", state.gpuLive, state.gpuVisible); },
       chartGpuPower: function () { charts.renderGpuPowerChart("chartGpuPowerBox", "chartGpuPower", state.gpuLive, state.gpuVisible); },
       chartGpuTemp: function () { charts.renderGpuTempChart("chartGpuTempBox", "chartGpuTemp", state.gpuLive, state.gpuVisible); },
@@ -1283,6 +1275,10 @@
       if (state.histEventCategory) params += "&category=" + encodeURIComponent(state.histEventCategory);
       if (state.histEventSeverity) params += "&min_severity=" + state.histEventSeverity;
       if (state.histEventSearch) params += "&search=" + encodeURIComponent(state.histEventSearch);
+      // v1.7 Iris：来源（提供商）/服务器/模型筛选（后端 /api/events 同名参数）
+      if (state.histEventSource) params += "&source=" + state.histEventSource;
+      if (state.histEventServer) params += "&server=" + encodeURIComponent(state.histEventServer);
+      if (state.histEventModel) params += "&model=" + encodeURIComponent(state.histEventModel);
       if (cursor) params += "&cursor=" + encodeURIComponent(cursor);
       return "/api/events?" + params;
     }
@@ -1374,11 +1370,28 @@
       });
     });
   }
+  // v1.7 Iris 事件详情：端点/模型/变化（旧→新）/Schema/请求 id + 原始 JSON（折叠）。
+  // 字段来自 details_json（与 /api/events/facets 同口径：url/model/model_alias）
   function evDetailRow(ev, rawDetail) {
-    var lines = [ev.display_category + " · " + ev.display_severity, "来源 " + (ev.display_source || ev.source || "--")];
-    if (rawDetail) lines.push("原始事件信息 " + rawDetail);
+    var d = ev.details && typeof ev.details === "object" ? ev.details : null;
+    var rows = [];
+    function addRow(k, vHtml) { rows.push("<div class='evd-row'><span class='evd-k'>" + escText(k) + "</span><span class='evd-v'>" + vHtml + "</span></div>"); }
+    addRow("时间", escText(F.formatDateTime(ev.timestamp)));
+    addRow("事件", escText(ev.display_title || "—") + (ev.event_type ? " <span class='evd-raw-key'>" + escText(ev.event_type) + "</span>" : ""));
+    addRow("分类", escText((ev.display_category || "—") + " · " + (ev.display_severity || "—")));
+    addRow("来源", escText(ev.display_source || ev.source || "—") + (ev.source ? " <span class='evd-raw-key'>" + escText(ev.source) + "</span>" : ""));
+    if (d) {
+      if (d.url) addRow("端点", "<span class='evd-url'>" + escText(d.url) + "</span>");
+      if (d.model || d.model_alias) addRow("模型", escText(d.model || d.model_alias) + (d.model && d.model_alias && d.model !== d.model_alias ? "（" + escText(d.model_alias) + "）" : ""));
+      if (d.previous != null && d.current != null) addRow("变化", "<span class='evd-url'>" + escText(String(d.previous)) + " → " + escText(String(d.current)) + "</span>");
+      if (d.from != null && d.to != null) addRow("Schema", escText(String(d.from) + " → " + String(d.to)));
+      if (d.request_id != null || d.seq != null) addRow("请求", escText([d.request_id != null ? "id " + d.request_id : "", d.seq != null ? "seq " + d.seq : "", d.outcome || ""].filter(Boolean).join(" · ")));
+    }
+    var summary = ui.humanizeEventDetails(ev) || "";
+    if (summary) addRow("摘要", escText(summary));
+    var json = rawDetail ? "<details class='evd-json'><summary>原始详情 JSON</summary><code>" + escText(rawDetail) + "</code></details>" : "";
     return "<tr class='ev-detail-row' data-id='" + ev.id + "'><td colspan='4' data-label='详情'>" +
-      "<div class='ev-detailbox'>" + lines.map(escText).join("<br>") + "</div></td></tr>";
+      "<div class='ev-detailbox'>" + rows.join("") + json + "</div></td></tr>";
   }
   function renderEvTimeline() {
     var tl = $("evTimeline"); if (!tl) return;
@@ -1397,6 +1410,61 @@
     var c = $("evCategoryFilter"); if (c && !c.dataset.bound) { c.dataset.bound = "1"; c.addEventListener("change", function () { state.histEventCategory = c.value; applyHistoryRange(true); }); }
     var s = $("evSeverityFilter"); if (s && !s.dataset.bound) { s.dataset.bound = "1"; s.addEventListener("change", function () { state.histEventSeverity = s.value; applyHistoryRange(true); }); }
     var q = $("evSearch"); if (q && !q.dataset.bound) { q.dataset.bound = "1"; var t; q.addEventListener("input", function () { clearTimeout(t); t = setTimeout(function () { state.histEventSearch = q.value.trim(); applyHistoryRange(true); }, 300); }); }
+    // v1.7 Iris：来源（提供商）/服务器/模型 facets（服务器/模型选项来自 /api/events/facets，
+    // 仅匹配详情中记录了该字段的事件；Range 变化时 loadEventFacets 刷新）
+    var src = $("evSourceFilter"); if (src && !src.dataset.bound) { src.dataset.bound = "1"; src.addEventListener("change", function () { state.histEventSource = src.value; applyHistoryRange(true); }); }
+    var sv = $("evServerFilter"); if (sv && !sv.dataset.bound) { sv.dataset.bound = "1"; sv.addEventListener("change", function () { state.histEventServer = sv.value; applyHistoryRange(true); }); }
+    var md = $("evModelFilter"); if (md && !md.dataset.bound) { md.dataset.bound = "1"; md.addEventListener("change", function () { state.histEventModel = md.value; applyHistoryRange(true); }); }
+  }
+  // v1.7 Iris：刷新服务器/模型 facets 选项（与事件列表同 Range 口径；force 或 Range 变化才发请求）
+  function loadEventFacets(force) {
+    var params = historyRangeParams();
+    if (!force && state.histFacetsRange === params) return;
+    state.histFacetsRange = params;
+    function fill(selId, stateKey, allLabel, list) {
+      var sel = $(selId); if (!sel) return false;
+      list = list || [];
+      var cur = state[stateKey];
+      sel.innerHTML = "<option value=''>" + escText(allLabel) + "</option>" +
+        list.map(function (v) { return "<option value='" + escAttr(v) + "'>" + escText(v) + "</option>"; }).join("");
+      if (cur && list.indexOf(cur) >= 0) { sel.value = cur; return false; } // 保留当前选择
+      var changed = !!cur; // 有当前值但已不在列表 -> 重置（需重拉）；本就无选择则不算变化
+      state[stateKey] = ""; sel.value = ""; return changed;
+    }
+    api.get("/api/events/facets?" + params).then(function (d) {
+      var r1 = fill("evServerFilter", "histEventServer", "全部服务器", d && d.servers);
+      var r2 = fill("evModelFilter", "histEventModel", "全部模型", d && d.models);
+      if (r1 || r2) refreshHistoryEvents(true); // 选择失效 -> 按重置口径重拉
+    }).catch(function () { /* 失败保留现有选项（graceful：筛选仍可用） */ });
+  }
+  // v1.7 Iris：清空事件（需确认；删除全部记录，不受当前 Range/筛选影响）
+  function initHistoryClearEvents() {
+    var btn = $("btnClearEvents"); if (!btn || btn.dataset.bound) return;
+    btn.dataset.bound = "1";
+    btn.addEventListener("click", function () {
+      ui.modal({
+        title: "清空事件列表",
+        text: "将永久删除全部监控事件记录（不受当前时间范围与筛选影响）。\n\n保留：采集缺口、实时采样、每日统计与计数器基线。\n\n此操作不可撤销。",
+        okLabel: "清空",
+        danger: true,
+        onDone: function (ok) { if (ok) doClearEvents(btn); },
+      });
+    });
+  }
+  function doClearEvents(btn) {
+    btn.disabled = true; var old = btn.textContent; btn.textContent = "清空中…";
+    api.post("/api/events/clear", { confirm: true }).then(function (data) {
+      if (data && data.success) {
+        ui.toast("事件列表已清空（" + (data.deleted || 0) + " 条）。", "ok");
+        loadEventFacets(true);
+        applyHistoryRange(true);
+      } else {
+        ui.toast("清空失败：" + ((data && data.error && data.error.message) || "未知错误"), "err");
+      }
+    }).catch(function (e) {
+      var msg = e && e.body && e.body.error && e.body.error.message ? e.body.error.message : (e && e.message ? e.message : e);
+      ui.toast("清空失败：" + msg, "err");
+    }).finally(function () { btn.disabled = false; btn.textContent = old; });
   }
 
   // ---- Range 控件（segmented + 自定义日历，§18-24） ----
@@ -1454,6 +1522,7 @@
     }
     initHistoryGapsFilters();
     initHistoryEventFilters();
+    initHistoryClearEvents(); // v1.7 Iris：清空事件（需确认）
   }
   // Range 变化：一次拉 summary + trend + gaps + events（§19-24 控制四个 Section；DB 状态/最后采样不重拉）
   function applyHistoryRange(hard) {
@@ -1484,6 +1553,7 @@
     }
     refreshHistoryGaps(!!hard);
     refreshHistoryEvents(!!hard);
+    loadEventFacets(false); // v1.7 Iris：Range 变化时刷新服务器/模型 facets（Range 未变则 no-op）
   }
   function refreshHistoryNow(hard) { applyHistoryRange(hard !== false); } // 默认硬刷新（进页/手动）；轮询传 false
   // 导出（遵守当前 Range；UTF-8 BOM，§197-213）
@@ -1496,6 +1566,11 @@
     if (kind === "events") {
       if (state.histEventCategory) params += "&category=" + encodeURIComponent(state.histEventCategory);
       if (state.histEventSearch) params += "&search=" + encodeURIComponent(state.histEventSearch);
+      // v1.7 Iris：导出与列表同口径——补级别/来源/服务器/模型筛选
+      if (state.histEventSeverity) params += "&min_severity=" + state.histEventSeverity;
+      if (state.histEventSource) params += "&source=" + state.histEventSource;
+      if (state.histEventServer) params += "&server=" + encodeURIComponent(state.histEventServer);
+      if (state.histEventModel) params += "&model=" + encodeURIComponent(state.histEventModel);
     }
     var url = { token: "/api/data/export/daily.csv", gpu: "/api/data/export/gpu_daily.csv",
                 gaps: "/api/data/export/gaps.csv", events: "/api/data/export/events.csv" }[kind];
@@ -1740,6 +1815,95 @@
     });
   }
 
+  /* ---- 1.7 Iris 单设备聚焦：选中解析 / 可见收敛 / 备注刷新 ----
+   * 选中优先级：上次选中（仍在场）> 首个监控卡 > 首卡。
+   * gpuVisible 收敛为 {选中设备:true, 其余:false} —— charts.js 与 renderGpuProcesses
+   * 据此过滤，趋势图因此始终画单设备曲线。 */
+  function _gpuResolveSelectedUuid(gpus, monitored) {
+    var uids = (gpus || []).map(function (g) { return g.uuid; });
+    if (state.gpuSelectedUuid != null && uids.indexOf(state.gpuSelectedUuid) >= 0) {
+      return state.gpuSelectedUuid;
+    }
+    var m = monitored || [];
+    for (var i = 0; i < m.length; i++) {
+      if (uids.indexOf(m[i]) >= 0) return m[i];
+    }
+    return uids[0] || null;
+  }
+
+  function _gpuApplySingleVisible(gpus) {
+    var sel = state.gpuSelectedUuid;
+    (gpus || []).forEach(function (g) {
+      state.gpuVisible[g.uuid] = (g.uuid === sel);
+    });
+  }
+
+  function _gpuSelectedGpu() {
+    var d = state.gpuStatus;
+    var gpus = (d && d.available) ? (d.gpus || []) : [];
+    var sel = null;
+    gpus.forEach(function (g) { if (g.uuid === state.gpuSelectedUuid) sel = g; });
+    return sel || gpus[0] || null;
+  }
+
+  /* 1.7 Iris：卡片构建 + 新鲜度徽标（applyGpuStatus 与选择器切换重渲染共用） */
+  function _buildGpuCardFresh(g, d) {
+    var card = _buildGpuCard(g);
+    // §13-14 + 1.5.0 C8：五态判定收敛 LM.fresh（统一 3x/10x 阈值）——
+    // fresh 不显示徽标；delayed/stale 保 last-known 值 + 标注状态与年龄。
+    var st = fresh.state(d.stale_seconds != null ? d.stale_seconds * 1000 : null,
+                         d.poll_interval_seconds);
+    if (st === "delayed" || st === "stale") {
+      var badge = document.createElement("span");
+      badge.className = "gpu-stale";
+      badge.textContent = st === "delayed" ? "数据延迟" : "数据已过期";
+      badge.title = "最近一次成功采样在 " + Math.round(d.stale_seconds) + " 秒前（" + fresh.label(st) + "）。显示值为最后已知值。";
+      card.appendChild(badge);
+      card.classList.add("is-stale");
+    } else if (g.sample_timestamp != null && d.poll_interval_seconds) {
+      // 1.6 阶段一·修复8：页级新鲜但单卡陈旧（如 DB-only 历史卡、单卡采集
+      // 中断）——按 3×poll_interval 阈值单独标注，避免"整页正常"掩盖个别卡
+      // 的过期数据（客户端时钟近似；localhost 场景偏差可忽略）
+      var ageSec = Date.now() / 1000 - g.sample_timestamp;
+      if (ageSec > 3 * d.poll_interval_seconds) {
+        var cb = document.createElement("span");
+        cb.className = "gpu-stale";
+        cb.textContent = "数据已过期";
+        cb.title = "该卡最近一次成功采样在 " + Math.round(ageSec) + " 秒前。显示值为最后已知值。";
+        card.appendChild(cb);
+        card.classList.add("is-stale");
+      }
+    }
+    return card;
+  }
+
+  /* 1.7 Iris：「当前设备」备注（趋势图标题右侧） */
+  function _updateGpuSelNotes() {
+    var noteEl = $("gpuSelChartNote");
+    if (!noteEl) return;
+    var g = _gpuSelectedGpu();
+    if (g) {
+      var nm = g.name || (g.index != null ? ("GPU " + g.index) : "");
+      noteEl.textContent = nm ? ("当前设备：" + nm) : "";
+    } else {
+      noteEl.textContent = "";
+    }
+  }
+
+  /* 1.7 Iris：设备选择器切换时仅重渲染「当前设备」卡
+     （页头徽标/驱动版本/GPU 计数不随选择变化） */
+  function _renderGpuSelectedCard() {
+    var box = $("gpuCards");
+    if (!box) return;
+    var d = state.gpuStatus;
+    if (!d || !d.available) return;
+    var g = _gpuSelectedGpu();
+    if (!g) return;
+    box.innerHTML = "";
+    box.appendChild(_buildGpuCardFresh(g, d));
+    box.classList.toggle("is-single", true);
+  }
+
   function applyGpuStatus(d) {
     state.gpuStatus = d;
     var box = $("gpuCards");
@@ -1776,35 +1940,11 @@
       box.appendChild(empty);
       return;
     }
-    gpus.forEach(function (g) {
-      var card = _buildGpuCard(g);
-      // §13-14 + 1.5.0 C8：五态判定收敛 LM.fresh（统一 3x/10x 阈值）——
-      // fresh 不显示徽标；delayed/stale 保 last-known 值 + 标注状态与年龄。
-      var st = fresh.state(d.stale_seconds != null ? d.stale_seconds * 1000 : null,
-                           d.poll_interval_seconds);
-      if (st === "delayed" || st === "stale") {
-        var badge = document.createElement("span");
-        badge.className = "gpu-stale";
-        badge.textContent = st === "delayed" ? "数据延迟" : "数据已过期";
-        badge.title = "最近一次成功采样在 " + Math.round(d.stale_seconds) + " 秒前（" + fresh.label(st) + "）。显示值为最后已知值。";
-        card.appendChild(badge);
-        card.classList.add("is-stale");
-      } else if (g.sample_timestamp != null && d.poll_interval_seconds) {
-        // 1.6 阶段一·修复8：页级新鲜但单卡陈旧（如 DB-only 历史卡、单卡采集
-        // 中断）——按 3×poll_interval 阈值单独标注，避免"整页正常"掩盖个别卡
-        // 的过期数据（客户端时钟近似；localhost 场景偏差可忽略）
-        var ageSec = Date.now() / 1000 - g.sample_timestamp;
-        if (ageSec > 3 * d.poll_interval_seconds) {
-          var cb = document.createElement("span");
-          cb.className = "gpu-stale";
-          cb.textContent = "数据已过期";
-          cb.title = "该卡最近一次成功采样在 " + Math.round(ageSec) + " 秒前。显示值为最后已知值。";
-          card.appendChild(cb);
-          card.classList.add("is-stale");
-        }
-      }
-      box.appendChild(card);
-    });
+    /* 1.7 Iris 单设备聚焦：解析选中设备并收敛 gpuVisible ——
+       所有图表 / 进程表据此过滤为单设备数据。 */
+    state.gpuSelectedUuid = _gpuResolveSelectedUuid(gpus, d.gpu_uuids_monitored || []);
+    _gpuApplySingleVisible(gpus);
+    box.appendChild(_buildGpuCardFresh(_gpuSelectedGpu(), d));
     // ---- 驱动版本 + GPU 计数（页头右侧；取首个非空驱动） ----
     var drv = $("gpuDriverVer");
     if (drv) {
@@ -1825,9 +1965,10 @@
     // ---- 1.1 GPU 进程（只读；WDDM 下 used_memory 常 null -> --） ----
     renderGpuProcesses(d.processes || []);
     renderGpuPick(d.detected || [], d.gpu_uuids_monitored || []);
-    // 1.6 步骤三：单卡拉满整行 + 卡片与 gpuPick 选中态联动（突出选中卡）
-    box.classList.toggle("is-single", gpus.length === 1);
+    // 1.7 Iris：仅渲染选中设备的单卡 → 始终整行单卡；同步选择器高亮
+    box.classList.toggle("is-single", true);
     syncGpuCardPick();
+    _updateGpuSelNotes();
     // Round-6：概览「GPU 状态」改由 /api/overview 统一驱动（renderOvGpu）。
     // overview 尚未首载时由 /api/gpu/status bootstrap 填充概览迷你卡（GPU 页
     // 用独立的 gpuCards/gpuPageState，不受影响）；首载后不再覆写。
@@ -1856,7 +1997,7 @@
     box.innerHTML = "";
     var empty = document.createElement("div");
     empty.className = "gpu-proc-empty";
-    empty.textContent = "当前无 GPU 进程（或 WDDM 下未报告）";
+    empty.textContent = "当前设备无 GPU 进程（或 WDDM 下未报告）";
 
     var gpus = (state.gpuStatus && state.gpuStatus.gpus) || [];
     var detected = (state.gpuStatus && state.gpuStatus.detected) || [];
@@ -1898,6 +2039,10 @@
       return a.pid - b.pid;
     });
     var allNa = rows.length > 0 && rows.every(function (r) { return r.mem == null; });
+
+    // 1.7 Iris：运行模型标题提示——选中设备进程数（单设备聚焦）
+    var hintEl = $("gpuProcHint");
+    if (hintEl) hintEl.textContent = rows.length ? ("选中设备 · " + rows.length + " 个进程") : "";
 
     if (!rows.length) { box.appendChild(empty); return; }
 
@@ -1962,6 +2107,118 @@
       foot.appendChild(more);
     }
     if (foot.children.length) box.appendChild(foot);
+  }
+
+  /* ---- 1.7 Iris：最近请求（/api/perf/requests，服务级数据，不区分 GPU 设备） ----
+   * 复用 .gpu-proc + .gpu-proc-table 包装样式（desktop 表格 / ≤760px CSS 自动转卡片，
+   * td 带 data-label 供 mobile ::before 字段名）；缺失值一律 F.NA（"--"）。
+   * 仅进入页面时刷新（registerPage），不加 2s 轮询——请求落库后约 2s 内可见。 */
+  function loadGpuRecentRequests() {
+    var box = $("gpuReqWrap");
+    var hint = $("gpuReqHint");
+    if (!box) return;
+    if (hint) hint.textContent = "服务级数据（不区分 GPU 设备）";
+    api.get("/api/perf/requests?limit=20").then(function (d) {
+      _renderGpuRequests(box, hint, (d && d.requests) || []);
+    }).catch(function (e) {
+      box.innerHTML = "";
+      box.appendChild(_gpuListEmpty("无法加载最近请求", (e && e.message) || "请求失败"));
+      if (hint) hint.textContent = "加载失败";
+    });
+  }
+
+  function _gpuListEmpty(title, desc) {
+    var empty = document.createElement("div");
+    empty.className = "gpu-proc-empty";
+    empty.textContent = title + (desc ? ("——" + desc) : "");
+    return empty;
+  }
+
+  function _renderGpuRequests(box, hint, rows) {
+    box.innerHTML = "";
+    if (!rows.length) {
+      box.appendChild(_gpuListEmpty("暂无请求历史", "请求完成后约 2s 内落库"));
+      if (hint) hint.textContent = "暂无请求历史";
+      return;
+    }
+    if (hint) hint.textContent = "最近 " + rows.length + " 条 · 服务级数据（不区分 GPU 设备）";
+    var table = document.createElement("table");
+    table.className = "table-full gpu-proc-table";
+    table.style.width = "100%";
+    var thead = document.createElement("thead");
+    var hrow = document.createElement("tr");
+    hrow.innerHTML = "<th>时间</th><th>输入</th><th>输出</th><th>生成速度</th><th>首 Token</th><th>结束原因</th>";
+    thead.appendChild(hrow);
+    table.appendChild(thead);
+    var tbody = document.createElement("tbody");
+    rows.forEach(function (r) {
+      var tr = document.createElement("tr");
+      var t = r.start_ts != null ? F.formatClock(r.start_ts) : F.NA;
+      var tTip = r.start_ts != null ? F.formatDateTime(r.start_ts) : "";
+      var spd = r.decode_tok_s != null ? F.formatTps(r.decode_tok_s) + " tok/s" : F.NA;
+      var ft = r.first_token_s != null ? Number(r.first_token_s).toFixed(2) + " s" : F.NA;
+      // data-label 供 mobile 卡片行的 CSS ::before 显示字段名（与 GPU 进程表同机制）
+      tr.innerHTML =
+        "<td class='tnum' data-label='时间'" + (tTip ? " title='" + tTip + "'" : "") + ">" + t + "</td>" +
+        "<td class='tnum' data-label='输入'>" + F.formatTokenCount(r.prompt_tokens) + "</td>" +
+        "<td class='tnum' data-label='输出'>" + F.formatTokenCount(r.output_tokens) + "</td>" +
+        "<td class='tnum' data-label='生成速度'>" + spd + "</td>" +
+        "<td class='tnum' data-label='首 Token'>" + ft + "</td>" +
+        "<td data-label='结束原因'>" + (r.finish || F.NA) + "</td>";
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    box.appendChild(table);
+  }
+
+  /* ---- 1.7 Iris：设备级事件（/api/events?category=GPU） ----
+   * 后端事件按采集域（GPU）分类：gpu_unavailable / gpu_available 等，
+   * 不按单卡 UUID 细分——标题 hint 如实说明，不假装按卡过滤。 */
+  function loadGpuEvents() {
+    var box = $("gpuEventsWrap");
+    var hint = $("gpuEventsHint");
+    if (!box) return;
+    if (hint) hint.textContent = "GPU 采集域事件（不按单卡细分）";
+    api.get("/api/events?category=GPU&limit=20").then(function (d) {
+      _renderGpuEvents(box, hint, (d && d.events) || []);
+    }).catch(function (e) {
+      box.innerHTML = "";
+      box.appendChild(_gpuListEmpty("无法加载 GPU 事件", (e && e.message) || "请求失败"));
+      if (hint) hint.textContent = "加载失败";
+    });
+  }
+
+  function _renderGpuEvents(box, hint, rows) {
+    box.innerHTML = "";
+    if (!rows.length) {
+      box.appendChild(_gpuListEmpty("暂无 GPU 事件", "采集中断 / 恢复等 GPU 事件将出现在这里"));
+      if (hint) hint.textContent = "暂无 GPU 事件";
+      return;
+    }
+    if (hint) hint.textContent = "GPU 采集域事件（不按单卡细分）· 最近 " + rows.length + " 条";
+    var table = document.createElement("table");
+    table.className = "table-full gpu-proc-table";
+    table.style.width = "100%";
+    var thead = document.createElement("thead");
+    var hrow = document.createElement("tr");
+    hrow.innerHTML = "<th>时间</th><th>事件</th><th>来源</th>";
+    thead.appendChild(hrow);
+    table.appendChild(thead);
+    var tbody = document.createElement("tbody");
+    rows.forEach(function (ev) {
+      var tr = document.createElement("tr");
+      var t = ev.timestamp != null ? F.formatClock(ev.timestamp) : F.NA;
+      var tTip = ev.timestamp != null ? F.formatDateTime(ev.timestamp) : "";
+      var title = ev.display_title || ev.event_type || F.NA;
+      var src = ev.display_source || ev.source || F.NA;
+      tr.innerHTML =
+        "<td class='tnum' data-label='时间'" + (tTip ? " title='" + tTip + "'" : "") + ">" + t + "</td>" +
+        "<td data-label='事件' title='" + String(ev.event_type || "").replace(/'/g, "&#39;") + "'>" + title + "</td>" +
+        "<td data-label='来源'>" + src + "</td>";
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    box.appendChild(table);
   }
 
   /* Overview 页 GPU 摘要（迷你卡 4 指标 + 详情链接；
@@ -2072,28 +2329,43 @@
       return;
     }
     box.style.display = "";
-    // device_uuids 非空 = 只监控指定卡；检测到但未选中的卡打"未监控"标记
-    // （chip 变暗 + 名称后缀 + tooltip 说明），仍可见可勾选（Settings 改选后生效）。
+    // device_uuids 非空 = 只监控指定卡；检测到但未监控的卡打"未监控"标记
+    // （chip 变暗 + 名称后缀 + tooltip 说明），仍可见可点选（Settings 改选后生效）。
     var monSet = {};
     (monitored || []).forEach(function (u) { monSet[u] = true; });
     var monFilterOn = (monitored || []).length > 0;
     detected.forEach(function (g) {
       var unmon = monFilterOn && !monSet[g.uuid];
-      // 未监控的卡默认不在曲线中显示（无实时数据，画出来是误导）；
-      // 用户可手动勾选查看其历史。监控中的卡保持"默认显示"。
-      if (state.gpuVisible[g.uuid] === undefined) state.gpuVisible[g.uuid] = !unmon;
+      // 1.7 Iris 单选：checked = 当前选中设备；未监控卡默认不选中
+      // （无实时数据，画曲线是误导）；用户可点选切换查看其历史。
+      var sel = (state.gpuSelectedUuid === g.uuid);
+      if (state.gpuVisible[g.uuid] === undefined) state.gpuVisible[g.uuid] = sel;
       // Fluent Check Chip——保留原生 checkbox 语义/键盘访问，
       // 视觉为可点击 chip；完整名称 +UUID 走 title tooltip。
       var label = document.createElement("label");
-      label.className = "check-chip" + (state.gpuVisible[g.uuid] ? " on" : "") + (unmon ? " unmonitored" : "");
+      label.className = "check-chip" + (sel ? " on" : "") + (unmon ? " unmonitored" : "");
+      label.dataset.uuid = g.uuid;
       var cb = document.createElement("input");
       cb.type = "checkbox";
-      cb.checked = state.gpuVisible[g.uuid];
+      cb.checked = sel;
       cb.addEventListener("change", function () {
-        state.gpuVisible[g.uuid] = cb.checked;
-        label.classList.toggle("on", cb.checked);
-        syncGpuCardPick(); // 1.6 步骤三：卡片淡化/常亮跟随勾选
-        redrawGpuCharts();
+        // 1.7 Iris 单选：取消选中项无效（强制回选）；点选其它 = 切换设备
+        if (!cb.checked) { cb.checked = true; return; }
+        state.gpuSelectedUuid = g.uuid;
+        var labs = box.querySelectorAll("label.check-chip");
+        for (var i = 0; i < labs.length; i++) {
+          var uu = labs[i].dataset.uuid;
+          var on = (uu === g.uuid);
+          labs[i].classList.toggle("on", on);
+          var c = labs[i].querySelector("input[type=checkbox]");
+          if (c) c.checked = on;
+          if (uu != null) state.gpuVisible[uu] = on; // visible 收敛为单选
+        }
+        syncGpuCardPick();        // 卡片高亮（现在只剩选中卡，恒常亮）
+        _renderGpuSelectedCard(); // 当前设备卡随选择切换
+        _updateGpuSelNotes();     // 趋势图标题「当前设备」备注
+        redrawGpuCharts();        // 趋势图 → 单设备曲线
+        renderGpuProcesses(state.gpuStatus ? (state.gpuStatus.processes || []) : []);
       });
       label.appendChild(cb);
       var tick = document.createElement("span");
@@ -2127,8 +2399,13 @@
 
   function applyGpuLive(d) {
     state.gpuLive = d;
+    // 1.7 Iris 单设备聚焦：新卡默认「未选中」（选中由 /api/gpu/status 解析，
+    // 监控优先）；此处不持久化空选中猜测——避免覆盖监控优先策略
+    var sel = state.gpuSelectedUuid;
     (d.gpus || []).forEach(function (g) {
-      if (state.gpuVisible[g.uuid] === undefined) state.gpuVisible[g.uuid] = true;
+      if (state.gpuVisible[g.uuid] === undefined) {
+        state.gpuVisible[g.uuid] = (sel != null && g.uuid === sel);
+      }
     });
     redrawGpuCharts();
   }
@@ -3530,7 +3807,6 @@
      懒建：避免 IIFE 顶层依赖 charts（脚本顺序 charts 先于 app，但懒建对
      挂载顺序免疫）。切窗后在途旧响应按 isCurrent 丢弃，不覆盖新选择。 */
   var _tpsReqGuard = null;
-  var _ovTpsReqGuard = null;
   /* §12-R2（§3）：异步竞态守卫——用量页 daily/summary、GPU live、today-hourly
      统一 createReqGuard 代次机制（与 _tpsReqGuard 同款：过期响应按 isCurrent
      丢弃）。覆盖六场景：用户切范围 / 自动轮询 / 离开再进入 / 服务切换 /
@@ -3559,31 +3835,27 @@
           downsampled: !!(d.downsample && d.downsample.applied),
         });
         renderThroughputMeta(d);
+        // 1.7 Iris：高级分析区「并发趋势」图——与吞吐图同源采样（同一 d.samples），
+        // 折叠时 chart() 返回 null 跳过，展开后由 toggle 处理器回填渲染
+        renderConcChart(d);
       })
       .catch(function (e) { console.warn("throughput failed:", e.message || e); });
   }
 
-  /* 1.6 阶段四（概览吞吐趋势）：滚动窗口 Prompt/Decode TPS 时序（窗口随吞吐端点）。
-     复用性能页 renderTpsChart 与 /api/throughput 端点（同一样本源）；
-     独立 15s 低频轮询（仅概览页）——图表数据只随采集节拍变化。 */
-  function refreshOvThroughput() {
-    // 1.6 阶段三：窗口随概览 seg（5/15/60 分钟）——后端同步重查，非前端切片
-    if (!_ovTpsReqGuard) _ovTpsReqGuard = charts.createReqGuard();
-    var seq = _ovTpsReqGuard.next();
-    return api.get("/api/throughput?minutes=" + state.ovThroughputMinutes)
-      .then(function (d) {
-        if (!_ovTpsReqGuard.isCurrent(seq)) return; // 过期响应：窗口已切换，丢弃（问题3）
-        state.ovThroughputData = d;
-        charts.renderTpsChart("ovTpsBox", "ovTps", d.samples || [], {
-          pollIntervalSec: state.pollIntervalSec,
-          lastActivityTs: d.last_activity_ts,
-          availableMinutes: d.available_minutes,
-          requestedMinutes: d.minutes,
-          gaps: d.gaps,
-          downsampled: !!(d.downsample && d.downsample.applied),
-        });
-      })
-      .catch(function (e) { console.warn("ov throughput failed:", e.message || e); });
+  /* 1.7 Iris：并发趋势图（性能页高级分析区）——与吞吐图同源采样（同一
+     throughputData.samples 的 requests_processing/requests_deferred）、同窗口。
+     d 省略时用缓存 state.throughputData（retheme / details 展开回填渲染）。 */
+  function renderConcChart(d) {
+    var src = d || state.throughputData;
+    if (!src || !LM.charts) return;
+    LM.charts.renderConcurrencyChart("chartConcBox", "chartConc", src.samples || [], {
+      pollIntervalSec: state.pollIntervalSec,
+      lastActivityTs: src.last_activity_ts,
+      availableMinutes: src.available_minutes,
+      requestedMinutes: src.minutes,
+      gaps: src.gaps,
+      downsampled: !!(src.downsample && src.downsample.applied),
+    });
   }
 
   /* 窗口加权平均 Summary（§46-§50）：Section Header 下轻量一行，非大卡。 */
@@ -3683,6 +3955,9 @@
   }
   var STRATA_MODALITY_LABELS = { text: "文本", image: "图像", audio: "音频", video: "视频" };
 
+  // 1.7 Iris：记录上一次 provider，用于检测 llama→strata 切换（回填高级分析分桶表）
+  var _lastProviderForAdv = null;
+
   function applyProviderLayout(provider) {
     var isStrata = provider === "strata";
     var only = $("strataOnly");
@@ -3710,6 +3985,18 @@
       lbl("llmParamsLabel", "参数量"); lbl("llmSizeLabel", "模型文件大小");
       lbl("llmBuildLabel", "llama.cpp 构建");
     }
+    // 1.7 Iris：延迟图空态——llama.cpp 无延迟 histogram（TTFT/ITL/E2E 分位数
+    // 仅 Strata 提供），清空残留图表并显示明确空态（provider 切换即时生效；
+    // applyStatus 每 2s 调本函数，幂等）
+    if (charts.setEmpty) {
+      charts.setEmpty("chartLatTrendBox", !isStrata,
+        "llama.cpp 后端无延迟 histogram",
+        "TTFT / ITL / E2E 分位数由 Strata 提供（Prometheus histogram）；逐请求首 Token 延迟见「性能分析 → 请求历史」。");
+    }
+    // 1.7 Iris：llama→strata 切换——回填高级分析区的长上下文基线分桶表
+    // （进页刷新只在已是 strata 时触发；此处覆盖停留在性能页时切换后端的场景）
+    if (isStrata && _lastProviderForAdv && _lastProviderForAdv !== "strata") refreshAdvBuckets();
+    _lastProviderForAdv = provider;
   }
 
   function refreshStrataLive() {
@@ -4138,6 +4425,46 @@
       .catch(function (e) { console.warn("strata latency failed:", e.message || e); });
   }
 
+  /* 1.7 Iris：长上下文基线——上下文长度分桶表（性能页高级分析区，仅 Strata）。
+     数据源 /api/perf/stats（服务端全量聚合 stats.context_buckets，按 prompt 长度分桶，
+     与上方双图的分钟级窗口无关）；空桶由服务端省略；拉取失败/无数据 → "—"，不外推。 */
+  function refreshAdvBuckets() {
+    var tbody = $("perfAdvBuckets");
+    var hint = $("perfAdvBucketsHint");
+    if (!tbody) return Promise.resolve();
+    function num(v, digits) {
+      return v == null || isNaN(v) ? F.NA : Number(v).toFixed(digits);
+    }
+    function rate(v) {
+      return v == null || isNaN(v) ? F.NA : F.formatRatio(v);
+    }
+    return api.get("/api/perf/stats").then(function (data) {
+      var st = (data && data.stats) || null;
+      var buckets = (st && st.context_buckets) || [];
+      if (!buckets.length) {
+        tbody.innerHTML = '<tr><td colspan="8">' + F.NA + " 无数据（窗口内无带 prompt 长度的请求）</td></tr>";
+        if (hint) hint.textContent = "按 Prompt 长度分桶（服务端全量聚合，与上方双图的分钟级窗口无关）；空桶不显示；— 表示无数据，不外推。";
+        return;
+      }
+      tbody.innerHTML = buckets.map(function (b) {
+        /* data-label：移动端 mobile-card-table 行卡片的列标签（mobile.css attr(data-label)） */
+        return "<tr><td>" + (b.label != null ? String(b.label) : F.NA) + "</td>" +
+          "<td data-label=\"样本\">" + (b.n != null ? F.formatInt(b.n) : F.NA) + "</td>" +
+          "<td data-label=\"Decode 均值\">" + num(b.decode_mean, 1) + "</td>" +
+          "<td data-label=\"中位\">" + num(b.decode_median, 1) + "</td>" +
+          "<td data-label=\"P95\">" + num(b.decode_p95, 1) + "</td>" +
+          "<td data-label=\"首 Token 均值\">" + num(b.ttft_mean, 2) + " s</td>" +
+          "<td data-label=\"接受率\">" + rate(b.accept_rate) + "</td>" +
+          "<td data-label=\"缓存读取率\">" + rate(b.cache_reuse_rate) + "</td></tr>";
+      }).join("");
+      if (hint) hint.textContent = "按 Prompt 长度分桶（服务端全量聚合，与上方双图的分钟级窗口无关）；空桶不显示；— 表示无数据，不外推。";
+    }).catch(function (e) {
+      tbody.innerHTML = '<tr><td colspan="8">' + F.NA + " 加载失败（" + (e && e.message ? e.message : e) + "）</td></tr>";
+      if (hint) hint.textContent = "按 Prompt 长度分桶（服务端全量聚合）；— 表示无数据。";
+      console.warn("perf stats buckets failed:", e && e.message ? e.message : e);
+    });
+  }
+
   function refreshStrataHwTrend() {
     if (state.provider !== "strata") return Promise.resolve();
     return api.get("/api/strata/hardware-trend?minutes=" + strataHwTrendMinutes)
@@ -4562,23 +4889,14 @@
             { value: 1440, label: "24 小时" },
           ], state.throughputRangeMinutes, function (v) {
             state.throughputRangeMinutes = v;
+            // 1.7 Iris：双图共享同一时间轴——延迟图（高级分析区）跟随吞吐窗口
+            strataLatencyMinutes = v;
             refreshThroughput();
+            refreshStrataLatency();
           })
         : null;
       // 推理性能页：MTP 范围（今天/7天/30天/全部，默认今天；控制整个 MTP Section）
       var perfMtpEl = $("perfMtpRange");
-      // 概览页：吞吐趋势窗口 seg（5/15/60 分钟，1.6 阶段三；切换即后端重查）
-      var ovTpsEl = $("ovThroughputRange");
-      if (ovTpsEl) {
-        ui.segmented(ovTpsEl, [
-            { value: 5, label: "5 分钟" },
-            { value: 15, label: "15 分钟" },
-            { value: 60, label: "60 分钟" },
-          ], state.ovThroughputMinutes, function (v) {
-            state.ovThroughputMinutes = v;
-            refreshOvThroughput();
-          });
-      }
       perfMtpSeg = perfMtpEl
         ? ui.segmented(perfMtpEl, [
             { value: "today", label: "今天" },
@@ -4602,18 +4920,8 @@
             if (state.mtpData) applyMtpRange(state.mtpData);
           })
         : null;
-      // 1.3.2：Strata 延迟分布范围（15分钟/1小时/6小时，默认 1 小时）
-      var stLatEl = $("stLatencyRange");
-      if (stLatEl) {
-        ui.segmented(stLatEl, [
-          { value: 15, label: "15 分钟" },
-          { value: 60, label: "1 小时" },
-          { value: 360, label: "6 小时" },
-        ], strataLatencyMinutes, function (v) {
-          strataLatencyMinutes = v;
-          refreshStrataLatency();
-        });
-      }
+      // 1.7 Iris：延迟分布范围选择器已移除——双图共享同一时间轴，窗口由
+      // #perfThroughputRange 统一驱动（见上方 perfTpsSeg 回调，strataLatencyMinutes 随动）
       // 1.3.2：Strata PCIe 吞吐趋势范围（15分钟/1小时/6小时，默认 1 小时）
       var stHwEl = $("stHwTrendRange");
       if (stHwEl) {
@@ -4752,9 +5060,6 @@
       // Round-6：概览页数据统一走 /api/overview 只读聚合端点（service/usage/
       // inference/system/gpus/integrity/attention 一次取齐，按域隔离渲染）。
       refreshOverview();
-      // 1.6 阶段四：吞吐趋势图（初始化实例 + 首拉；15s 低频轮询见 ovThroughput）
-      charts.ensurePageCharts(["ovTps"]);
-      refreshOvThroughput();
       // /api/status 仍驱动全局状态徽章 / 离线 InfoBar / 性能页摘要（与 overview 互补）。
       refreshStatus();
     });
@@ -4765,6 +5070,18 @@
     });
     LM.nav.registerPage("performance", function () {
       charts.ensurePageCharts(["chartTps", "chartMtp", "chartMtpPos", "chartPcie", "chartLatTrend"]);
+      // 1.7 Iris：高级分析区（#perfAdvanced）内的并发图——折叠时 chart() 因
+      // 容器无尺寸返回 null（惰性初始化），展开后回填初始化 + 用缓存数据渲染。
+      // dataset 守卫防止重复进页叠加监听。
+      var advEl = $("perfAdvanced");
+      if (advEl && !advEl.dataset.concWired) {
+        advEl.dataset.concWired = "1";
+        advEl.addEventListener("toggle", function () {
+          if (!advEl.open) return;
+          charts.ensurePageCharts(["chartConc"]);
+          renderConcChart();
+        });
+      }
       // Round 5 推理性能页：实时摘要 + 运行时 + 活跃Slot（status/runtime/slots 同源刷新）
       refreshStatus(); refreshRuntime();
       // Slot 监控（一次 /api/llama/slots 驱动：顶部活跃 Slot + 运行时活跃/总 Slot +
@@ -4777,6 +5094,8 @@
       // 1.3.2：Strata 延迟分布 + PCIe 吞吐趋势（仅 strata 后端）
       refreshStrataLatency();
       refreshStrataHwTrend();
+      // 1.7 Iris：长上下文基线分桶表（高级分析区，仅 Strata；/api/perf/stats 全量聚合）
+      if (state.provider === "strata") refreshAdvBuckets();
       // 1.3.2：llama.cpp Router 实例 + LoRA（仅 llama 后端）
       refreshLlamaRouter();
       refreshLlamaLora();
@@ -4795,6 +5114,8 @@
     LM.nav.registerPage("gpu", function () {
       charts.ensurePageCharts(["chartGpuUtil", "chartGpuPower", "chartGpuTemp", "chartGpuFan", "chartGpuClock", "chartGpuEnergy"]);
       refreshGpuStatus(); refreshGpuLive(); refreshGpuDaily();
+      // 1.7 Iris：最近请求 + 设备级事件——仅进页刷新（数据变化慢，不加 2s 轮询）
+      loadGpuRecentRequests(); loadGpuEvents();
     });
     LM.nav.registerPage("history", function () {
       charts.ensurePageCharts(["chartHistoryTrend"]);
@@ -4805,6 +5126,9 @@
     LM.nav.registerPage("settings", function () {
       if (!LM.settings.isLoaded()) LM.settings.loadSettings();
       else LM.settings.loadAppIntegration();
+      // v1.7：设置「关于」分组 →「版本与诊断」卡同步（loadAbout 回写关于页
+      // 常驻元素 + 设置卡，低频只读，进页刷新一次）
+      LM.settings.loadAbout();
     });
     LM.nav.registerPage("about", function () {
       LM.settings.loadAbout();
@@ -4827,11 +5151,6 @@
     LM.poll.register("overview", {
       intervalMs: R, visibleIntervalMs: R, visibleOnly: true, pages: ["overview"],
       run: function () { if (LM.nav.currentPage() === "overview") return refreshOverview(); },
-    });
-    // 1.6 阶段四：概览吞吐趋势（15s——图表数据只随采集节拍变化；仅概览页）
-    LM.poll.register("ovThroughput", {
-      intervalMs: 15000, visibleIntervalMs: 15000, visibleOnly: true, pages: ["overview"],
-      run: function () { if (LM.nav.currentPage() === "overview") return refreshOvThroughput(); },
     });
     // 摘要/质量（Overview bootstrap + Usage/History 共用；1.5.0 C9 修复：
     // visibleOnly:false 每 2s 全局空转 -> 收敛到消费页面 + 隐藏跳过）
@@ -5029,7 +5348,8 @@
       run: function () {
         if (!LM.system) return;
         var p = LM.nav.currentPage();
-        if (p === "system" || (p === "settings" && LM.settings.activeSection() === "system")) {
+        // v1.7：设置分组「检测与采样」（旧 system 分区并入 detect）
+        if (p === "system" || (p === "settings" && LM.settings.activeSection() === "detect")) {
           return LM.system.refreshSensors();
         }
       },
@@ -5051,7 +5371,8 @@
     LM.poll.register("updatesProgress", {
       intervalMs: 1000, visibleOnly: true, pages: ["settings"],
       run: function () {
-        if (LM.nav.currentPage() === "settings" && LM.settings.activeSection() === "updates") {
+        // v1.7：设置分组「关于」（旧 updates 分区并入 about）
+        if (LM.nav.currentPage() === "settings" && LM.settings.activeSection() === "about") {
           return LM.settings.loadUpdateStatus();
         }
       },

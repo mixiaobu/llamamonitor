@@ -2953,6 +2953,9 @@ class Database:
         limit: int = 30,
         title_match_types: list[str] | None = None,
         category_exclude: list[str] | None = None,
+        source: str | None = None,
+        server_url: str | None = None,
+        model: str | None = None,
     ) -> list[dict]:
         """
         按范围/分类/最低级别/关键词查询 monitor_events（timestamp DESC, id DESC），
@@ -2962,6 +2965,9 @@ class Database:
         让"按看到的标题搜索"也命中（与 raw LIKE 并列 OR）。
         category_exclude：NOT IN 排除集（B7「其它」兜底桶 = 不在已知映射的
         event_type；与 category IN 互斥使用）。
+        source / server_url / model（v1.7 Iris 历史页）：提供商/来源精确匹配
+        source 列；server_url / model 匹配 details_json 内字段（json_extract
+        精确匹配——详情未记录该字段的事件不命中，前端下拉选项即来自同字段）。
         """
         sql = "SELECT * FROM monitor_events WHERE 1=1"
         args: list = []
@@ -2977,6 +2983,22 @@ class Database:
         if category_exclude:
             sql += " AND event_type NOT IN (" + ",".join("?" for _ in category_exclude) + ")"
             args.extend(category_exclude)
+        if source:
+            # v1.7 Iris 历史页：提供商/来源筛选（source 列精确匹配）
+            sql += " AND source = ?"
+            args.append(source)
+        if server_url:
+            # v1.7 Iris 历史页：服务器筛选——仅匹配详情记录了 $.url 的事件
+            # （record_event 写入的 details_json 恒为合法 JSON；json_valid 兜历史脏数据）
+            sql += " AND json_valid(details_json) AND json_extract(details_json, '$.url') = ?"
+            args.append(server_url)
+        if model:
+            # v1.7 Iris 历史页：模型筛选——$.model（Strata 模型加载）或
+            # $.model_alias（model_changed 模型切换）精确匹配
+            sql += (" AND json_valid(details_json)"
+                    " AND (json_extract(details_json, '$.model') = ?"
+                    " OR json_extract(details_json, '$.model_alias') = ?)")
+            args.extend([model, model])
         if min_severity:
             # 级别序 info < warning < error：min_severity="warning" -> 只留 warning+error
             if min_severity == "warning":
@@ -3006,6 +3028,52 @@ class Database:
             d["details"] = _json_loads(d.pop("details_json", None))
             out.append(d)
         return out
+
+    def clear_events(self) -> int:
+        """
+        v1.7 Iris 历史页「清空事件列表」：删除全部 monitor_events（手动触发，
+        仅本地）。data_gaps / live_samples / daily 聚合 / 计数器基线不受影响。
+        返回删除行数。
+
+        与 clear_live_samples_threadsafe 同模式：DELETE 在调用线程新建的独立
+        连接上执行（busy_timeout 覆盖锁等待），不触碰缓存的 self._conn。
+        """
+        conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_MS / 1000.0)
+        try:
+            with conn:
+                deleted = conn.execute("DELETE FROM monitor_events").rowcount
+        finally:
+            conn.close()
+        logger.info("Monitor events cleared: %d row(s) deleted", deleted)
+        return deleted
+
+    def get_event_facets(self, start_ts: float | None = None,
+                         end_ts: float | None = None) -> dict:
+        """
+        v1.7 Iris 历史页事件筛选下拉数据源：范围内事件详情中出现过的
+        distinct 服务器 URL（$.url）与模型（$.model / $.model_alias）。
+        与 get_events_range 的 server_url / model 过滤同字段同口径（精确匹配）。
+        """
+        conn = self._connect()
+        where = "WHERE details_json IS NOT NULL AND json_valid(details_json)"
+        args: list = []
+        if start_ts is not None:
+            where += " AND timestamp >= ?"
+            args.append(int(start_ts))
+        if end_ts is not None:
+            where += " AND timestamp < ?"
+            args.append(int(end_ts))
+        servers = [r[0] for r in conn.execute(
+            "SELECT DISTINCT json_extract(details_json, '$.url') FROM monitor_events "
+            + where + " AND json_extract(details_json, '$.url') IS NOT NULL ORDER BY 1",
+            args).fetchall()]
+        models = [r[0] for r in conn.execute(
+            "SELECT DISTINCT v FROM (SELECT json_extract(details_json, '$.model') AS v"
+            " FROM monitor_events " + where +
+            " UNION SELECT json_extract(details_json, '$.model_alias') FROM monitor_events "
+            + where + ") WHERE v IS NOT NULL ORDER BY 1",
+            args + args).fetchall()]
+        return {"servers": servers, "models": models}
 
     def get_live_bounds(self) -> tuple[float | None, float | None]:
         """(最早, 最近) live 样本时间戳——"监测开始时间" 与 最后采样。无数据 -> (None, None)。"""

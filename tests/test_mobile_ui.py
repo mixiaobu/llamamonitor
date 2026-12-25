@@ -5,7 +5,7 @@
 - 真 Mobile 模式（≤760px）：Bottom Navigation（1.1.3：5 核心页）+
   每页页头 ••• overflow More Sheet（focus trap + 滚动锁）+ safe-area
 - 表格 → Card Rows（td[data-label] 注入 + 显式 .mobile-card-table CSS 规则）
-- Settings 横向 tabs + sticky save bar
+- Settings 两级页（分组列表 → 分组详情，v1.7 Iris）+ sticky save bar
 - Touch / tooltip / remote read-only / 逐页 max-width
 - 设计 token 唯一视觉源（mobile 变量存在）
 
@@ -145,17 +145,26 @@ class TableCardRowTests(unittest.TestCase):
 
 
 class SettingsMobileTests(unittest.TestCase):
-    """Settings ≤760px：单行横向 tabs + sticky save bar + 未保存守卫。"""
+    """Settings ≤760px：两级页（分组列表 → 分组详情）+ sticky save bar + 未保存守卫。"""
 
     @classmethod
     def setUpClass(cls):
         cls.mobile_css = _read("css/mobile.css")
         cls.settings_js = _read("js/settings.js")
 
-    def test_settings_rail_single_row(self):
-        self.assertIn("flex-wrap: nowrap", self.mobile_css,
-                      "settings rail 必须单行（禁多行 wrap）")
-        self.assertIn("overflow-x: auto", self.mobile_css, "rail 需可横滚")
+    def test_settings_mobile_two_level(self):
+        # v1.7 Iris：一级 m-list = 分组列表（rail 即列表，pane 隐藏）；
+        # 二级 m-detail = 分组详情（rail 隐藏，顶部返回条）。类由 settings.js 切换。
+        self.assertIn("#page-settings.m-list .settings-pane", self.mobile_css,
+                      "一级（分组列表）必须隐藏详情 pane")
+        self.assertIn("#page-settings.m-detail .settings-rail", self.mobile_css,
+                      "二级（分组详情）必须隐藏分组列表")
+        self.assertIn(".settings-mobile-bar", self.mobile_css, "二级需要顶部返回条")
+        self.assertIn("renderMobileLevel", self.settings_js,
+                      "settings.js 必须切换 m-list/m-detail 类")
+        self.assertIn("backToMobileList", self.settings_js, "返回条必须接回分组列表")
+        self.assertIn('(max-width: 760px), (orientation: landscape) and (max-height: 480px)',
+                      self.settings_js, "JS 断点必须与 mobile.css 一致")
 
     def test_settings_sticky_save_bar_above_bottom_nav(self):
         # save bar 固定，bottom = bottom-nav 高度 + safe-area

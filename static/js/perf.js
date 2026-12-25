@@ -70,7 +70,7 @@
   /* 相关性指标对（键 = /api/perf/stats correlations 字段） */
   var CORR_LABELS = [
     ["accept_vs_decode", "草稿接受率 vs Decode 速度"],
-    ["reuse_vs_prefill", "缓存复用率 vs Prefill 速度"],
+    ["reuse_vs_prefill", "缓存读取率 vs Prefill 速度"],
     ["hit_vs_decode", "专家命中率 vs Decode 速度"],
     ["pcie_vs_decode", "PCIe 占用 vs Decode 速度"],
   ];
@@ -601,8 +601,9 @@
       rows += '<tr data-cfg-row="' + c.id + '"'
         + (state.detailId === c.id ? ' class="cfg-selected"' : "") + ">"
         + '<td data-label="选择">'
-        + '<button class="btn small perf-ab' + (c.id === aId ? " perf-ab-on" : "") + '" data-cmp-a="' + c.id + '" type="button" title="设为基准 A">A</button> '
-        + '<button class="btn small perf-ab' + (c.id === bId ? " perf-ab-on" : "") + '" data-cmp-b="' + c.id + '" type="button" title="设为对比 B">B</button></td>'
+        /* 1.7 Iris：A=绿（基准）/ B=蓝（对比）——常驻类名驱动配色（pages.css .perf-ab-a/-b） */
+        + '<button class="btn small perf-ab perf-ab-a' + (c.id === aId ? " perf-ab-on" : "") + '" data-cmp-a="' + c.id + '" type="button" title="设为基准 A（绿）">A</button> '
+        + '<button class="btn small perf-ab perf-ab-b' + (c.id === bId ? " perf-ab-on" : "") + '" data-cmp-b="' + c.id + '" type="button" title="设为对比 B（蓝）">B</button></td>'
         + '<td class="al" data-label="名称">' + nameCell + "</td>"
         + '<td class="al" data-label="备注">' + esc(c.note || "—") + "</td>"
         + '<td class="al" data-label="模型">' + esc(cfg.model || "—") + "</td>"
@@ -785,18 +786,20 @@
     "排队均值 s": "down",
     "草稿接受率（加权）": "up",
     "草稿覆盖率": "up",
-    "命中率均值": "up",
+    /* 1.7 Iris：缓存命中（实测）与 KV 容量（配置）分离——
+       缓存读取率 = 前缀缓存命中的 prompt token 占比；专家命中率 = MoE 专家缓存命中 */
+    "专家命中率": "up",
     "输出 Token": null,
-    "缓存复用率": "up",
+    "缓存读取率": "up",
   };
   /* 率类指标 Δ 用百分点（pp），其余用相对 % */
-  var METRIC_PP = { "草稿接受率（加权）": 1, "草稿覆盖率": 1, "命中率均值": 1, "缓存复用率": 1 };
+  var METRIC_PP = { "草稿接受率（加权）": 1, "草稿覆盖率": 1, "专家命中率": 1, "缓存读取率": 1 };
   function ppVal(label, p) {
     switch (label) {
       case "草稿接受率（加权）": return p.drafts.rate;
       case "草稿覆盖率": return p.drafts.coverage;
-      case "命中率均值": return p.hit_rate.mean;
-      case "缓存复用率": return p.cache_reuse_rate;
+      case "专家命中率": return p.hit_rate.mean;
+      case "缓存读取率": return p.cache_reuse_rate;
       default: return null;
     }
   }
@@ -845,10 +848,13 @@
       return;
     }
     if (meta) {
-      // 1.7：首行展示名称或模型（任务书：对比首行展示名称/模型）
+      // 1.7：首行展示名称或模型（任务书：对比首行展示名称/模型）；
+      // 1.7 Iris：A=绿 B=蓝 标签（与配置页 A/B 按钮同色）
       var na = a.name || (a.config && a.config.model) || ("#" + a.id);
       var nb = b.name || (b.config && b.config.model) || ("#" + b.id);
-      meta.textContent = "A：" + na + " vs B：" + nb;
+      meta.innerHTML = '<span class="cmp-ab-tag cmp-a-tag">A</span> ' + esc(na)
+        + ' <span class="cmp-vs">vs</span> '
+        + '<span class="cmp-ab-tag cmp-b-tag">B</span> ' + esc(nb);
     }
     var ca = a.config || {}, cb = b.config || {};
     /* 参数差异：按优先级排序（上下文 / KV / 投机参数在前） */
@@ -866,43 +872,78 @@
     var rows = diffRows.map(function (r) { return r.html; }).join("");
     var html =
       '<div class="perf-subhead">参数差异</div>'
-      + '<table class="table-full table-perf-cmp"><thead><tr><th class="al">参数</th><th class="al">A</th><th class="al">B</th></tr></thead><tbody>'
+      + '<table class="table-full table-perf-cmp"><thead><tr><th class="al">参数</th><th class="al cmp-col-a">A</th><th class="al cmp-col-b">B</th></tr></thead><tbody>'
       + (rows || '<tr><td colspan="3">两份档案参数完全一致</td></tr>')
       + "</tbody></table>"
       + '<div class="stat-hint">差异参数 ' + diffs + " 项（仅列出值不同者；上下文 / KV / 投机参数优先展示）。</div>";
 
-    /* 性能对比：4 列（指标/A/B/变化），方向语义 + 样本量（任务书） */
+    /* 性能对比：4 列（指标/A/B/变化），方向语义 + 样本量（任务书）
+       1.7 Iris：分组行（基础/速度/延迟/缓存命中/推测解码）+ KV 容量（配置值）独立组——
+       缓存命中（实测读取率）与 KV 容量（配置容量）分离展示；A 列绿 / B 列蓝 */
     var pa = profileStat(a.id), pb = profileStat(b.id);
     html += '<div class="perf-subhead">性能对比（' + esc(rangeLabel()) + "）</div>";
     if (!pa && !pb) {
-      html += '<div class="stat-hint">当前筛选范围内无请求数据，无法对比性能。</div>';
-    } else {
-      var metrics = [
+      html += '<div class="stat-hint">当前筛选范围内无请求数据，无法对比性能（下方 KV 容量对比仍有效）。</div>';
+    }
+    var groups = [
+      { name: "基础", rows: [
         ["样本数", function (p) { return p ? fmtNum(p.n) : "—"; }],
+        ["输出 Token", function (p) { return p ? fmtNum(p.tokens.output) : "—"; }],
+      ] },
+      { name: "速度", rows: [
         ["Decode 均值 tok/s", function (p) { return p ? fmtNum(p.decode_tok_s.mean, 1) : "—"; }],
         ["Decode 中位 tok/s", function (p) { return p ? fmtNum(p.decode_tok_s.median, 1) : "—"; }],
         ["Decode P95 tok/s", function (p) { return p ? fmtNum(p.decode_tok_s.p95, 1) : "—"; }],
+      ] },
+      { name: "延迟", rows: [
         ["首 Token 均值 s", function (p) { return p ? fmtNum(p.first_token_s.mean, 2) : "—"; }],
         ["首 Token P95 s", function (p) { return p ? fmtNum(p.first_token_s.p95, 2) : "—"; }],
         ["排队均值 s", function (p) { return p ? fmtNum(p.queue_s.mean, 2) : "—"; }],
+      ] },
+      { name: "缓存命中（实测）", rows: [
+        /* 缓存读取率 = 前缀缓存读取的 prompt token 占比（Σcached/(Σcached+Σprompt_new)）
+           ——缓存命中模型必须显示该项（Iris 任务书） */
+        ["缓存读取率", function (p) { return p ? fmtPct(p.cache_reuse_rate) : "—"; }],
+        ["专家命中率", function (p) { return p ? fmtPct(p.hit_rate.mean) : "—"; }],
+      ] },
+      { name: "推测解码", rows: [
         ["草稿接受率（加权）", function (p) { return p ? fmtPct(p.drafts.rate) : "—"; }],
         ["草稿覆盖率", function (p) { return p ? fmtPct(p.drafts.coverage) : "—"; }],
-        ["命中率均值", function (p) { return p ? fmtPct(p.hit_rate.mean) : "—"; }],
-        ["输出 Token", function (p) { return p ? fmtNum(p.tokens.output) : "—"; }],
-        ["缓存复用率", function (p) { return p ? fmtPct(p.cache_reuse_rate) : "—"; }],
-      ];
-      var rows2 = "";
-      metrics.forEach(function (m) {
-        var sa = m[1](pa), sb = m[1](pb);
-        rows2 += '<tr><td class="al" data-label="指标">' + esc(m[0]) + '</td><td data-label="A">' + esc(sa)
-          + '</td><td data-label="B">' + esc(sb) + '</td><td data-label="变化">' + deltaCell(m[0], pa, pb) + "</td></tr>";
+      ] },
+    ];
+    var rows2 = "";
+    if (pa || pb) {
+      groups.forEach(function (g) {
+        rows2 += '<tr class="cmp-group-row"><td colspan="4">' + esc(g.name) + "</td></tr>";
+        g.rows.forEach(function (m) {
+          var sa = m[1](pa), sb = m[1](pb);
+          rows2 += '<tr><td class="al" data-label="指标">' + esc(m[0]) + '</td><td data-label="A">' + esc(sa)
+            + '</td><td data-label="B">' + esc(sb) + '</td><td data-label="变化">' + deltaCell(m[0], pa, pb) + "</td></tr>";
+        });
       });
-      html += '<table class="table-full table-perf-cmp"><thead><tr><th class="al">指标</th><th>A</th><th>B</th><th>变化（B vs A）</th></tr></thead><tbody>'
-        + rows2 + "</tbody></table>";
-      // 1.7：样本量说明（任务书：对比必须展示样本量）
+    }
+    /* KV 容量组：配置值（非实测字节数——后端未提供 per-profile KV 字节大小），
+       独立于请求数据、恒可对比；变化列 "—" */
+    rows2 += '<tr class="cmp-group-row"><td colspan="4">KV 容量（配置值）</td></tr>';
+    [
+      ["KV 缓存类型", fmtCfgVal(ca.kv), fmtCfgVal(cb.kv)],
+      ["KV 常驻 Token", fmtCfgVal(ca.kv_resident), fmtCfgVal(cb.kv_resident)],
+      ["会话缓存 MiB", fmtCfgVal(ca.conversation_cache_mib), fmtCfgVal(cb.conversation_cache_mib)],
+      ["会话缓存槽位", fmtCfgVal(ca.conversation_cache_slots), fmtCfgVal(cb.conversation_cache_slots)],
+      ["专家缓存 MiB", fmtCfgVal(ca.expert_cache_mib), fmtCfgVal(cb.expert_cache_mib)],
+    ].forEach(function (r) {
+      rows2 += '<tr><td class="al" data-label="指标">' + esc(r[0]) + '</td><td data-label="A">'
+        + esc(r[1]) + '</td><td data-label="B">' + esc(r[2]) + '</td><td data-label="变化">—</td></tr>';
+    });
+    html += '<table class="table-full table-perf-cmp"><thead><tr><th class="al">指标</th><th class="cmp-col-a">A</th><th class="cmp-col-b">B</th><th>变化（B vs A）</th></tr></thead><tbody>'
+      + rows2 + "</tbody></table>";
+    // 1.7：样本量说明（任务书：对比必须展示样本量）+ 缓存/KV 口径说明
+    if (pa || pb) {
       html += '<div class="stat-hint">样本量：A n=' + (pa ? pa.n : 0) + " · B n=" + (pb ? pb.n : 0)
         + "（服务端全量聚合，与当前筛选同口径；n&lt;5 仅供参考）。</div>";
     }
+    html += '<div class="stat-hint">缓存读取率 = 前缀缓存读取的 prompt token 占比（实测）；KV 容量为配置值'
+      + "（后端未提供 per-profile KV 字节大小），两者口径不同，分开列示。</div>";
 
     /* 可比性提示（任务书 §4：样本不足或条件不可比时明确提示） */
     var notes = [];
@@ -927,7 +968,7 @@
       var kra = pa.cache_reuse_rate, krb = pb.cache_reuse_rate;
       if (kra !== null && kra !== undefined && krb !== null && krb !== undefined
         && Math.abs(kra - krb) > 0.2) {
-        notes.push("缓存复用分布不同（A " + fmtPct(kra) + " / B " + fmtPct(krb)
+        notes.push("缓存读取分布不同（A " + fmtPct(kra) + " / B " + fmtPct(krb)
           + "），Decode / Prefill 速度受前缀缓存命中率影响。");
       }
     }
@@ -966,9 +1007,9 @@
         case "排队均值 s": return p.queue_s.mean;
         case "草稿接受率（加权）": return p.drafts.rate;
         case "草稿覆盖率": return p.drafts.coverage;
-        case "命中率均值": return p.hit_rate.mean;
+        case "专家命中率": return p.hit_rate.mean;
         case "输出 Token": return p.tokens.output;
-        case "缓存复用率": return p.cache_reuse_rate;
+        case "缓存读取率": return p.cache_reuse_rate;
         default: return null;
       }
     }
@@ -1376,7 +1417,7 @@
       lines.push("## 摘要");
       lines.push("");
       lines.push("- 输出 Token 共 " + fmtNum(st.tokens.output)
-        + "；缓存复用率 " + fmtPct(st.cache_reuse_rate)
+        + "；缓存读取率 " + fmtPct(st.cache_reuse_rate)
         + "；草稿加权接受率 " + fmtPct(st.drafts.rate));
       lines.push("- Decode tok/s：均值 " + fmtNum(st.decode_tok_s.mean, 1)
         + " / 中位 " + fmtNum(st.decode_tok_s.median, 1)
@@ -1613,7 +1654,7 @@
       }
       var cr2 = (st.correlations || {}).reuse_vs_prefill || {};
       if (cr2.r !== null && cr2.r !== undefined) {
-        tips.push("缓存复用率与 Prefill 速度呈" + corrStrength(cr2.r) + "（r=" + Number(cr2.r).toFixed(3)
+        tips.push("缓存读取率与 Prefill 速度呈" + corrStrength(cr2.r) + "（r=" + Number(cr2.r).toFixed(3)
           + "，n=" + cr2.n + "）——仅供排查方向，不构成因果结论。");
       }
       if ((an.non_stop_finish || 0) > 0 || (an.zero_output || 0) > 0 || (an.ttft_outliers_gt_10s || 0) > 0) {

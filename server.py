@@ -3351,9 +3351,14 @@ def build_app(
         end_date: str | None = None,
         category: str | None = None,
         search: str | None = None,
+        min_severity: str | None = None,
+        source: str | None = None,
+        server: str | None = None,
+        model: str | None = None,
     ) -> Response:
         """
         监控事件 CSV（UTF-8 BOM）。遵守当前时间范围 + 分类/搜索筛选（§206-210）。
+        v1.7 Iris：与事件列表同口径——补 min_severity/source/server/model 筛选。
         分页拉取全部范围内事件。字段 timestamp/category/event_type/display_title/
         source/detail/severity/raw_event_type（§208）。
         """
@@ -3361,13 +3366,19 @@ def build_app(
         cat_types, cat_excl = _event_category_filter(category)
         search = (search or "").strip() or None
         title_types = _event_title_match_types(search) if search else None
+        if min_severity not in (None, "warning", "error"):
+            min_severity = None
         all_rows: list[dict] = []
         cursor = None
         while True:
             rows = db.get_events_range(start_ts=start_ts, end_ts=end_ts, category=cat_types,
                                        category_exclude=cat_excl,
+                                       min_severity=min_severity,
                                        search=search, cursor=cursor, limit=200,
-                                       title_match_types=title_types)
+                                       title_match_types=title_types,
+                                       source=(source or "").strip() or None,
+                                       server_url=(server or "").strip() or None,
+                                       model=(model or "").strip() or None)
             all_rows.extend(rows)
             if not rows or len(rows) < 200:
                 break
@@ -4639,6 +4650,10 @@ def build_app(
             return None, None
         if category == "其它":
             return None, list(EVENT_PRESENTATION.keys())
+        if category == "配置变更":
+            # v1.7 Iris：横向伪分类（不在 EVENT_PRESENTATION 的 category 集合里）——
+            # 模型切换 + 数据库结构升级算「配置变更」；状态/重启类变化不算
+            return ["model_changed", "migration"], None
         return _EVENT_CATEGORY_TYPES.get(category), None
 
     @app.get("/api/events")
@@ -4651,6 +4666,9 @@ def build_app(
         min_severity: str | None = None,
         search: str | None = None,
         cursor: str | None = None,
+        source: str | None = None,
+        server: str | None = None,
+        model: str | None = None,
     ) -> dict:
         """
         监控事件（时间倒序 + 范围/分类/级别/搜索 + cursor 分页）。
@@ -4659,6 +4677,9 @@ def build_app(
         display_category / display_severity（前端主 UI 不再出现 sleep_gap 等
         raw key）。raw event_type 仍原样返回（Developer Detail 用）。
         未知 event_type -> display_title="未知事件"，category 兜底"其它"，不崩（§145）。
+        v1.7 Iris：新增 source（提供商/来源）/ server / model 筛选 +
+        「配置变更」伪分类（model_changed + migration）。server/model 匹配
+        details_json 字段（$.url / $.model / $.model_alias），与 /api/events/facets 同口径。
         """
         start_ts, end_ts = _history_range_ts(preset, start_date, end_date)
         cat_types, cat_excl = _event_category_filter(category)
@@ -4673,11 +4694,15 @@ def build_app(
             min_severity = None
         search = (search or "").strip() or None
         title_types = _event_title_match_types(search) if search else None
+        source = (source or "").strip() or None
+        server = (server or "").strip() or None
+        model = (model or "").strip() or None
         rows = db.get_events_range(start_ts=start_ts, end_ts=end_ts, category=cat_types,
                                    category_exclude=cat_excl,
                                    min_severity=min_severity, search=search,
                                    cursor=cur, limit=limit + 1,
-                                   title_match_types=title_types)
+                                   title_match_types=title_types,
+                                   source=source, server_url=server, model=model)
         has_more = len(rows) > limit
         rows = rows[:limit]
         next_cursor = None
@@ -4718,8 +4743,43 @@ def build_app(
             # 供前端分类 Filter 的可选项（固定展示顺序；前端按当前数据计数显示）
             # B7（1.5.0 阶段四）：补「其它」——未知 event_type 兜底桶（_present
             # fallback 同字）一直存在于数据与导出 CSV，筛选下拉缺它导致不可筛选。
-            "categories": ["服务", "应用", "系统", "GPU", "传感器", "数据库", "备份", "更新", "其它"],
+            # v1.7 Iris：补「配置变更」伪分类（_event_category_filter 同字）。
+            "categories": ["服务", "应用", "系统", "GPU", "传感器", "数据库", "备份", "更新", "配置变更", "其它"],
         }
+
+    @app.get("/api/events/facets")
+    async def api_events_facets(
+        preset: str | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> dict:
+        """
+        v1.7 Iris 历史页：事件筛选下拉选项（范围内详情中出现过的 distinct
+        服务器 URL / 模型）。与 /api/events 同一时间范围口径（_history_range_ts）；
+        只读端点（远程客户端与事件列表同权限——详情里本就含这些字段）。
+        """
+        start_ts, end_ts = _history_range_ts(preset, start_date, end_date)
+        return db.get_event_facets(start_ts, end_ts)
+
+    @app.post("/api/events/clear", dependencies=[Depends(_require_loopback)])
+    async def api_events_clear(payload: dict) -> Response:
+        """
+        v1.7 Iris 历史页「清空需确认」：删除全部监控事件（仅本地）。
+        必须显式 {"confirm": true}，否则 400。采集缺口 / 实时采样 / 每日聚合 /
+        计数器基线不受影响。Phase 11：数据库 corrupt/unavailable 时拒绝（409）。
+        """
+        if _db_healthy_guard():
+            return JSONResponse(status_code=409, content=_err(
+                "DB_UNHEALTHY", f"数据库处于 {db.health} 状态（protective mode），先运行 Database Check 或从备份恢复"))
+        if not isinstance(payload, dict) or payload.get("confirm") is not True:
+            return JSONResponse(status_code=400, content=_err("CONFIRMATION_REQUIRED", '必须传 {"confirm": true}'))
+        # DELETE 在独立连接的工作线程执行（与 clear-live 同模式），不阻塞事件循环
+        try:
+            deleted = await asyncio.to_thread(db.clear_events)
+        except Exception as exc:
+            logger.warning("清空事件列表失败: %r", exc)
+            return JSONResponse(status_code=500, content=_err("INTERNAL_ERROR", f"清空事件列表失败: {exc!r}"))
+        return JSONResponse(status_code=200, content={"success": True, "deleted": deleted})
 
     @app.post("/api/data/check-database", dependencies=[Depends(_require_loopback)])
     async def api_check_database() -> Response:
