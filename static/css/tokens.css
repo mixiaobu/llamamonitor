@@ -1,14 +1,20 @@
 /* ============================================================
- TokenMonitor — Design Tokens（统一设计语言）
- 所有颜色 / 字体 / 间距 / 圆角 / 布局 的唯一来源。
- 组件 CSS 只引用变量，不写裸值；主题只在这里切换。
+  TokenMonitor — Design Tokens（统一设计语言 · v1.7.0 Iris 鸢尾）
+  所有颜色 / 字体 / 间距 / 圆角 / 布局 的唯一来源。
+  组件 CSS 只引用变量，不写裸值；主题只在这里切换。
 
- 统一原则（四条核心）：
- 1）动作只出现在 Page Header 右侧 / Section Header 右侧；
- 2）所有卡片同构：标题区 / 内容区 / 可选底部说明区；
- 3）所有页面按 页头 → 分区 → 卡片 组织；
- 4）所有视觉走同一套 token。
- ============================================================ */
+  v1.7.0 起视觉基准 = _dev_local/TokenMonitor-Iris.html（第五版方案）：
+  Win11 系统应用式外壳（左侧导航 + 右内容区），内容区独立设计语言——
+  蓝色品牌主色、冷灰背景白卡片、细线边框、克制阴影、等宽数字。
+  结构 token（字体/圆角/间距/层级/动效）保持稳定，组件 CSS 依赖其名；
+  仅深色/浅色两套颜色值映射到 Iris 调色板。
+
+  统一原则（四条核心）：
+  1）动作只出现在 Page Header 右侧 / Section Header 右侧；
+  2）所有卡片同构：标题区 / 内容区 / 可选底部说明区；
+  3）所有页面按 页头 → 分区 → 卡片 组织；
+  4）所有视觉走同一套 token。
+  ============================================================ */
 
 :root {
   /* ---------- 字体（统一层级，1.3.10 体系重构） ----------
@@ -39,12 +45,12 @@
   --line-height-relaxed: 1.6;   /* 长说明 / 多行描述 */
 
   /* ---------- 圆角（统一 7 级：micro 4 / control 8 / control-primary 10 /
- card-sm 10 / card 12 / sheet 16 / pill 999）；1.6 阶段三：旧名 small/medium/large 已迁移主名并删除定义 ---------- */
+  card-sm 10 / card 12 / sheet 16 / pill 999）；1.6 阶段三：旧名 small/medium/large 已迁移主名并删除定义 ---------- */
   --radius-micro: 4px;
   --radius-control: 8px;
   --radius-control-primary: 10px;
   --radius-card-sm: 10px;       /* 小卡片（gpu mini / chip 类） */
-  --radius-card: 12px;          /* 卡片 */
+  --radius-card: 12px;          /* 卡片（Iris --r:12px） */
   --radius-sheet: 16px;         /* 底部 sheet / 移动端 Modal */
   --radius-pill: 999px;
 
@@ -70,7 +76,8 @@
   --card-pad-lg: 20px;
 
   /* ---------- 全局布局 ---------- */
-  --nav-width: 212px;
+  --nav-width: 236px;       /* v1.7.0 Iris --side-w:236px（原 212） */
+  --nav-rail-width: 64px;   /* v1.7.0 Iris 折叠图标 rail 宽 */
   --page-pad: 32px;         /* 页面左右 padding（24-32） */
   --page-pad-narrow: 24px;
 
@@ -117,10 +124,10 @@
 }
 
 /* ---------- 真 Mobile（≤760px）字号档覆盖（1.3.10 重构） ----------
- 原则：手机不得大于桌面（旧档 body 15/card 16/metric 24 比桌面大，
- 导致拥挤与换行）。正文档与桌面一致保可读性（12/13/14），
- 仅大指标与标题收一号适配窄屏：title 20 / display 24 / hero 28。
- 只覆盖 token 值，组件规则不动（同一套规则跟随变量自动生效）。 */
+  原则：手机不得大于桌面（旧档 body 15/card 16/metric 24 比桌面大，
+  导致拥挤与换行）。正文档与桌面一致保可读性（12/13/14），
+  仅大指标与标题收一号适配窄屏：title 20 / display 24 / hero 28。
+  只覆盖 token 值，组件规则不动（同一套规则跟随变量自动生效）。 */
 @media (max-width: 760px), (orientation: landscape) and (max-height: 480px) {
   :root {
     --font-size-title: 20px;
@@ -129,102 +136,102 @@
   }
 }
 
-/* ============ DARK（Windows 11 深色， ============
- App Background #202124 · Sidebar 更暗 · Main surface #26282B
- Card #2B2D31 · Elevated 比 Card 略亮 · Border 0.07-0.10 */
+/* ============ DARK（v1.7.0 Iris 深色） ============
+  App 背景 #0f1013 · 侧栏/卡片 #16181d（Iris --panel）· 次级面 #1b1e24/#22262e
+  细线边框 #262b34/#20242c · 蓝色主色 #7fb1ff · 等宽数字 */
 :root,
 [data-theme="dark"] {
-  --bg-base: rgba(32, 33, 36, 0.96);   /* App / 主内容背景 ≈ #202124（透出 Mica） */
-  --bg-layer: #1b1c1f;                 /* Sidebar（比主内容略暗） */
-  --bg-card: #2b2d31;                  
-  --bg-card-hover: #33363b;
-  --bg-elevated: #313439;             /* 弹层 / 表头 / tooltip（比 card 略亮） */
-  --bg-input: #212327;
-  --bg-input-hover: #272a2f;
-  --bg-subtle: rgba(255, 255, 255, 0.03);
-  --bg-subtle-hover: rgba(255, 255, 255, 0.05);
-  --bg-subtle-active: rgba(255, 255, 255, 0.08);
+  --bg-base: #0f1013;                    /* App / 主内容背景（Iris --bg） */
+  --bg-layer: #16181d;                   /* Sidebar（Iris --panel，白于内容背景） */
+  --bg-card: #16181d;                    /* 卡片（Iris --panel） */
+  --bg-card-hover: #1b1e24;              /* Iris --panel2 */
+  --bg-elevated: #1b1e24;                /* 弹层 / 表头 / tooltip（Iris --panel2） */
+  --bg-input: #16181d;                   /* 输入框（Iris --panel） */
+  --bg-input-hover: #1b1e24;             /* Iris --panel2 */
+  --bg-subtle: #1b1e24;                  /* 次级面（Iris --panel2） */
+  --bg-subtle-hover: #22262e;            /* Iris --panel3 */
+  --bg-subtle-active: #22262e;           /* Iris --panel3 */
 
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-default: rgba(255, 255, 255, 0.13);
-  --border-strong: rgba(255, 255, 255, 0.22);
+  --border-subtle: #20242c;              /* 细线（Iris --line2） */
+  --border-default: #262b34;             /* 边框（Iris --line） */
+  --border-strong: #3a454e;              /* 强调边框（比 default 略亮） */
 
-  --text-primary: #f3f4f6;             /* 接近白但不刺眼 */
-  --text-secondary: rgba(255, 255, 255, 0.64);
-  /* 1.1.3 §146：muted 提到 0.5（~4.6:1 on card）——原 0.45 仅 4.49:1 临界 */
-  --text-muted: rgba(255, 255, 255, 0.5);
-  --text-disabled: rgba(255, 255, 255, 0.36);
+  --text-primary: #e9ebf1;               /* Iris --ink */
+  --text-secondary: #9aa4b5;             /* Iris --sub */
+  --text-muted: #6b7688;                 /* Iris --faint */
+  --text-disabled: #4a5464;              /* 比 muted 更弱 */
 
-  /* Accent：Windows 风格蓝，克制 */
-  --accent: #4cc2ff;
-  --accent-hover: #6fd0ff;
-  --accent-pressed: #33a9e8;
-  --accent-contrast: #00131f;
-  --accent-subtle: rgba(76, 194, 255, 0.13);
+  /* Accent：Iris 深色蓝，克制 */
+  --accent: #7fb1ff;                     /* Iris dark --acc */
+  --accent-hover: #9cc4ff;               /* Iris --acc2 */
+  --accent-pressed: #6ba3f5;
+  --accent-contrast: #0f1013;            /* 主按钮文字（深字浅蓝底） */
+  --accent-subtle: #182741;              /* Iris --acc-soft */
 
-  --success: #5fb96a;
-  --warning: #f2b354;
-  --error: #ff8f98;
-  --info: #4cc2ff;
+  --success: #3ddba9;                    /* Iris --ok */
+  --warning: #f2a33c;                    /* Iris --warn */
+  --error: #f0787c;                      /* Iris --err */
+  --info: #7d97f5;                       /* Iris --info */
 
-  --success-subtle: rgba(95, 185, 106, 0.14);
-  --warning-subtle: rgba(242, 179, 84, 0.14);
-  --error-subtle: rgba(255, 143, 152, 0.12);
-  --error-subtle-border: rgba(255, 143, 152, 0.32);
-  --info-subtle: rgba(76, 194, 255, 0.12);
+  --success-subtle: #12271f;             /* Iris --ok-soft */
+  --warning-subtle: #2b2113;             /* Iris --warn-soft */
+  --error-subtle: #2d1719;               /* Iris --err-soft */
+  --error-subtle-border: rgba(240, 120, 124, 0.32);
+  --info-subtle: rgba(125, 151, 245, 0.12);
 
-  --overlay-scrim: rgba(0, 0, 0, 0.55);
-  --scrollbar-thumb: rgba(255, 255, 255, 0.22);
-  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.34);
+  --overlay-scrim: rgba(5, 6, 10, 0.6);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.18);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);
 
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.22);
-  --shadow-pop: 0 10px 24px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.32);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 4px 16px -8px rgba(0, 0, 0, 0.5);
+  --shadow-pop: 0 2px 6px rgba(0, 0, 0, 0.5), 0 16px 48px -12px rgba(0, 0, 0, 0.65);
 }
 
-/* ============ LIGHT（Windows 11 浅色） ============ */
+/* ============ LIGHT（v1.7.0 Iris 浅色） ============
+  App 背景 #f4f5f7 · 侧栏/卡片 #ffffff（Iris --panel）· 次级面 #f7f8fa/#eef0f4
+  细线边框 #e4e7ed/#eceef3 · 蓝色主色 #2563eb · 冷灰精确 */
 [data-theme="light"] {
-  --bg-base: #f4f4f4;
-  --bg-layer: #eaeaea;                 /* Sidebar 略暗于主内容 */
-  --bg-card: #fdfdfd;
-  --bg-card-hover: #f6f6f6;
-  --bg-elevated: #f0f0f0;
-  --bg-input: #f4f4f4;
-  --bg-input-hover: #ececec;
-  --bg-subtle: rgba(0, 0, 0, 0.02);
-  --bg-subtle-hover: rgba(0, 0, 0, 0.05);
-  --bg-subtle-active: rgba(0, 0, 0, 0.08);
+  --bg-base: #f4f5f7;                    /* App / 主内容背景（Iris --bg） */
+  --bg-layer: #ffffff;                   /* Sidebar（Iris --panel，白于内容背景） */
+  --bg-card: #ffffff;                    /* 卡片（Iris --panel） */
+  --bg-card-hover: #f7f8fa;              /* Iris --panel2 */
+  --bg-elevated: #f7f8fa;                /* 弹层 / 表头 / tooltip（Iris --panel2） */
+  --bg-input: #ffffff;                   /* 输入框（Iris --panel） */
+  --bg-input-hover: #f7f8fa;             /* Iris --panel2 */
+  --bg-subtle: #f7f8fa;                  /* 次级面（Iris --panel2） */
+  --bg-subtle-hover: #eef0f4;            /* Iris --panel3 */
+  --bg-subtle-active: #eef0f4;           /* Iris --panel3 */
 
-  --border-subtle: #e4e4e4;
-  --border-default: #d2d2d2;
-  --border-strong: #a6a6a6;
+  --border-subtle: #eceef3;              /* 细线（Iris --line2） */
+  --border-default: #e4e7ed;             /* 边框（Iris --line） */
+  --border-strong: #c9d0da;              /* 强调边框（中性灰） */
 
-  --text-primary: #1b1b1b;
-  --text-secondary: #565656;
-  /* 1.1.3 §146：muted 加深到 #6e6e6e（~4.6:1，正文级 AA）——原 #8a8a8a 仅 3.39:1 */
-  --text-muted: #6e6e6e;
-  --text-disabled: #9a9a9a;
+  --text-primary: #1a1d23;               /* Iris --ink */
+  --text-secondary: #5f6a7a;             /* Iris --sub */
+  --text-muted: #8b95a5;                 /* Iris --faint */
+  --text-disabled: #aab2bf;              /* 比 muted 更弱 */
 
-  --accent: #005fb8;
-  --accent-hover: #0067c0;
-  --accent-pressed: #00529d;
+  --accent: #2563eb;                     /* Iris light --acc */
+  --accent-hover: #1e4fd6;               /* Iris --acc2 */
+  --accent-pressed: #1a45bd;
   --accent-contrast: #ffffff;
-  --accent-subtle: rgba(0, 103, 192, 0.11);
+  --accent-subtle: #e8effc;              /* Iris --acc-soft */
 
-  --success: #0f7b0f;
-  --warning: #9d5d00;
-  --error: #c42b1c;
-  --info: #005fb8;
+  --success: #0ca678;                    /* Iris --ok */
+  --warning: #d97a06;                    /* Iris --warn */
+  --error: #d64045;                      /* Iris --err */
+  --info: #3e63dd;                       /* Iris --info */
 
-  --success-subtle: rgba(15, 123, 15, 0.12);
-  --warning-subtle: rgba(157, 93, 0, 0.13);
-  --error-subtle: rgba(196, 43, 28, 0.10);
-  --error-subtle-border: rgba(196, 43, 28, 0.30);
-  --info-subtle: rgba(0, 95, 184, 0.10);
+  --success-subtle: #e6f6f1;             /* Iris --ok-soft */
+  --warning-subtle: #fdf3e4;             /* Iris --warn-soft */
+  --error-subtle: #fdeced;               /* Iris --err-soft */
+  --error-subtle-border: rgba(214, 64, 69, 0.3);
+  --info-subtle: rgba(62, 99, 221, 0.1);
 
-  --overlay-scrim: rgba(0, 0, 0, 0.40);
-  --scrollbar-thumb: rgba(0, 0, 0, 0.26);
-  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.40);
+  --overlay-scrim: rgba(10, 12, 18, 0.44);
+  --scrollbar-thumb: rgba(0, 0, 0, 0.2);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.32);
 
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.08);
-  --shadow-pop: 0 10px 24px rgba(0, 0, 0, 0.20), 0 2px 6px rgba(0, 0, 0, 0.14);
+  --shadow-card: 0 1px 2px rgba(16, 20, 30, 0.04), 0 4px 16px -8px rgba(16, 20, 30, 0.08);
+  --shadow-pop: 0 2px 6px rgba(16, 20, 30, 0.06), 0 16px 48px -12px rgba(16, 20, 30, 0.18);
 }
