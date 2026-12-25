@@ -100,7 +100,7 @@ DB_HEALTH_PROTECTIVE = (DB_HEALTH_CORRUPT, DB_HEALTH_UNAVAILABLE, DB_HEALTH_INCO
 # v9 = 1.3.7（data_gaps 完全重复行清理）
 # v10 = 1.4.0（perf_config_profiles 配置指纹档案 + perf_requests 请求级长期历史）
 # 版本机制见 _connect/_migrate
-CURRENT_SCHEMA_VERSION = 15
+CURRENT_SCHEMA_VERSION = 16
 
 # live_samples 默认保留时长：48 小时（实际值来自配置 collector.live_retention_hours）
 LIVE_SAMPLE_RETENTION_SECONDS = 48 * 3600
@@ -919,6 +919,162 @@ def _migrate_v14_to_v15(conn: sqlite3.Connection) -> None:
         logger.warning("写入 migration 事件失败（不影响迁移本身）", exc_info=True)
 
 
+def _migrate_v15_to_v16(conn: sqlite3.Connection) -> None:
+    """
+    v15 -> v16（v1.7.0 ③）：v14→v15 迟到结算残留补修——epoch 校验 + 归属
+    证据 + 逐三元组修复。
+
+    v15 的两个结构性盲点（同一证据面：悬挂贷方 + unattr 正/负桶对）：
+    ① epoch 盲——unattr 键含 epoch 段（str(epoch):date:hour:field），v15
+       解析后却从不读它：同源多 epoch 残留时「唯一签名」（1 贷方/1 正桶/
+       1 负桶）必失败（多贷方）→ 整源标异常、一处不修；单贷方时也可能
+       与另一 epoch 的同金额正桶跨 epoch 错配（贷方行无 epoch 列）。
+    ② 签名是源级 all-or-nothing——多组各自证据齐全的残留全部漏修。
+
+    本版按 (provider, server_id) 分组逐证据补修：
+    - 贷方→负桶归属：贷方与其负桶由同一对账轮注册（created_at == 轮内
+      now），按 created_at 的本地（日期, 小时）匹配负桶键段；无匹配时回退
+      「恰好一笔未归属贷方 + 恰好一个空闲负桶」（v15 唯一签名的保守推广，
+      覆盖 created_at 缺失/失配的旧数据）。
+    - 正桶校验：credit+pos≈0 且 credit−neg≈0（v15 判据），且正/负桶 epoch
+      段一致（跨 epoch 错配在此被拦截；无法解析的键段直接跳过不修）。
+    - 三元组证据齐全即修（与 v15 同一 SQL：跨日把修正从 END 到达日移回
+      PROMPT 采集日，清两桶与贷方）；不足则留作残余。
+    - 残余贷方仍按源标记（legacy_anomaly，value=未修复贷方数；覆盖 v15
+      旧标记；全部修复后删除陈旧标记）。
+
+    幂等/可安全重跑：只消费仍存在的证据（修复即删键/删行）；对已升到
+    v15 的库（无论 v15 当时修了多少）只做补修、绝不回滚；v15 已清空的
+    源无证据自然跳过。健康贷方（①：缓存先到挂起、等待未来正增量）若
+    无负桶/三元组则只标记不修复——与 v15 对悬挂贷方的标记语义一致。
+    """
+    repaired = 0
+    anomalies = 0
+    sources = conn.execute(
+        "SELECT DISTINCT provider, server_id FROM strata_recon_pending"
+        " WHERE side = 'credit' AND amount < 0").fetchall()
+    for _src in sources:
+        _prov, _sid = _src[0], _src[1]
+        _credits = conn.execute(
+            "SELECT id, amount, created_at FROM strata_recon_pending"
+            " WHERE provider = ? AND server_id = ? AND side = 'credit'"
+            " AND amount < 0 ORDER BY id", (_prov, _sid)).fetchall()
+        _uprefix = f"strata:recon:unattr:{_prov}:{_sid}:"
+        # (date, hour:int, val, key, epoch:str)——epoch 段 v16 起参与校验
+        _pos: list[tuple] = []
+        _neg: list[tuple] = []
+        for _row in conn.execute(
+                "SELECT metric_name, value FROM state"
+                " WHERE metric_name LIKE ?", (_uprefix + "%",)).fetchall():
+            _parts = _row[0][len(_uprefix):].rsplit(":", 3)
+            if len(_parts) != 4 or _parts[3] != "prompt_tokens":
+                continue
+            try:
+                _hv = float(_row[1])
+                _hour = int(_parts[2])
+            except (TypeError, ValueError):
+                continue
+            if _hv > 1e-9:
+                _pos.append((_parts[1], _hour, _hv, _row[0], _parts[0]))
+            elif _hv < -1e-9:
+                _neg.append((_parts[1], _hour, _hv, _row[0], _parts[0]))
+        if not _credits:
+            continue
+        # ① 贷方→负桶归属（同轮证据：created_at 本地日期/小时 == 负桶键段）
+        _used_neg: set[int] = set()
+        _triples: list[list] = []   # [credit_id, credit_amt, pos|None, neg]
+        for _cid, _camt, _cts in _credits:
+            _hit = None
+            if _cts is not None:
+                try:
+                    _dt = datetime.fromtimestamp(float(_cts))
+                except (OverflowError, OSError, ValueError):
+                    _dt = None
+                if _dt is not None:
+                    _d_str, _h = _dt.strftime("%Y-%m-%d"), _dt.hour
+                    for _i, (_d, _h2, _v, _k, _e) in enumerate(_neg):
+                        if _i not in _used_neg and _d == _d_str and _h2 == _h:
+                            _hit = _i
+                            break
+            if _hit is None:
+                # 回退：恰好一笔未归属贷方 + 恰好一个空闲负桶（保守唯一）
+                _free = [i for i in range(len(_neg)) if i not in _used_neg]
+                _unattributed = len(_credits) - len(_triples)
+                if _unattributed == 1 and len(_free) == 1:
+                    _hit = _free[0]
+            if _hit is not None:
+                _used_neg.add(_hit)
+                _triples.append([int(_cid), float(_camt), None, _neg[_hit]])
+        # ② 正桶匹配（金额互洽 + epoch 一致）
+        _used_pos: set[int] = set()
+        for _t in _triples:
+            _camt = _t[1]
+            for _i, (_d, _h, _v, _k, _e) in enumerate(_pos):
+                if _i in _used_pos or abs(_camt + _v) >= 1e-6:
+                    continue
+                if _t[3][4] != _e:
+                    continue   # 跨 epoch 同金额错配——v15 修不掉的就是这类
+                _used_pos.add(_i)
+                _t[2] = _pos[_i]
+                break
+        # ③ 逐三元组修复（证据齐全）+ 残余按源标记
+        _src_repaired = 0
+        for _t in _triples:
+            if _t[2] is None or abs(_t[1] - _t[3][2]) >= 1e-6:
+                continue   # 证据不足（无正桶/金额不互洽）→ 残余
+            _cid, _camt, _p, _n = _t
+            _A = -_camt                          # 修正量（正数）
+            _tp, _tn = _p[0], _n[0]              # PROMPT 采集日 / END 到达日
+            if _tp != _tn:
+                # 跨日错位：把修正从到达日移回 PROMPT 采集日（同 v15）
+                conn.execute(
+                    "UPDATE daily_usage SET prompt_tokens = prompt_tokens - ?"
+                    " WHERE date = ?", (_A, _tp))
+                conn.execute(
+                    "UPDATE daily_usage SET prompt_tokens = prompt_tokens + ?"
+                    " WHERE date = ?", (_A, _tn))
+                conn.execute(
+                    "UPDATE daily_usage_by_source"
+                    " SET prompt_tokens = prompt_tokens - ?"
+                    " WHERE date = ? AND provider = ? AND server_id = ?",
+                    (_A, _tp, _prov, _sid))
+                conn.execute(
+                    "UPDATE daily_usage_by_source"
+                    " SET prompt_tokens = prompt_tokens + ?"
+                    " WHERE date = ? AND provider = ? AND server_id = ?",
+                    (_A, _tn, _prov, _sid))
+            conn.execute("DELETE FROM state WHERE metric_name IN (?, ?)",
+                         (_p[3], _n[3]))
+            conn.execute(
+                "DELETE FROM strata_recon_pending WHERE id = ?", (_cid,))
+            repaired += 1
+            _src_repaired += 1
+        _leftover = len(_credits) - _src_repaired
+        _akey = f"strata:recon:legacy_anomaly:{_prov}:{_sid}"
+        if _leftover > 0:
+            conn.execute(
+                "INSERT INTO state(metric_name, value) VALUES(?, ?)"
+                " ON CONFLICT(metric_name) DO UPDATE SET value = excluded.value",
+                (_akey, float(_leftover)))
+            anomalies += 1
+        else:
+            # 全部修复——删除 v15 可能留下的陈旧标记
+            conn.execute("DELETE FROM state WHERE metric_name = ?", (_akey,))
+    if repaired or anomalies:
+        logger.info("v15->v16 迟到结算补修：%d 处三元组已修复（epoch 校验），"
+                    "%d 个服务仍有残余贷方", repaired, anomalies)
+    try:
+        conn.execute(
+            "INSERT INTO monitor_events(timestamp, event_type, severity, source, details_json) "
+            "VALUES(?, 'migration', 'info', 'database', ?)",
+            (int(time.time()), _json_dumps(
+                {"from": 15, "to": 16, "settle_repaired_v16": repaired,
+                 "settle_anomaly_sources_v16": anomalies})),
+        )
+    except Exception:
+        logger.warning("写入 migration 事件失败（不影响迁移本身）", exc_info=True)
+
+
 def _migrate_v8_to_v9(conn: sqlite3.Connection) -> None:
     """
     v8 -> v9（1.3.7 S6）：清理 data_gaps 历史重复行。
@@ -968,6 +1124,7 @@ _MIGRATIONS: dict[int, object] = {
     12: _migrate_v12_to_v13,
     13: _migrate_v13_to_v14,
     14: _migrate_v14_to_v15,
+    15: _migrate_v15_to_v16,
 }
 
 
@@ -1873,6 +2030,12 @@ class Database:
                 for (_d, _h, _bal) in _buckets:
                     if _amt <= 1e-9:
                         break
+                    if _bal + 1e-9 < _amt:
+                        # v1.7.0 ②：桶余额 < 修正额 ⇒ 对端正增量未达（缓存先
+                        # 到）或已被结算——同 epoch 内修正 ≤ 其对正增量，余额
+                        # 不足的小桶不可能是本次修正的对端，跳过防跨日错扣无关
+                        # 桶；余量挂起贷方，等待未来正增量冲减。
+                        continue
                     _take = min(_amt, _bal)
                     _amt -= _take
                     _ukey = f"{_suprefix}{_ep}:{_d}:{_h}:prompt_tokens"
@@ -1907,13 +2070,18 @@ class Database:
                             " prompt_tokens + excluded.prompt_tokens",
                             (_d, _prov, _sid, -_take))
                 if _amt > 1e-9:
+                    # v1.7.0 ①：挂起贷方不过期——300s 结算窗口只是借方的性能
+                    # 优化（热账本有界）；贷方的对端正增量（CACHE 先到序列）
+                    # 可能数小时后才到达，惰性清退会使其失去冲减对象 → END 轮
+                    # +4096 全额结算（7680✗ 而非 4608）。expires_at=NULL →
+                    # get_recon_pending 永不清退；由后续正增量消费，epoch 切换
+                    # 时由 flush 清空（_apply_recon epoch_flush 分支）。
                     conn.execute(
                         "INSERT INTO strata_recon_pending(side, bucket_date,"
                         " bucket_hour, live_row_id, provider, server_id, amount,"
                         " created_at, expires_at) VALUES('credit', NULL, NULL,"
                         " NULL, ?, ?, ?, ?, ?)",
-                        (_prov, _sid, -_amt, now,
-                         now + _SETTLE_WINDOW_SECONDS))
+                        (_prov, _sid, -_amt, now, None))
 
     def _book_requests(self, conn, request_records: list, epoch,
                        source, now: float, daily_date: str,

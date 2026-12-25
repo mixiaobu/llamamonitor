@@ -710,5 +710,115 @@ class StrataLegacySettleRepairTests(unittest.TestCase):
                              "异常 daily 不伪造")
 
 
+class StrataCacheFirstSettleWindowTests(StrataCollectorTestBase):
+    """v1.7.0 ①：CACHE 先到 300s 结算边界双向验证（PROMPT 先到 vs CACHE 先到）。
+
+    BASE→中间轮（+4096 输入 或 +3072 缓存）→END(+明细) 序列：
+    - PROMPT 先到：修正要么消费活借方（<300s，corrections 路径），要么
+      借方过期后 settle_unattr 冲减留存桶（≥300s）——两分支终态一致，
+      任意间隔均 (1024,3072,512)=4608。
+    - CACHE 先到：修正轮无桶可结算 → 贷方挂起等待后续 +4096。旧版贷方
+      300s 过期，≥300s 时 END 轮 +4096 失去冲减 → (4096,3072,512)=7680✗；
+      修复后挂起贷方不过期 → 任意间隔均 (1024,3072,512)=4608。
+    """
+
+    BASE = (10_000, 2_000, 700)
+    PROMPT = (14_096, 2_000, 700)
+    CACHE = (10_000, 5_072, 700)
+    END = (14_096, 5_072, 1_212)
+    PHASE2 = (18_192, 5_072, 1_212)
+
+    T0 = datetime(2024, 1, 15, 12, 0, 0)
+
+    def _run(self, dt, counters, reqs=()):
+        self.clock.set_wall(dt.timestamp())
+        self.set_endpoint("/metrics", _metrics_req(counters, list(reqs)))
+        self.run_round(advance=0)
+
+    def _daily_20240115(self):
+        conn = self.db._connect()
+        row = conn.execute(
+            "SELECT prompt_tokens, cached_tokens, output_tokens"
+            " FROM daily_usage WHERE date = '2024-01-15'").fetchone()
+        self.db.close()
+        return tuple(row) if row else (0, 0, 0)
+
+    def test_bidirectional_settle_boundaries(self):
+        """①：两方向 × 298/299/300/301/600/3600s 间隔，终态均 (1024,3072,512)。"""
+        for direction, mid in (("prompt", self.PROMPT), ("cache", self.CACHE)):
+            for gap in (298, 299, 300, 301, 600, 3600):
+                with self.subTest(direction=direction, gap=gap):
+                    self.db.close()
+                    self.tmp.cleanup()
+                    self.setUp()
+                    start = (self.T0 + timedelta(seconds=5)).timestamp()
+                    self._run(self.T0, self.BASE)
+                    self._run(self.T0 + timedelta(seconds=4), mid)
+                    self._run(self.T0 + timedelta(seconds=4 + gap), self.END,
+                              [_req(start=start)])
+                    self.assertEqual(
+                        self._daily_20240115(),
+                        (EXP_PROMPT, EXP_CACHED, EXP_OUTPUT),
+                        f"{direction} 先到 gap={gap}s 终态应为 4608 分解")
+
+    def test_cache_first_late_then_independent_4096(self):
+        """①追加：CACHE 先到 gap=3600 → (1024,3072,512)；其后独立 +4096
+        （无明细）→ 累计 (5120,3072,512)，总 8704（旧版 11776）。"""
+        start = (self.T0 + timedelta(seconds=5)).timestamp()
+        self._run(self.T0, self.BASE)
+        self._run(self.T0 + timedelta(seconds=4), self.CACHE)
+        self._run(self.T0 + timedelta(seconds=3604), self.END, [_req(start=start)])
+        self.assertEqual(
+            self._daily_20240115(), (EXP_PROMPT, EXP_CACHED, EXP_OUTPUT),
+            "CACHE 先到 3604s 后终态应为 4608 分解")
+        self._run(self.T0 + timedelta(seconds=3608), self.PHASE2)
+        got = self._daily_20240115()
+        self.assertEqual(got, (5120, 3072, 512))
+        self.assertEqual(sum(got), 8704, "追加独立 4096 后总逻辑量应 8704")
+
+
+class StrataCrossDayUnattrFifoTests(StrataCollectorTestBase):
+    """v1.7.0 ②：跨日 unattr FIFO 错扣——day1 无关小额桶不得被 day2 修正扣光。
+
+    day1 +1000 输入（无明细，unattr 桶留存）；day2（24h 后）CACHE 先到
+    修正 −3072：旧版 FIFO 不看余额，把 day1 的 1000 全额扣掉（1000<3072
+    部分冲减）→ day1=0✗、余 2072 挂贷方被 END +4096 消费 → day2 净
+    2024 → 总 5608✗。修复：桶余额 < 修正额 ⇒ 对端正增量尚未到达
+    （缓存先到）→ 跳过挂起贷方 → day1=1000✓、day2 贷方被 END 全额冲减
+    → (1024,3072,512)=4608✓。禁止跨日同 epoch 的扣减误扣无关日期。
+    """
+
+    def test_day1_orphan_bucket_not_mis_deducted(self):
+        d1 = datetime(2024, 1, 15, 12, 0, 0)
+        d2 = datetime(2024, 1, 16, 12, 0, 0)
+        self.clock.set_wall(d1.timestamp())
+        self.set_endpoint("/metrics", _metrics_req((10_000, 2_000, 700), []))
+        self.run_round(advance=0)
+        self.clock.set_wall((d1 + timedelta(seconds=4)).timestamp())
+        self.set_endpoint("/metrics", _metrics_req((11_000, 2_000, 700), []))
+        self.run_round(advance=0)
+        # day2：CACHE 先到（修正 −3072，无桶可结算/小额桶不可错扣）
+        self.clock.set_wall(d2.timestamp())
+        self.set_endpoint("/metrics", _metrics_req((11_000, 5_072, 700), []))
+        self.run_round(advance=0)
+        # day2：END +4096 与明细
+        start = (d2 + timedelta(seconds=2)).timestamp()
+        self.clock.set_wall((d2 + timedelta(seconds=4)).timestamp())
+        self.set_endpoint("/metrics",
+                          _metrics_req((15_096, 5_072, 1_212),
+                                       [_req(start=start)]))
+        self.run_round(advance=0)
+        conn = self.db._connect()
+        rows = {r[0]: tuple(r[1:]) for r in conn.execute(
+            "SELECT date, prompt_tokens, cached_tokens, output_tokens"
+            " FROM daily_usage ORDER BY date")}
+        self.db.close()
+        self.assertEqual(rows.get("2024-01-15", (0, 0, 0)), (1000, 0, 0),
+                         "day1 无关小额桶不得被 day2 修正跨日错扣")
+        self.assertEqual(rows.get("2024-01-16", (0, 0, 0)),
+                         (EXP_PROMPT, EXP_CACHED, EXP_OUTPUT),
+                         "day2 应仅含本周期净额 (1024,3072,512)=4608")
+
+
 if __name__ == "__main__":
     unittest.main()

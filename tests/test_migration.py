@@ -18,6 +18,7 @@ Phase 9 测试：SQLite schema migration 机制（PRAGMA user_version）。
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -60,7 +61,7 @@ class FreshDatabaseTests(unittest.TestCase):
             d = Database(Path(td) / "fresh.db", wal=False)
             try:
                 self.assertEqual(d.get_schema_version(), CURRENT_SCHEMA_VERSION)
-                self.assertEqual(d.get_schema_version(), 15)  # §1.6.1：v15（迟到结算残留修复迁移）
+                self.assertEqual(d.get_schema_version(), 16)  # v1.7.0 ③：v16（迟到结算残留补修迁移）
                 tables = {
                     r[0]
                     for r in d._connect().execute(
@@ -234,11 +235,11 @@ class LegacyMigrationTests(unittest.TestCase):
             try:
                 self.assertEqual(d2.get_schema_version(), CURRENT_SCHEMA_VERSION)
                 # no-op：不再插入额外 migration 事件
-                # （v2 -> v15：2->3/3->4/…/13->14/14->15 共 13 条；1->2 不记事件）
+                # （v2 -> v16：2->3/3->4/…/14->15/15->16 共 14 条；1->2 不记事件）
                 self.assertEqual(
                     d2._connect().execute(
                         "SELECT COUNT(*) FROM monitor_events WHERE event_type='migration'"
-                    ).fetchone()[0], 13,
+                    ).fetchone()[0], 14,
                 )
                 self.assertEqual(_snapshot(p), before)
             finally:
@@ -650,6 +651,253 @@ class V10V11MigrationFixtureTests(unittest.TestCase):
                 self.assertEqual(events[0]["fingerprint"], "fp_b")
                 self.assertEqual(events[0]["source"], "poll")
                 self.assertEqual(events[0]["request_count"], 3)
+            finally:
+                d2.close()
+
+
+class V15ToV16SettleRepairTests(unittest.TestCase):
+    """v1.7.0 ③：v15→v16 迟到结算残留补修（epoch 校验 + 归属证据 + 逐三元组）。
+
+    8 个 (provider, server_id, epoch, 金额) 残留组合：
+    - S1/S2 唯一签名 → v15 已正确恢复（2 个）；
+    - S3/S4 同源多 epoch 同/异金额、S5 跨 epoch 同金额诱饵正桶、
+      S6 孤儿贷方 → v15 整源标异常、6 个组合一处不修；
+    - v16 按 created_at 同轮证据归属贷方→负桶、正/负桶 epoch 段一致校验：
+      S3/S4/S5 共 5 个组合全部补修，S6 证据不足仍标记（value=1）。
+    """
+
+    E1, E2 = "1000.0", "2000.0"
+
+    def _ts(self, *dt) -> float:
+        return datetime(*dt).timestamp()
+
+    def _build_v14_fixture(self, path: Path) -> None:
+        """v14 库 + 8 组合残留（S1/S2 唯一签名可被 v15 修复；S3–S6 漏修）。"""
+        d = Database(path, wal=False)
+        d._connect()   # 构造函数不建表——显式触发 schema + 迁移（CURRENT）
+        d.close()      # 全新库：表就位，下面降级回 14
+        conn = sqlite3.connect(path)
+        _daily = [
+            # S1（v15 修复：跨日移回 PROMPT 采集日）
+            ("2024-02-01", 4096, 3072, 512), ("2024-02-02", -3072, 0, 0),
+            # S2（v15 修复：同日，仅清残留）
+            ("2024-02-03", 3072, 0, 0),
+            # S3（多 epoch 同金额 3072——v15 漏修）
+            ("2024-02-05", 4096, 3072, 512), ("2024-02-06", -3072, 0, 0),
+            ("2024-02-07", 4096, 3072, 512), ("2024-02-08", -3072, 0, 0),
+            # S4（多 epoch 异金额——v15 漏修）
+            ("2024-02-10", 3072, 0, 0), ("2024-02-11", -2048, 0, 0),
+            ("2024-02-12", 4096, 0, 0), ("2024-02-13", -4096, 0, 0),
+            # S5（跨 epoch 同金额诱饵正桶——v15 漏修）
+            ("2024-02-15", 4096, 3072, 512), ("2024-02-16", -3072, 0, 0),
+            ("2024-02-20", 100, 0, 0),
+        ]
+        for date, p, c, o in _daily:
+            conn.execute(
+                "INSERT INTO daily_usage(date,prompt_tokens,cached_tokens,"
+                "output_tokens) VALUES(?,?,?,?)", (date, p, c, o))
+        # S1 的来源级 daily 行（验证 by_source 同步移回）
+        conn.execute(
+            "INSERT INTO daily_usage_by_source(date,provider,server_id,"
+            "prompt_tokens) VALUES('2024-02-01','strata','10.0.0.1:9001',4096)")
+        conn.execute(
+            "INSERT INTO daily_usage_by_source(date,provider,server_id,"
+            "prompt_tokens) VALUES('2024-02-02','strata','10.0.0.1:9001',-3072)")
+        _up = {
+            # S1: E1 正桶 02-01@23 / 负桶 02-02@0
+            "9001": [(self.E1, "2024-02-01", 23, 3072.0),
+                     (self.E1, "2024-02-02", 0, -3072.0)],
+            # S2: E1 正桶 02-03@10 / 负桶 02-03@11（同日）
+            "9002": [(self.E1, "2024-02-03", 10, 2048.0),
+                     (self.E1, "2024-02-03", 11, -2048.0)],
+            # S3: E1(02-05@23/+3072, 02-06@0/−3072) + E2(02-07@23/+3072, 02-08@0/−3072)
+            "9003": [(self.E1, "2024-02-05", 23, 3072.0),
+                     (self.E1, "2024-02-06", 0, -3072.0),
+                     (self.E2, "2024-02-07", 23, 3072.0),
+                     (self.E2, "2024-02-08", 0, -3072.0)],
+            # S4: E1(02-10@23/+2048, 02-11@0/−2048) + E2(02-12@23/+4096, 02-13@0/−4096)
+            "9004": [(self.E1, "2024-02-10", 23, 2048.0),
+                     (self.E1, "2024-02-11", 0, -2048.0),
+                     (self.E2, "2024-02-12", 23, 4096.0),
+                     (self.E2, "2024-02-13", 0, -4096.0)],
+            # S5: E1 正桶 02-15@23/+3072、负桶 02-16@0/−3072 + E2 诱饵正桶 02-20@5/+3072
+            "9005": [(self.E1, "2024-02-15", 23, 3072.0),
+                     (self.E1, "2024-02-16", 0, -3072.0),
+                     (self.E2, "2024-02-20", 5, 3072.0)],
+        }
+        for _tail, _buckets in _up.items():
+            for _ep, _date, _hour, _val in _buckets:
+                conn.execute(
+                    "INSERT INTO state(metric_name,value) VALUES(?,?)",
+                    (f"strata:recon:unattr:strata:10.0.0.1:{_tail}:"
+                     f"{_ep}:{_date}:{_hour}:prompt_tokens", _val))
+        _credits = [
+            ("9001", -3072.0, self._ts(2024, 2, 2, 0, 0, 30)),
+            ("9002", -2048.0, self._ts(2024, 2, 3, 11, 0, 10)),
+            ("9003", -3072.0, self._ts(2024, 2, 6, 0, 0, 20)),
+            ("9003", -3072.0, self._ts(2024, 2, 8, 0, 0, 20)),
+            ("9004", -2048.0, self._ts(2024, 2, 11, 0, 0, 10)),
+            ("9004", -4096.0, self._ts(2024, 2, 13, 0, 0, 10)),
+            ("9005", -3072.0, self._ts(2024, 2, 16, 0, 0, 30)),
+            # S6：孤儿贷方（无任何桶——证据不足，v15/v16 都只标记）
+            ("9006", -1024.0, self._ts(2024, 2, 25, 5, 0, 0)),
+        ]
+        for _tail, _amt, _created in _credits:
+            conn.execute(
+                "INSERT INTO strata_recon_pending(side,bucket_date,bucket_hour,"
+                "live_row_id,provider,server_id,amount,created_at,expires_at)"
+                " VALUES('credit',NULL,NULL,NULL,'strata',?,?,?,?)",
+                (f"10.0.0.1:{_tail}", _amt, _created, _created + 300.0))
+        conn.execute("PRAGMA user_version = 14")
+        conn.commit()
+        conn.close()
+
+    def _daily_map(self, conn) -> dict:
+        return {r[0]: (r[1], r[2], r[3]) for r in conn.execute(
+            "SELECT date,prompt_tokens,cached_tokens,output_tokens"
+            " FROM daily_usage ORDER BY date")}
+
+    def _credits(self, conn) -> list:
+        return sorted((r[0], r[1], r[2]) for r in conn.execute(
+            "SELECT server_id, amount, created_at FROM strata_recon_pending"
+            " WHERE side='credit'"))
+
+    def _markers(self, conn) -> dict:
+        return {r[0]: r[1] for r in conn.execute(
+            "SELECT metric_name, value FROM state"
+            " WHERE metric_name LIKE 'strata:recon:legacy_anomaly:%'")}
+
+    def test_v15_alone_recovers_two_leaves_six_unresolved(self):
+        """v15 只恢复唯一签名的 2 个组合；其余 6 个标异常、一处不修。"""
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "v14.db"
+            self._build_v14_fixture(path)
+            conn = sqlite3.connect(path)
+            db_module._MIGRATIONS[14](conn)   # v14→v15
+            conn.commit()
+            daily = self._daily_map(conn)
+            # S1 跨日移回 / S2 同日仅清残留
+            self.assertEqual(daily["2024-02-01"][0], 1024)
+            self.assertEqual(daily["2024-02-02"][0], 0)
+            self.assertEqual(daily["2024-02-03"][0], 3072)
+            # S3–S6 daily 原样（未修复）
+            self.assertEqual(daily["2024-02-05"][0], 4096)
+            self.assertEqual(daily["2024-02-06"][0], -3072)
+            self.assertEqual(daily["2024-02-07"][0], 4096)
+            self.assertEqual(daily["2024-02-08"][0], -3072)
+            self.assertEqual(daily["2024-02-10"][0], 3072)
+            self.assertEqual(daily["2024-02-11"][0], -2048)
+            self.assertEqual(daily["2024-02-12"][0], 4096)
+            self.assertEqual(daily["2024-02-13"][0], -4096)
+            self.assertEqual(daily["2024-02-15"][0], 4096)
+            self.assertEqual(daily["2024-02-16"][0], -3072)
+            # S1 by_source 同步移回
+            _bs = {r[0]: r[1] for r in conn.execute(
+                "SELECT date, prompt_tokens FROM daily_usage_by_source"
+                " WHERE server_id='10.0.0.1:9001'")}
+            self.assertEqual(_bs, {"2024-02-01": 1024, "2024-02-02": 0})
+            # 6 个贷方未恢复；4 个源被标记（S3/S4 各 2 笔、S5/S6 各 1 笔）
+            self.assertEqual(len(self._credits(conn)), 6)
+            self.assertEqual(self._markers(conn), {
+                "strata:recon:legacy_anomaly:strata:10.0.0.1:9003": 2.0,
+                "strata:recon:legacy_anomaly:strata:10.0.0.1:9004": 2.0,
+                "strata:recon:legacy_anomaly:strata:10.0.0.1:9005": 1.0,
+                "strata:recon:legacy_anomaly:strata:10.0.0.1:9006": 1.0,
+            })
+            conn.close()
+
+    def test_v16_repairs_all_eight_combos(self):
+        """v15→v16 补修：S3/S4/S5 的 5 个组合全部恢复；S6 证据不足仍标记。"""
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "v14.db"
+            self._build_v14_fixture(path)
+            conn = sqlite3.connect(path)
+            db_module._MIGRATIONS[14](conn)   # v14→v15
+            db_module._MIGRATIONS[15](conn)   # v15→v16
+            conn.commit()
+            daily = self._daily_map(conn)
+            # S3 两组（同金额、不同 epoch）全部移回
+            self.assertEqual(daily["2024-02-05"][0], 1024)
+            self.assertEqual(daily["2024-02-06"][0], 0)
+            self.assertEqual(daily["2024-02-07"][0], 1024)
+            self.assertEqual(daily["2024-02-08"][0], 0)
+            # S4 两组（异金额）全部移回
+            self.assertEqual(daily["2024-02-10"][0], 1024)
+            self.assertEqual(daily["2024-02-11"][0], 0)
+            self.assertEqual(daily["2024-02-12"][0], 0)
+            self.assertEqual(daily["2024-02-13"][0], 0)
+            # S5：epoch 校验选中 E1 正桶——E2 诱饵正桶原样保留
+            self.assertEqual(daily["2024-02-15"][0], 1024)
+            self.assertEqual(daily["2024-02-16"][0], 0)
+            self.assertEqual(daily["2024-02-20"][0], 100)
+            _left = {r[0]: r[1] for r in conn.execute(
+                "SELECT metric_name, value FROM state"
+                " WHERE metric_name LIKE 'strata:recon:unattr:%'")}
+            self.assertEqual(
+                _left,
+                {"strata:recon:unattr:strata:10.0.0.1:9005:"
+                 f"{self.E2}:2024-02-20:5:prompt_tokens": 3072.0},
+                "S5 的 E2 诱饵正桶必须保留（v15 会跨 epoch 错配它）")
+            # 仅剩 S6 孤儿贷方；标记只剩 S6（value=1）
+            self.assertEqual(
+                [(r[0], r[1]) for r in self._credits(conn)],
+                [("10.0.0.1:9006", -1024.0)])
+            self.assertEqual(self._markers(conn), {
+                "strata:recon:legacy_anomaly:strata:10.0.0.1:9006": 1.0})
+            conn.close()
+
+    def test_v16_idempotent_rerun(self):
+        """重复执行不重复扣减：二次 v16 终态逐值不变。"""
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "v14.db"
+            self._build_v14_fixture(path)
+            conn = sqlite3.connect(path)
+            db_module._MIGRATIONS[14](conn)
+            db_module._MIGRATIONS[15](conn)
+            conn.commit()
+            _snap1 = (self._daily_map(conn), self._credits(conn),
+                      self._markers(conn))
+            db_module._MIGRATIONS[15](conn)   # 重跑
+            conn.commit()
+            _snap2 = (self._daily_map(conn), self._credits(conn),
+                      self._markers(conn))
+            self.assertEqual(_snap1, _snap2, "重复升级不得重复扣减")
+            conn.close()
+
+    def test_v16_from_already_v15_db_via_database_open(self):
+        """已升到 v15 的开发库：Database 打开只跑 v16，兼容且幂等。"""
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "v15.db"
+            self._build_v14_fixture(path)
+            conn = sqlite3.connect(path)
+            db_module._MIGRATIONS[14](conn)
+            conn.execute("PRAGMA user_version = 15")
+            conn.commit()
+            conn.close()
+            d = Database(path, wal=False)   # 真实打开链路：15→16（含备份）
+            try:
+                conn = d._connect()
+                self.assertEqual(
+                    conn.execute("PRAGMA user_version").fetchone()[0], 16)
+                daily = self._daily_map(conn)
+                self.assertEqual(daily["2024-02-06"][0], 0)   # S3 已补修
+                self.assertEqual(daily["2024-02-13"][0], 0)   # S4 已补修
+                self.assertEqual(daily["2024-02-16"][0], 0)   # S5 已补修
+                self.assertEqual(len(self._credits(conn)), 1)  # 仅 S6
+                ev = conn.execute(
+                    "SELECT details_json FROM monitor_events"
+                    " WHERE event_type='migration' ORDER BY id DESC"
+                    " LIMIT 1").fetchone()[0]
+                self.assertIn('"from":15', ev)
+                self.assertIn('"to":16', ev)
+            finally:
+                d.close()
+            # 再次打开：no-op
+            d2 = Database(path, wal=False)
+            try:
+                self.assertEqual(d2.get_schema_version(), 16)
+                self.assertEqual(
+                    len(self._credits(d2._connect())), 1)
             finally:
                 d2.close()
 

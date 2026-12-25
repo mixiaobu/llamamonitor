@@ -27,12 +27,12 @@ class SchemaV13Tests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_fresh_db_is_current_with_new_structures(self):
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 15)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 16)
         p = os.path.join(self.tmp, "fresh.db")
         db = Database(p)
         conn = db._connect()
         self.assertEqual(
-            conn.execute("PRAGMA user_version").fetchone()[0], 15)
+            conn.execute("PRAGMA user_version").fetchone()[0], 16)
         tables = {r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertIn("strata_booked_requests", tables)
@@ -80,7 +80,7 @@ class SchemaV13Tests(unittest.TestCase):
         db2 = Database(p)
         conn2 = db2._connect()
         self.assertEqual(
-            conn2.execute("PRAGMA user_version").fetchone()[0], 15)
+            conn2.execute("PRAGMA user_version").fetchone()[0], 16)
         row = conn2.execute(
             "SELECT amount, expires_at FROM strata_recon_pending").fetchone()
         self.assertIsNotNone(row, "v12 数据须保留")
@@ -97,7 +97,7 @@ class SchemaV13Tests(unittest.TestCase):
         db = Database(p)
         conn = db._connect()
         self.assertEqual(
-            conn.execute("PRAGMA user_version").fetchone()[0], 15)
+            conn.execute("PRAGMA user_version").fetchone()[0], 16)
         n = conn.execute(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table'"
             " AND name='strata_booked_requests'").fetchone()[0]
@@ -105,12 +105,12 @@ class SchemaV13Tests(unittest.TestCase):
         db.close()
 
     def test_higher_version_readonly(self):
-        """未来版本（v16+）→ 只读 incompatible 降级保护。"""
+        """未来版本（v17+）→ 只读 incompatible 降级保护。"""
         p = os.path.join(self.tmp, "future.db")
         db = Database(p)
         db.close()
         conn = sqlite3.connect(p)
-        conn.execute("PRAGMA user_version = 16")
+        conn.execute("PRAGMA user_version = 17")
         conn.commit()
         conn.close()
         db2 = Database(p)
